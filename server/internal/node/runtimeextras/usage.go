@@ -88,11 +88,14 @@ func (u *UsageReports) Record(serial int, session, request string, now, at time.
 	b.Add(session, true, proto.UsageCounts{Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite, Requests: p.Requests})
 	u.pending[bucketKey] = b
 	u.appendLiveLocked(liveObservation{
-		atNanos:  at.UnixNano(),
-		session:  session,
-		model:    p.Model,
-		launcher: p.Launcher,
-		output:   p.Output,
+		atNanos:    at.UnixNano(),
+		session:    session,
+		model:      p.Model,
+		launcher:   p.Launcher,
+		input:      p.Input,
+		cacheWrite: p.CacheWrite,
+		cacheRead:  p.CacheRead,
+		output:     p.Output,
 	})
 }
 

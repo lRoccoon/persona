@@ -590,7 +590,7 @@ func (p channelPorts) EndedAsks(id string) []*channel.Ask {
 func (p channelPorts) ForgetEnded(id string, a *channel.Ask) { p.s.chans.mem.ForgetEnded(id, a) }
 func (p channelPorts) Now() time.Time                        { return p.s.chans.clock() }
 func (p channelPorts) PutAwayIDs() map[string]bool {
-	return p.s.fleet.screen.PutAwayIDs()
+	return p.s.fleet.cards.Screens().PutAwayIDs()
 }
 func (p channelPorts) PendingIDs(ctx context.Context) map[string]time.Time {
 	return p.s.pendingIDs(ctx)

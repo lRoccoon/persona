@@ -112,9 +112,9 @@ export function archivedNow(mid: string, sid: string): boolean {
   return known.has(keyOf(mid, sid));
 }
 
-/** The archived session mid/sid as this page last saw it; undefined when it is not known to be archived. */
-export function useArchived(mid: string, sid: string): Session | undefined {
-  useSyncExternalStore(
+/** Subscribes to local archive/unarchive updates so lazy sidebar trees drop archived agents immediately. */
+export function useArchivedRev(): number {
+  return useSyncExternalStore(
     (l) => {
       knownListeners.add(l);
       return () => knownListeners.delete(l);
@@ -122,6 +122,11 @@ export function useArchived(mid: string, sid: string): Session | undefined {
     () => knownRev,
     () => knownRev,
   );
+}
+
+/** The archived session mid/sid as this page last saw it; undefined when it is not known to be archived. */
+export function useArchived(mid: string, sid: string): Session | undefined {
+  useArchivedRev();
   const row = useStore((st) => st.sessions[mid]?.find((x) => x.session_id === sid));
   return row && !row.archived ? undefined : known.get(keyOf(mid, sid)) ?? row;
 }

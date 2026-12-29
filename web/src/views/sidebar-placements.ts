@@ -403,6 +403,8 @@ export function projectSidebarConversations(
 
 export interface ProjectedSidebarAgents {
   showSection: boolean;
+  /** True when `core/navigation.sidebar-agents-section` was explicitly pinned via user override. */
+  explicitPinned?: boolean;
   showCounts: boolean;
   showPinnedChip: boolean;
   showDisplay: boolean;
@@ -436,8 +438,10 @@ export function projectSidebarAgents(
   if (!resolved.fromServerResolved && !resolved.hasBucket) return DEFAULT_SIDEBAR_AGENTS;
   const vis = new Map(Object.entries(resolved.visibility));
   const on = (id: SidebarAgentsEntryID) => resolved.visibility[id] !== "hidden";
+  const sec = resolved.byId.get(NAV_SIDEBAR_AGENTS_SECTION);
   return {
     showSection: on(NAV_SIDEBAR_AGENTS_SECTION),
+    ...(sec?.source === "override" && sec.visibility !== "hidden" && { explicitPinned: true }),
     showCounts: on(NAV_SIDEBAR_AGENTS_COUNTS),
     showPinnedChip: on(NAV_SIDEBAR_AGENTS_PINNED_CHIP),
     showDisplay: on(NAV_SIDEBAR_AGENTS_DISPLAY),

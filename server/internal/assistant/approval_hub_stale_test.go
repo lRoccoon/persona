@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -105,15 +106,15 @@ func TestPreparedHubLostHandleReportsOriginalConversationExactlyOnce(t *testing.
 				done <- preparedTestResult{out: out, err: err}
 			}()
 			ft.waitPending(1)
-			if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
+			if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			awaitPreparedTest(t, done)
 
 			handleValid.Store(0)
 			allow := true
-			if err := ft.s.resolve(id, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
-				t.Fatalf("stale hub resolve err = %v, want errNotPending", err)
+			if err := ft.s.resolve(id, proto.Resolution{Allow: &allow}); !errors.Is(err, cardanswer.ErrNotPending) {
+				t.Fatalf("stale hub resolve err = %v, want cardanswer.ErrNotPending", err)
 			}
 			result := waitApprovalResult(t, ft, id)
 			for _, want := range []string{id, "Change the example setting", "stale and cancelled", "Nothing was applied", "fresh approval"} {

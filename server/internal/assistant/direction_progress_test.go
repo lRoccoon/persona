@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -44,7 +45,7 @@ func TestDirectionNameIsToldOnce(t *testing.T) {
 	if rec := putName("conv_lead_a", "{\"name\":\"\u57fa\u5efa\"}", ""); rec.Code != http.StatusOK {
 		t.Fatalf("PUT name: %d %s", rec.Code, rec.Body)
 	}
-	if err := e.s.setDirectionName(context.Background(), "conv_lead_a", "", directionByUser); err != nil {
+	if err := e.s.setDirectionName(context.Background(), "conv_lead_a", "", directionowner.ByUser); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.changedNames(); len(got) != 0 {
@@ -76,7 +77,7 @@ func TestDirectionNameIsToldOnce(t *testing.T) {
 	if got := e.changedNames(); len(got) != 1 || got[0].Name != "基建平台" {
 		t.Fatalf("renamed: %+v", got)
 	}
-	if d := e.s.directionOf("conv_lead_a"); d.NameBy != directionByAssistant {
+	if d := e.s.directions().Of("conv_lead_a"); d.NameBy != directionowner.ByAssistant {
 		t.Fatalf("by: %+v", d)
 	}
 	// Cleared: the fallback again.
@@ -138,7 +139,7 @@ func TestLeaderProgress(t *testing.T) {
 			t.Fatalf("text lacks %q: %q", want, r.Text)
 		}
 	}
-	if d := e.s.directionOf("conv_lead_a"); d == nil || d.Progress == nil || d.Progress.Reached != "侧栏分组上线并实测" {
+	if d := e.s.directions().Of("conv_lead_a"); d == nil || d.Progress == nil || d.Progress.Reached != "侧栏分组上线并实测" {
 		t.Fatalf("kept: %+v", d)
 	}
 }
@@ -181,14 +182,20 @@ func TestLeaderProgressReportBroadcastsDirectionTree(t *testing.T) {
 	var mu sync.Mutex
 	var scheduled []func()
 	var unlockedOnSchedule bool
-	var spaceSnapOnSchedule leaderProgress
-	e.s.directions.after = e.clock.After
+	var spaceSnapOnSchedule assistantwire.LeaderProgressSnapshot
 	e.s.dtree.after = func(_ time.Duration, f func()) {
 		mu.Lock()
 		scheduled = append(scheduled, f)
-		if unlockedOnSchedule = e.s.lreports.mu.TryLock(); unlockedOnSchedule {
-			spaceSnapOnSchedule = e.s.lreports.told.Progress["space-alpha/lead-space"]
-			e.s.lreports.mu.Unlock()
+		read := make(chan assistantwire.LeaderProgressSnapshot, 1)
+		go func() {
+			p, _ := e.s.directions().SpaceProgress(ctx, "space-alpha/lead-space")
+			read <- p
+		}()
+		select {
+		case spaceSnapOnSchedule = <-read:
+			unlockedOnSchedule = true
+		case <-time.After(2 * time.Second): // whoever scheduled still holds the reports' lock
+			unlockedOnSchedule = false
 		}
 		mu.Unlock()
 	}
@@ -225,7 +232,7 @@ func TestLeaderProgressReportBroadcastsDirectionTree(t *testing.T) {
 	t0 := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 
 	// Ordinary direction progress update broadcasts once without altering /directions/tree wire JSON.
-	p1 := leaderProgress{Reached: "Phase 1 done", Doing: "Verifying metrics", Links: []string{"https://example.com/pull/10"}, At: t0}
+	p1 := assistantwire.LeaderProgressSnapshot{Reached: "Phase 1 done", Doing: "Verifying metrics", Links: []string{"https://example.com/pull/10"}, At: t0}
 	if _, err := e.s.leaderProgressReport(ctx, "conv_lead_a", p1); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +249,7 @@ func TestLeaderProgressReportBroadcastsDirectionTree(t *testing.T) {
 		t.Fatalf("duplicate ordinary progress broadcast: got %d, want %d", e.directionsEvents(), baseEvents+1)
 	}
 	st.FailPuts(errors.New("write refused"))
-	if _, err := e.s.leaderProgressReport(ctx, "conv_lead_a", leaderProgress{Reached: "Unsaved", At: t0.Add(time.Minute)}); err == nil {
+	if _, err := e.s.leaderProgressReport(ctx, "conv_lead_a", assistantwire.LeaderProgressSnapshot{Reached: "Unsaved", At: t0.Add(time.Minute)}); err == nil {
 		t.Fatal("expected ordinary progress save error")
 	}
 	if n := flush(); n != 0 || e.directionsEvents() != baseEvents+1 {
@@ -251,7 +258,7 @@ func TestLeaderProgressReportBroadcastsDirectionTree(t *testing.T) {
 	st.FailPuts(nil)
 
 	// Space supervisor schedules after unlock and write, broadcasts once, and ignores duplicates and failed saves.
-	sp1 := leaderProgress{Doing: "Triaging incidents", At: t0.Add(2 * time.Minute)}
+	sp1 := assistantwire.LeaderProgressSnapshot{Doing: "Triaging incidents", At: t0.Add(2 * time.Minute)}
 	if _, err := e.s.leaderProgressReport(ctx, "lead-space", sp1); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +275,7 @@ func TestLeaderProgressReportBroadcastsDirectionTree(t *testing.T) {
 		t.Fatalf("duplicate space progress broadcast: got %d, want %d", e.directionsEvents(), baseEvents+2)
 	}
 	st.FailPuts(errors.New("write refused"))
-	if _, err := e.s.leaderProgressReport(ctx, "lead-space", leaderProgress{Doing: "Unsaved space", At: t0.Add(3 * time.Minute)}); err == nil {
+	if _, err := e.s.leaderProgressReport(ctx, "lead-space", assistantwire.LeaderProgressSnapshot{Doing: "Unsaved space", At: t0.Add(3 * time.Minute)}); err == nil {
 		t.Fatal("expected space progress save error")
 	}
 	if n := flush(); n != 0 || e.directionsEvents() != baseEvents+2 {
@@ -284,7 +291,7 @@ func TestLeaderProgressReportBroadcastsDirectionTree(t *testing.T) {
 	e.s.directionTreeSoon()
 	flush()
 	privEvents, privLegacy, privModern := e.directionsEvents(), readTree(""), readTree("?conversation_homes=1")
-	sp2 := leaderProgress{Doing: "Private milestone", At: t0.Add(4 * time.Minute)}
+	sp2 := assistantwire.LeaderProgressSnapshot{Doing: "Private milestone", At: t0.Add(4 * time.Minute)}
 	if _, err := e.s.leaderProgressReport(ctx, "lead-space", sp2); err != nil {
 		t.Fatal(err)
 	}
@@ -305,12 +312,12 @@ func TestLeaderProgressReportBroadcastsDirectionTree(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := range 8 {
-			_, _ = e.s.leaderProgressReport(ctx, "conv_lead_a", leaderProgress{Reached: "step", At: t0.Add(time.Duration(10+i) * time.Second)})
+			_, _ = e.s.leaderProgressReport(ctx, "conv_lead_a", assistantwire.LeaderProgressSnapshot{Reached: "step", At: t0.Add(time.Duration(10+i) * time.Second)})
 		}
 	})
 	wg.Go(func() {
 		for i := range 8 {
-			_, _ = e.s.leaderProgressReport(ctx, "lead-space", leaderProgress{Doing: "step", At: t0.Add(time.Duration(20+i) * time.Second)})
+			_, _ = e.s.leaderProgressReport(ctx, "lead-space", assistantwire.LeaderProgressSnapshot{Doing: "step", At: t0.Add(time.Duration(20+i) * time.Second)})
 		}
 	})
 	wg.Go(func() {

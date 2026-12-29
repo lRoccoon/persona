@@ -1,0 +1,520 @@
+{
+  "conversation": "main",
+  "cases": [
+    {
+      "name": "one-plan-keeps-the-agents-it-started",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "todo_id": "todo_t", "reserved_todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z"}, {"machine_id": "example-computer", "session_id": "beside", "title": "beside", "linked_at": "2026-11-10T08:02:00Z"}, {"machine_id": "example-computer", "session_id": "later", "title": "later", "linked_at": "2026-11-10T10:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": false}, {"todo": "todo_t", "agent": "beside", "superseded": false}]
+      }
+    },
+    {
+      "name": "continued-once",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": false}]
+      }
+    },
+    {
+      "name": "continued-twice",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "continued-three-times",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t"}]},
+        {"id": "plan-d", "conversation": "main", "state": "started", "created_at": "2026-11-10T14:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "fourth", "title": "fourth", "linked_at": "2026-11-10T14:01:00Z"}, {"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z", "released_at": "2026-11-10T14:00:00Z"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": "third", "superseded": true}],
+        "plan-d": [{"todo": "todo_t", "agent": "fourth", "superseded": false}]
+      }
+    },
+    {
+      "name": "continued-twice-then-cancelled",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z", "released_at": "2026-11-10T13:00:00Z"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}], "done_at": "2026-11-10T13:00:00Z", "cancelled_at": "2026-11-10T13:00:00Z"}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "no-agent-ever-started",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": []}
+      ],
+      "expected": {
+        "plan-a": [],
+        "plan-b": [],
+        "plan-c": [{"todo": "todo_t", "agent": null, "state": "starting"}]
+      }
+    },
+    {
+      "name": "cancelled-before-any-agent-started",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [], "done_at": "2026-11-10T13:00:00Z", "cancelled_at": "2026-11-10T13:00:00Z"}
+      ],
+      "expected": {
+        "plan-a": [],
+        "plan-b": [],
+        "plan-c": [{"todo": "todo_t", "agent": null, "state": "closed"}]
+      }
+    },
+    {
+      "name": "only-the-first-plan-had-an-agent-then-cancelled",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}], "done_at": "2026-11-10T13:00:00Z", "cancelled_at": "2026-11-10T13:00:00Z"}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [],
+        "plan-c": [{"todo": "todo_t", "agent": null, "state": "closed"}]
+      }
+    },
+    {
+      "name": "the-first-plan-had-no-agent",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "the-same-session-carried-on",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T09:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [],
+        "plan-b": [{"todo": "todo_t", "agent": "first", "superseded": false}]
+      }
+    },
+    {
+      "name": "the-to-do-left-the-list",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [],
+      "expected": {
+        "plan-a": [],
+        "plan-b": [],
+        "plan-c": [{"todo": "todo_t", "agent": null, "state": "missing"}]
+      }
+    },
+    {
+      "name": "a-plan-from-before-kept-ids",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "the-next-plan-has-not-named-the-to-do-yet",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": null, "state": "starting"}]
+      }
+    },
+    {
+      "name": "a-first-plan-still-launching",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]}
+      ],
+      "todos": [],
+      "expected": {
+        "plan-a": [{"todo": null, "agent": null, "state": "starting"}]
+      }
+    },
+    {
+      "name": "the-previous-agent-was-linked-just-before-the-next-plan",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T11:59:50Z", "released_at": "2026-11-10T12:00:20Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": null, "state": "starting"}]
+      }
+    },
+    {
+      "name": "agents-started-together-by-a-later-plan",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "fourth", "title": "fourth", "linked_at": "2026-11-10T12:02:00Z"}, {"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}],
+        "plan-c": [{"todo": "todo_t", "agent": "fourth", "superseded": false}, {"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "a-sibling-task-keeps-its-card",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}, {"title": "Sibling task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "todo_id": "todo_u", "reserved_todo_id": "todo_u"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]},
+        {"id": "todo_u", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "sibling", "title": "sibling", "linked_at": "2026-11-10T08:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}, {"todo": "todo_u", "agent": "sibling", "superseded": false}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": false}]
+      }
+    },
+    {
+      "name": "a-sibling-task-stays-when-the-continued-one-leaves",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}, {"title": "Sibling task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "todo_id": "todo_u", "reserved_todo_id": "todo_u"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z"}]},
+        {"id": "todo_u", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "sibling", "title": "sibling", "linked_at": "2026-11-10T08:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_u", "agent": "sibling", "superseded": false}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": false}]
+      }
+    },
+    {
+      "name": "carried-on-in-another-conversation",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-x", "conversation": "other", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T12:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}]
+      }
+    },
+    {
+      "name": "carried-on-in-another-conversation-with-no-agent-of-its-own",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-x", "conversation": "other", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "a-to-do-two-plans-share",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "todo_id": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": false}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": false}]
+      }
+    },
+    {
+      "name": "a-continuation-that-did-not-start-takes-nothing-over",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "todo_id": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "error": "exit status 1"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": false}],
+        "plan-b": [{"todo": null, "agent": null, "state": "failed"}]
+      }
+    },
+    {
+      "name": "a-continuation-awaiting-permission-takes-nothing-over",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-x", "conversation": "other", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "permission_deferred": true}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T10:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T10:01:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T09:30:00Z", "released_at": "2026-11-10T10:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": false}]
+      }
+    },
+    {
+      "name": "links-without-times",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t"}]},
+        {"id": "plan-c", "conversation": "main", "state": "started", "created_at": "2026-11-10T12:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_id": "todo_t"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [],
+        "plan-b": [],
+        "plan-c": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000, "resolved": {"agent": "claude", "runtime": "claude"}}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T12:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded-with-no-agent-of-its-own",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded-then-cancelled",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000, "resolved": {"agent": "claude", "runtime": "claude"}}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z", "released_at": "2026-11-10T13:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T12:00:00Z"}], "done_at": "2026-11-10T13:00:00Z", "cancelled_at": "2026-11-10T13:00:00Z"}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded-then-cancelled-before-any-agent-started",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [], "done_at": "2026-11-10T13:00:00Z", "cancelled_at": "2026-11-10T13:00:00Z"}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": null, "state": "closed"}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded-and-the-to-do-left-the-list",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000, "resolved": {"agent": "claude", "runtime": "claude"}}]}
+      ],
+      "todos": [],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": null, "state": "missing"}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded-with-no-agent-of-its-own-and-the-to-do-left-the-list",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]}
+      ],
+      "todos": [],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": null, "state": "missing"}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded-links-without-times",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "released_at": "2026-11-10T12:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "taken-over-by-a-plan-not-loaded-with-no-agent-of-its-own-and-every-agent-let-go",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z", "released_at": "2026-11-10T13:00:00Z"}], "done_at": "2026-11-10T13:00:00Z", "cancelled_at": "2026-11-10T13:00:00Z"}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "third", "superseded": true}]
+      }
+    },
+    {
+      "name": "a-later-plan-taken-over-by-one-not-loaded",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660001}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "second", "title": "second", "linked_at": "2026-11-10T09:01:00Z", "released_at": "2026-11-10T12:00:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "second", "superseded": true}]
+      }
+    },
+    {
+      "name": "a-later-plan-with-no-agent-taken-over-by-one-not-loaded",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660001}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "third", "title": "third", "linked_at": "2026-11-10T12:01:00Z"}, {"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z", "released_at": "2026-11-10T09:00:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": true}],
+        "plan-b": [{"todo": "todo_t", "agent": "third", "superseded": false}]
+      }
+    },
+    {
+      "name": "a-later-plan-taken-over-by-one-not-loaded-and-the-to-do-left-the-list",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660001}]}
+      ],
+      "todos": [],
+      "expected": {
+        "plan-a": [],
+        "plan-b": [{"todo": "todo_t", "agent": null, "state": "missing"}]
+      }
+    },
+    {
+      "name": "a-takeover-that-did-not-start-leaves-the-agent-on-the-task",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000, "resolved": {"agent": "claude", "runtime": "claude"}}]},
+        {"id": "plan-b", "conversation": "main", "state": "started", "created_at": "2026-11-10T09:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "continues": "todo_t", "reuse_todo": "todo_t", "error": "exit status 1"}]}
+      ],
+      "todos": [
+        {"id": "todo_t", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "first", "title": "first", "linked_at": "2026-11-10T08:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": "first", "superseded": false}],
+        "plan-b": [{"todo": null, "agent": null, "state": "failed"}]
+      }
+    },
+    {
+      "name": "a-sibling-task-keeps-its-card-beside-one-taken-over",
+      "plans": [
+        {"id": "plan-a", "conversation": "main", "state": "started", "created_at": "2026-11-10T08:00:00Z", "tasks": [{"title": "Example task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "reserved_todo_id": "todo_t", "todo_write_seq": 1794297660000}, {"title": "Sibling task", "prompt": "Example work", "machine": "example-computer", "cwd": "/example", "todo_id": "todo_u", "reserved_todo_id": "todo_u", "todo_write_seq": 1794297660000}]}
+      ],
+      "todos": [
+        {"id": "todo_u", "title": "Example task", "origin": "main", "plan_id": "plan-a", "created_at": "2026-11-10T08:00:00Z", "updated_at": "2026-11-10T12:00:00Z", "agents": [{"machine_id": "example-computer", "session_id": "sibling", "title": "sibling", "linked_at": "2026-11-10T08:01:00Z"}]}
+      ],
+      "expected": {
+        "plan-a": [{"todo": "todo_t", "agent": null, "state": "missing"}, {"todo": "todo_u", "agent": "sibling", "superseded": false}]
+      }
+    }
+  ]
+}

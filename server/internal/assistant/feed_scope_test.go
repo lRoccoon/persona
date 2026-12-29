@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -492,13 +493,9 @@ func TestConversationFeedDigestsFilteredForExtension(t *testing.T) {
 	e.must("PUT", "/api/v1/todos/"+hiddenTodo+"/agents/server/s_linked_hidden", "")
 
 	// Seed a pending visible card, a pending private card, and a pending health card.
-	e.s.fleet.mu.Lock()
-	e.s.fleet.interactions = map[string]*pending{
-		"ix_pend_shown":   {ix: proto.Interaction{ID: "ix_pend_shown", MachineID: "server", SessionID: "s1", Cwd: "/home/owner/forms"}},
-		"ix_pend_private": {ix: proto.Interaction{ID: "ix_pend_private", MachineID: "server", SessionID: "s1", Cwd: "/home/owner/forms", Private: true}},
-		"ix_pend_health":  {ix: proto.Interaction{ID: "ix_pend_health", MachineID: "server", SessionID: "h1", Cwd: health}},
-	}
-	e.s.fleet.mu.Unlock()
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_pend_shown", MachineID: "server", SessionID: "s1", Cwd: "/home/owner/forms"}})
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_pend_private", MachineID: "server", SessionID: "s1", Cwd: "/home/owner/forms", Private: true}})
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_pend_health", MachineID: "server", SessionID: "h1", Cwd: health}})
 
 	// Seed scheduled routines: one on visible conv1, one on hidden health h0.
 	sc := e.s.schedule().LoadSchedule(ctx)

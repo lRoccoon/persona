@@ -396,6 +396,9 @@ func (a *app) entityPage(ctx context.Context, r *ext.UIRequest, hm *home, reg *R
 	}
 
 	if cam, ok := cameraSection(r, s, time.Now()); ok {
+		if target := a.streamLink(s.EntityID); target != "" {
+			cam.Items = append(cam.Items, wire.Component{Type: wire.ComponentLink, Title: streamLinkTitle(r.Locale), URL: target})
+		}
 		v.Sections = append(v.Sections, cam)
 	}
 	if ctl := a.controlSection(r, s, t); len(ctl.Items) > 0 {

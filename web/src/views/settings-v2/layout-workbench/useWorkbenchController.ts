@@ -5,7 +5,7 @@ import { saveOverview } from "../../../lib/overview-card-more";
 import { getSidebarEnabled, getSidebarOmitted, getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
 import { getLocalEnabledNavPages, hasSidebarVisibility, hasSidebarVisibilityV2, resetLocalEnabledNavPages, restoreLocalEnabledNavPages } from "../../../lib/sidebar-display";
-import { putSidebarVisibility } from "../../../lib/start-page";
+import { putSidebarVisibility } from "../../../lib/sidebar-visibility-write";
 import { getState } from "../../../lib/store";
 import { fetchPublicUIPlacementPlan } from "../../../lib/ui-placements-plan";
 import {

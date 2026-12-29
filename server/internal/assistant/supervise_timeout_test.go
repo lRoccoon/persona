@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/orphans/orphantest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -39,12 +40,7 @@ func queuedSideOrphanOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	if err := s.superviseTodo(ctx, task.ID, "conv2", []string{"Verified"}, 0); err != nil {
 		t.Fatal(err)
 	}
-	s.orphans.mu.Lock()
-	if s.orphans.now == nil {
-		s.orphans.now = map[string]TodoOrphan{}
-	}
-	s.orphans.now[task.ID] = TodoOrphan{Reason: orphanClosed, key: "worker-gone"}
-	s.orphans.mu.Unlock()
+	orphantest.Look(&s.orphans).SetObservation(task.ID, orphanClosed, time.Time{}, time.Time{}, "worker-gone")
 	g := superviseSignal{Todo: task.ID, Kind: sigOrphaned, Key: "worker-gone", Orphan: orphanClosed, Detail: "worker closed", At: time.Now()}
 	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
 	if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {

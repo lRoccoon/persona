@@ -243,7 +243,7 @@ func (s *Service) taskCloseInteractionPending(machine, session string) bool {
 	if c, ok := s.logicalHistory().NodeSessionNoDB(machine, session); ok && (c.PendingInteractions > 0 || c.State == proto.StateNeedsYou) {
 		return true
 	}
-	return slices.ContainsFunc(s.fleet.sessionCardViews(session), func(v fleetstate.ActiveCardView) bool {
+	return slices.ContainsFunc(s.fleet.cards.ViewsOf(session), func(v fleetstate.ActiveCardView) bool {
 		return s.physicalSameMachine(v.MachineID(), machine)
 	})
 }

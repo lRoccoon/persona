@@ -83,9 +83,12 @@ func (s *server) readUsage(name string, fields map[string]*string) (usage.Range,
 	return r, nil
 }
 
-func (s *server) period(name string, r usage.Range, fields map[string]*string) map[string]any {
+func (s *server) period(name string, r usage.Range, fields map[string]*string, rankBy string) map[string]any {
 	out := map[string]any{"range": name}
-	if calendarReport(name) {
+	if rankBy != "" {
+		out["dim"] = rankBy
+	}
+	if calendarReport(name) || rankBy == "day" {
 		out["start_date"] = r.Trend[0].Date
 		out["end_date"] = r.Trend[len(r.Trend)-1].Date
 		out["time_zone"] = s.loc.String()
@@ -93,15 +96,15 @@ func (s *server) period(name string, r usage.Range, fields map[string]*string) m
 	if fields != nil {
 		out["filter"] = fields
 	}
-	if name == yesterday || name == lastMonth || fields != nil {
+	if name == yesterday || name == lastMonth || fields != nil || rankBy == "day" {
 		out["recorded_days"] = r.RecordedDays
 	}
 	return out
 }
 
 // Keep the original wire shape for existing ranges.
-func rankedUsage(name string, shares []usage.Share) any {
-	if !calendarReport(name) {
+func rankedUsage(shares []usage.Share, includeTotal bool) any {
+	if !includeTotal {
 		return shares
 	}
 	type entry struct {
@@ -136,9 +139,10 @@ func (s *server) summary(args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := s.period(p.Range, r, p.Filter)
+	out := s.period(p.Range, r, p.Filter, "")
 	out["total"] = r.Total
-	if calendarReport(p.Range) {
+	calendar := calendarReport(p.Range)
+	if calendar {
 		// Calendar reports give absolute counts. Use usage_changes to compare complete days.
 		out["token_count"] = r.Total.Total()
 	} else {
@@ -146,13 +150,13 @@ func (s *server) summary(args json.RawMessage) (any, error) {
 	}
 	want := func(dim string) bool { return p.GroupBy == nil || *p.GroupBy == dim }
 	if want("model") {
-		out["by_model"] = rankedUsage(p.Range, r.Models)
+		out["by_model"] = rankedUsage(r.Models, calendar)
 	}
 	if want("machine") {
-		out["by_machine"] = rankedUsage(p.Range, r.Machines)
+		out["by_machine"] = rankedUsage(r.Machines, calendar)
 	}
 	if want("launcher") {
-		out["by_launcher"] = rankedUsage(p.Range, r.Launchers)
+		out["by_launcher"] = rankedUsage(r.Launchers, calendar)
 	}
 	if want("day") {
 		out["by_day"] = r.Trend
@@ -179,8 +183,8 @@ func (s *server) top(args json.RawMessage) (any, error) {
 	if p.Metric != nil && !slices.Contains(usage.ChangeMetrics(), *p.Metric) {
 		return nil, fmt.Errorf("unknown usage ranking metric")
 	}
-	if p.Dim != "model" && p.Dim != "machine" && p.Dim != "launcher" {
-		return nil, fmt.Errorf("dim must be model, machine or launcher")
+	if !slices.Contains(usageDimensions(), p.Dim) {
+		return nil, fmt.Errorf("dim must be model, machine, launcher or day")
 	}
 	r, err := s.readUsage(p.Range, p.Filter)
 	if err != nil {
@@ -194,19 +198,23 @@ func (s *server) top(args json.RawMessage) (any, error) {
 		shares = r.Machines
 	case "launcher":
 		shares = r.Launchers
+	case "day":
+		shares = r.DayShares()
 	}
-	out := s.period(p.Range, r, p.Filter)
+	out := s.period(p.Range, r, p.Filter, p.Dim)
+	metric := "tokens"
 	if p.Metric != nil {
-		out["metric"] = *p.Metric
-		if *p.Metric != "tokens" {
-			usage.RankShares(shares, *p.Metric)
-		}
+		metric = *p.Metric
+		out["metric"] = metric
+	}
+	// Other dimensions are already ranked by total tokens.
+	if p.Dim == "day" || metric != "tokens" {
+		usage.RankShares(shares, metric)
 	}
 	if len(shares) > p.N {
 		shares = shares[:p.N]
 	}
-	out["dim"] = p.Dim
-	out["top"] = rankedUsage(p.Range, shares)
+	out["top"] = rankedUsage(shares, calendarReport(p.Range) || p.Dim == "day")
 	return out, nil
 }
 

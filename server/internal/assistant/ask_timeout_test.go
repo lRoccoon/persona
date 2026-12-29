@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -56,12 +58,8 @@ func listedOnMac(ft *fleetTest, f *fakeHub, s *Service, ids ...string) {
 
 func stillPending(t *testing.T, s *Service, id string) {
 	t.Helper()
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[id]
-	claimed := p != nil && p.claimed
-	s.fleet.mu.Unlock()
-	if p == nil || claimed {
-		t.Fatalf("card %s was answered (pending=%v claimed=%v)", id, p != nil, claimed)
+	if v, ok := s.fleet.cards.View(id); !ok || v.Claimed() {
+		t.Fatalf("card %s was answered (pending=%v claimed=%v)", id, ok, v.Claimed())
 	}
 }
 
@@ -162,28 +160,34 @@ func TestQuestionTimeoutLeavesTheOwnersCardsWaiting(t *testing.T) {
 		q.ExpiresAt = time.Now().Add(time.Hour)
 		return q
 	}
-	cases := map[string]func(*pending){ // what the card itself says is cardpolicy.GoesOnUnanswered's
-		"screen": func(p *pending) {
-			p.ix.Kind, p.ix.Questions = proto.IxScreen, nil
-			p.ix.Dialog = &screen.Dialog{Question: timeoutAsk, Options: []screen.Option{{Key: "1", Label: "testing"}}}
-			p.local = func(context.Context, proto.Resolution) error { return nil }
+	ownDialog := func(context.Context, proto.Resolution) error { return nil }
+	put := func(change func(*cardbooktest.Card)) func(proto.Interaction) {
+		return func(ix proto.Interaction) {
+			c := cardbooktest.Card{Ix: ix}
+			change(&c)
+			pendCard(ft.s, c)
+		}
+	}
+	cases := map[string]func(proto.Interaction){ // what the card itself says is cardpolicy.GoesOnUnanswered's
+		"screen": put(func(c *cardbooktest.Card) {
+			c.Ix.Kind, c.Ix.Questions = proto.IxScreen, nil
+			c.Ix.Dialog = &screen.Dialog{Question: timeoutAsk, Options: []screen.Option{{Key: "1", Label: "testing"}}}
+			c.Local = ownDialog
+		}),
+		"terminal question": put(func(c *cardbooktest.Card) { c.Local = ownDialog }),
+		"private":           put(func(c *cardbooktest.Card) { c.Ix.Private = true }),
+		"handed to owner":   func(ix proto.Interaction) { cardbooktest.PendForOwner(&ft.s.fleet.cards, ix) },
+		"escalated": func(ix proto.Interaction) {
+			pendCard(ft.s, cardbooktest.Card{Ix: ix})
+			ft.s.fleet.cards.ReleaseToUser([]string{ix.ID}, nil, cardbook.NewEscalation("todo_1", false, false, "", "", ""), func(proto.Interaction) string { return "" }, time.Now())
 		},
-		"terminal question": func(p *pending) { p.local = func(context.Context, proto.Resolution) error { return nil } },
-		"private":           func(p *pending) { p.ix.Private = true },
-		"handed to owner":   func(p *pending) { p.handedToOwner = true },
-		"escalated":         func(p *pending) {},
 	}
 	var ids []string
-	for name, change := range cases {
+	for name, up := range cases {
 		id := "ix_" + strings.ReplaceAll(name, " ", "_")
-		p := &pending{ix: old(id), done: make(chan proto.Resolution, 1)}
-		change(p)
-		putPending(ft.s, p)
+		up(old(id))
 		ids = append(ids, id)
 	}
-	ft.s.fleet.mu.Lock()
-	ft.s.askUp.escalated = map[string]escalatedCard{"ix_escalated": {todo: "todo_1", at: time.Now()}}
-	ft.s.fleet.mu.Unlock()
 	control := old("ix_control")
 	control.SessionID = "s2" // a hook card replaces its own session's screen card
 	done := make(chan proto.Resolution, 1)

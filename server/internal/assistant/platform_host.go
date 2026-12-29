@@ -385,7 +385,7 @@ func (s *Service) viewsComp() *views.Component {
 		DashboardsSetting:     s.dashboardsSetting,
 		DenyMainRead:          s.denyMainRead,
 		DetachPendingApprovalsOnOwnerMessage: func(machine, session string) {
-			clarifyFlow.DetachPendingOnOwnerMessage(clarifyPortFor(s), machine, session)
+			clarifyFlow.OwnerSpoke(resolvePortFor(s), machine, session)
 		},
 		ExitRedacts:                  s.exitRedacts,
 		GuestOf:                      s.guestOf,
@@ -670,7 +670,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 			return s.trackPolicy(ctx, space).Strictness()
 		},
 		DirectionClearFacts: func(ctx context.Context, id string) (outside, ended, loaded bool) {
-			d, _, loaded := s.directionSnapshot(ctx, id)
+			d, _, loaded := s.directions().Snapshot(ctx, id)
 			return d.Outside != nil, d.EndedAt != nil, loaded
 		},
 		LogicalTargetCheck: func(ctx context.Context, machine, launcher string) (supervisionPolicy bool, engine string, err error) {
@@ -684,10 +684,10 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 			return s.probeUnlistedSession(ctx, machine, session, matchPrefix) == sessionPresenceMissing
 		},
 		FleetInteraction: func(id string) (live proto.Interaction, local bool, graceEnded bool, exists bool) {
-			v, ok := s.fleet.cardView(id)
+			v, ok := s.fleet.cards.View(id)
 			return v.Ix(), v.Local(), v.GraceEnded(), ok
 		},
-		FleetInteractionLive:    s.fleet.hasCard,
+		FleetInteractionLive:    s.fleet.cards.Has,
 		PersistentOwnerProposal: persistentOwnerProposal,
 		ReservedCardError: func(ix proto.Interaction) error {
 			if reservedCard(ix) {

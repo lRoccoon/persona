@@ -57,7 +57,7 @@ class Socket {
 
 const TODAY = "p:example-today/today";
 // what the made-up hub keeps: undefined until something is stored; "missing" for a hub without the route
-let hub: { start?: string; pages?: unknown; overview?: unknown; sidebar_omitted?: unknown } | "missing";
+let hub: { start?: string; pages?: unknown; overview?: unknown; sidebar_omitted?: unknown; sidebar_enabled?: unknown } | "missing";
 let puts: unknown[];
 
 beforeEach(() => {
@@ -102,6 +102,7 @@ const flush = async () => {
 async function load(stored?: string) {
   if (stored !== undefined) localStorage.setItem("persona.startPage", stored);
   const page = await import("./start-page");
+  const visibilityWrite = await import("./sidebar-visibility-write");
   const hello = async (extra: Record<string, unknown> = {}) => {
     features = Array.isArray(extra.features) ? extra.features : [];
     const message = { type: "hello", features, ...extra };
@@ -109,14 +110,14 @@ async function load(stored?: string) {
     hubListeners.get("hello")?.forEach((listener) => listener(message));
     await flush();
   };
-  return { ...page, store: { disconnect: () => { Socket.last.close(); hubListeners.clear(); } }, hello };
+  return { ...page, ...visibilityWrite, store: { disconnect: () => { Socket.last.close(); hubListeners.clear(); } }, hello };
 }
 
 // Warm the exact dynamic-import path too: static imports transform these modules, but the first full-suite call to
 // load() can still spend seconds evaluating the graph, and the two-device test calls it three times. No socket is
 // connected, no request is made and no state is asserted here; every test resets these modules before its own load.
 beforeAll(async () => {
-  await Promise.all([import("./start-page"), import("./store"), import("../views/settings/StartPage")]);
+  await Promise.all([import("./start-page"), import("./sidebar-visibility-write"), import("./store"), import("../views/settings/StartPage")]);
 });
 
 describe("startRoute", () => {
@@ -500,6 +501,25 @@ describe("a hub without the route", () => {
     ]);
     const { getSidebarOmitted } = await import("./sidebar-pages");
     expect([...getSidebarOmitted()]).toEqual([]);
+  });
+
+  it("clears legacy 'health' opt-in when disabling 'p:health/home' via patchSidebarEnabled", async () => {
+    const client = await load();
+    hub = { sidebar_enabled: ["health"] };
+    await client.hello({ features: ["navigation_sidebar_visibility_v1", "navigation_sidebar_visibility_v2"] });
+    const ops: Array<{ op: string; page: string }> = [];
+    vi.mocked(fetch).mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String((init as RequestInit).body)) as { op: string; page: string };
+      ops.push(body);
+      return Response.json({ sidebar_enabled: body.page === "health" ? [] : ["health"] });
+    });
+    expect(await client.patchSidebarEnabled("disable_page", "p:health/home")).toBe("saved");
+    expect(ops).toEqual([
+      { op: "disable_page", page: "p:health/home" },
+      { op: "disable_page", page: "health" },
+    ]);
+    const { getSidebarEnabled } = await import("./sidebar-pages");
+    expect([...getSidebarEnabled()]).toEqual([]);
   });
 });
 

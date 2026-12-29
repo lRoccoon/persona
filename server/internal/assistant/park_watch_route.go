@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -127,37 +127,25 @@ func (s *Service) routeParkWatchCard(ix proto.Interaction) bool {
 	}
 	to := in.Reviewer
 	home := s.reviewerMachine(ctx, to)
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	if p == nil || p.claimed || p.told || !p.ix.CreatedAt.Equal(ix.CreatedAt) || p.route != nil {
-		s.fleet.mu.Unlock()
-		return true // a stale announcement never becomes owner work
-	}
 	now := time.Now()
-	remaining := ix.ExpiresAt.Sub(now)
-	if home == "" || remaining <= 2*superviseTick {
-		// No computer to reach the reviewer on, or no time left for it: the owner's app, without a push.
-		p.ix.Delegating = false
-		shown := p.ix
-		s.fleet.mu.Unlock()
+	// No computer to reach the reviewer on, or no time left for it: the owner's app, without a push.
+	shown, routed := s.fleet.cards.RouteReview(ix, cardbook.NewReview("", home, to).For(askHoldFor, 2*superviseTick), now)
+	switch routed {
+	case cardbook.RouteNoTime:
 		s.show(shown)
 		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": cardParkWatchApproval, "to": to})
 		return true
+	case cardbook.RouteAttached:
+	default:
+		return true // a stale announcement never becomes owner work
 	}
-	p.route = cardroute.Internal("", home, to, now.Add(min(askHoldFor, remaining/2)), now)
-	p.ix.Delegating = true
-	shown := p.ix
-	s.fleet.mu.Unlock()
 	s.show(shown)
 	msg := routedCardRelay(ix, cardParkWatchApproval, now, prompts.RoutedCard{Language: string(s.lang(ctx))})
 	if _, err := s.queueRelayDurable(to, msg); err != nil {
 		// The reviewer cannot be told: the card is the owner's in the app, never silently lost.
-		s.fleet.mu.Lock()
-		if p := s.fleet.interactions[ix.ID]; p != nil && p.route != nil && p.route.BindsOccurrence(now, false) {
-			p.route, p.ix.Delegating = nil, false
-			shown = p.ix
+		if back, ok := s.fleet.cards.UnrouteUnsent(ix.ID, now); ok {
+			shown = back
 		}
-		s.fleet.mu.Unlock()
 		s.show(shown)
 		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_delivery_failed", map[string]any{"id": ix.ID, "to": to, "reason": "queue_not_durable"})
 		return true
@@ -175,7 +163,7 @@ func (s *Service) answerParkWatchCard(ctx context.Context, self string, ix proto
 	if self == "" || self == in.Requester || self == ix.SessionID {
 		return "", errors.New("the conversation that asked for this watch cannot answer its own approval")
 	}
-	if _, routed := s.routedTo(ix.ID, self, s.isMain(ctx, self)); !routed {
+	if _, routed := s.fleet.cards.AnswersFrom(ix.ID, self, s.isMain(ctx, self)); !routed {
 		return "", fmt.Errorf("interaction %s was not handed to you: only its internal reviewer answers it, or the user in the app", ix.ID)
 	}
 	if ix.MachineID != machine || ix.SessionID != session || !time.Now().Before(ix.ExpiresAt) {

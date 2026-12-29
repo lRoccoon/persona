@@ -75,4 +75,12 @@ func TestSidebarOmittedRecord(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(enabled, []string{}) {
 		t.Fatalf("disable_page settings: %#v, %v", enabled, err)
 	}
+	enabled, err = navprefs.EditSidebarEnabled(enabled, "enable_page", "p:markets/watchlist")
+	if err != nil || !slices.Equal(enabled, []string{"p:markets/watchlist"}) {
+		t.Fatalf("enable_page extension: %#v, %v", enabled, err)
+	}
+	enabled, err = navprefs.EditSidebarEnabled(enabled, "disable_page", "p:markets/watchlist")
+	if err != nil || !reflect.DeepEqual(enabled, []string{}) {
+		t.Fatalf("disable_page extension: %#v, %v", enabled, err)
+	}
 }

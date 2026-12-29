@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
@@ -101,17 +102,11 @@ func (s *Service) inboxOwnerDirectory(ctx context.Context, cfg Settings) inboxvi
 		return [2]string{row.ID, row.Machine}, !row.Hidden
 	})
 	var refs []inboxview.DirectionRef
-	b := &s.directions
-	b.mu.Lock()
-	if s.directionsLocked(ctx) {
-		refs = taskapp.CollectMapValues(b.m, func(id string, d *direction) (inboxview.DirectionRef, bool) {
-			if d == nil {
-				return inboxview.DirectionRef{}, false
-			}
+	if records, loaded := s.directions().All(ctx); loaded {
+		refs = taskapp.CollectMapValues(records, func(id string, d directionowner.Direction) (inboxview.DirectionRef, bool) {
 			return inboxview.NewDirectionRef(id, cmp.Or(leaderNames[id], d.Name), wireids.MachineID(cmp.Or(d.MachineID, string(defaultMachine))), wireids.SessionID(id), d.Outside != nil, d.EndedAt != nil), true
 		})
 	}
-	b.mu.Unlock()
 	return inboxview.PopulateOwnerDirectory(mainTitle, mainMachine, defaultMachine, wireids.SessionID(cfg.Main), slices.Collect(maps.Keys(archived.Machines())), delPairs, s.sameMachine, refs, leaderNames)
 }
 

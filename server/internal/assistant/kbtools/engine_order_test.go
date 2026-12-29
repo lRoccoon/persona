@@ -77,7 +77,7 @@ func TestFollowupSearchesItsOwnWords(t *testing.T) {
 	}{
 		{"unrelated turns", []string{"Atlas routing", "ok"}, 1},
 		{"long earlier turn", []string{strings.Repeat("Orchard irrigation notes. ", 30)}, 1},
-		{"credential in the window", []string{"the access token", "ok"}, 0},
+		{"credential in the window", []string{"the access token", "ok"}, 1},
 	} {
 		reads := 0
 		r := semanticReadFunc(func(p wire.MemoryEntriesParams, _ bool) []wire.MemoryEntriesResult {

@@ -1892,7 +1892,8 @@ The hub does not decide placements and makes no model call for them. They are ke
 ### Owner information and change notifications
 
 `kb.owner` returns `{name, aliases, handles:[{kind,value}]}`. Name comes from `assistant.owner`; aliases are edited by fully authorized users through existing
-`PUT /api/v1/assistant` field `owner_aliases` (omitted keeps, `[]` clears). An extension with only `kb.write` cannot change the global owner identity.
+`PUT /api/v1/assistant` field `owner_aliases` (omitted keeps, `[]` clears), or through `persona_settings` key `assistant.owner_aliases` (the whole list, at most 8 names, no
+addresses, @ handles or phone numbers), which always needs the owner's own approval. The name and these aliases, never the handles below, are also given to Inbox triage and grouping. An extension with only `kb.write` cannot change the global owner identity.
 Handles combine configured email addresses whose knowledge archiving remains enabled and sender identities explicitly marked `Mine` in later archives; they are neither reverse-engineered from other people's identity hashes nor guessed from historical "me" messages.
 
 Ordinary people's raw identity hints still never touch disk. Owner identity uses a separate private encrypted record isolated from ordinary entities, full-text search and profile snapshots; its key comes from the manager's

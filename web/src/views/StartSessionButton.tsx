@@ -1,11 +1,12 @@
 import { t } from "../i18n";
-import { openNewAgent } from "../lib/new-agent-open";
+import { navigate } from "../lib/router";
 import { Button, IconButton } from "../ui/atoms";
 
+/** Primary action in the main conversation header: starts a fresh Persona conversation instead of steering users into manual work sessions. */
 export function StartSessionButton({ compact, className }: { compact?: boolean; className?: string }) {
-  const label = t("personaassistant.start_work_session");
-  const open = () => openNewAgent({ workSession: true });
+  const label = t("sidebar.new_chat");
+  const open = () => navigate({ name: "persona-new" });
   return compact
-    ? <IconButton icon="plus" label={label} onClick={open} className={className} />
-    : <Button icon="plus" onClick={open} className={className}>{label}</Button>;
+    ? <IconButton icon="compose" label={label} onClick={open} className={className} />
+    : <Button icon="compose" onClick={open} className={className}>{label}</Button>;
 }

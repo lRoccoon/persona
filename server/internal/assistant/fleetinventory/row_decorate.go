@@ -5,19 +5,19 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // CollectPendingCards aggregates per-session pending card counts, cards-to-read locks,
 // fresh post-cutoff counts, non-blocking waiting markers, and the representative asking card for one machine.
-func CollectPendingCards[P any](
+func CollectPendingCards(
 	machine, mainMachine, mainSession, cutoffMachine string,
 	cutoffs map[[2]string]time.Time,
-	pending map[string]P,
+	pending []fleetstate.ActiveCardView,
 	directUser func(proto.Interaction) bool,
 	staleWait func(cutoff, createdAt, receivedAt time.Time) bool,
-	unpack func(P) (ix, disp proto.Interaction, receivedAt time.Time),
 ) (counts map[string]int, toRead CardsToRead, freshCounts map[string]int, waiting map[string]bool, asking map[string]proto.Interaction) {
 	counts = map[string]int{}
 	toRead = CardsToRead{}
@@ -25,7 +25,7 @@ func CollectPendingCards[P any](
 	waiting = map[string]bool{}
 	asking = map[string]proto.Interaction{}
 	for _, p := range pending {
-		ix, disp, receivedAt := unpack(p)
+		ix, disp, receivedAt := p.Ix(), p.Display(), p.ReceivedAt()
 		if ix.MachineID != machine || machine == mainMachine && ix.SessionID == mainSession && !directUser(ix) {
 			continue
 		}

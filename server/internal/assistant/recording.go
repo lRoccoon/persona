@@ -48,7 +48,7 @@ func (s *Service) enterRecordingWriter(w http.ResponseWriter, r *http.Request) (
 	if runtime == nil {
 		return func() {}, true
 	}
-	release, err := runtime.Enter(r.Context())
+	_, _, release, err := runtime.Enter(r.Context())
 	if err != nil {
 		http.Error(w, "recording writer is unavailable for cutover", http.StatusServiceUnavailable)
 		return func() {}, false

@@ -167,6 +167,7 @@ struct DirectionClearTests {
         let old = Item(id: "old#0", seq: 9, role: "user", kind: .text, text: "Earlier message")
         ChatCache.save(key, items: [old], hasMore: true, history: "old", covered: 10, in: root)
         let store = ChatStore(key: key, cacheFolder: root)
+        await store.waitForCachedHistoryLoad()
         #expect(store.items.map(\.id) == [old.id])
         store.showLive("Earlier live reply")
         let frame = #"{"type":"items","machine_id":"computer","session_id":"direction","items":[],"history":"new","from_seq":41,"to_seq":41,"clear_floor_seq":41}"#
@@ -182,6 +183,7 @@ struct DirectionClearTests {
         #expect(store.items.isEmpty)
         await CacheWrites.drain()
         let reopened = ChatStore(key: key, cacheFolder: root)
+        await reopened.waitForCachedHistoryLoad()
         #expect(reopened.items.isEmpty && reopened.covered == 41)
         #expect(reopened.history == "new" && reopened.clearFloorSeq == 41)
         let current = Item(id: "new#0", seq: 42, role: "user", kind: .text, text: "New message")

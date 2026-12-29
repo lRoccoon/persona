@@ -532,6 +532,11 @@
       "surface": "settings-navigation",
       "adapter": "swiftui",
       "binding": {
+        "apple/Persona/Views/Assistant/AssistantProfileComputers.swift": {"containers": ["AssistantProfileComputers"], "bindings": ["AssistantMigrationPlacement", "AssistantProfileLink", "assistantMigration"]},
+        "apple/Persona/Views/Assistant/AssistantProfileHub.swift": {"containers": ["AssistantProfileLink"], "bindings": ["NavigationLink"]},
+        "apple/Persona/Views/Assistant/AssistantProfileView.swift": {"builders": ["AssistantProfileRoute"], "bindings": ["assistantMigration", "AssistantMigrationSheet"]},
+        "apple/Persona/Views/Settings/ConversationLayoutSettingsPage.swift": {"containers": ["ConversationLayoutSettingsPage"], "bindings": ["assistantMigration", "LayoutPlacementRow"]},
+        "apple/Persona/Views/Settings/SecondaryLayoutSettings.swift": {"builders": ["rows"], "bindings": ["AssistantMigrationPlacement"]},
         "apple/Persona/Views/Settings/SettingsV2View.swift": {
           "containers": ["SettingsV2Home", "SettingsHomeToolbar"],
           "builders": ["phoneLabsAndAbout", "homeSections", "visibleSearchResults"],
@@ -983,7 +988,7 @@
         "harmony/entry/src/main/ets/pages/IndexSheetHosts.ets": {"bindings": ["IndexActiveRecordingBanner"]},
         "harmony/entry/src/main/ets/components/CallReturnPill.ets": {"containers": ["build"]},
         "harmony/entry/src/main/ets/pages/Index.ets": {
-          "containers": ["allChatsSheet", "autoChatsSheetContent", "personaRail", "phoneHeader", "selectedPeerMenu", "sidebarChatTile", "slimSessionHeader", "spacesContent"],
+          "containers": ["allChatsSheet", "autoChatsSheetContent", "personaRail", "phoneHeader", "rootModuleMenu", "selectedPeerMenu", "sidebarChatTile", "slimSessionHeader", "spacesContent"],
           "builders": ["collectChatActions", "destinationMenuItems", "drawerNarrowTile", "menus", "pinnedChatActions", "placedChatMenuActions", "showDirectionBadges"],
           "bindings": [
             "activeRecordingWorkspaceBanner",
@@ -1045,6 +1050,17 @@
       "adapter": "arkui",
       "binding": {
         "harmony/entry/src/main/ets/components/ShellHoverDeck.ets": {"containers": ["build"], "bindings": ["hoverDeckPill", "hoverPendingApprovalCard"]}
+      }
+    },
+    {
+      "client": "harmony",
+      "surface": "settings-navigation",
+      "adapter": "arkui",
+      "binding": {
+        "harmony/entry/src/main/ets/components/SettingsV2View.ets": {
+          "containers": ["SettingsV2Home"],
+          "bindings": ["categoryRow"]
+        }
       }
     },
     {

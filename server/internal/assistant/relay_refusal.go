@@ -6,6 +6,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,7 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 	msg := *head
 	code, _ := relayErrCode(err)
 	ctx := context.Background()
+	cards := s.cardsCarried(to, msg)
 	if supervisequeue.FoldsRefusalNotice(code) { // it takes no message at all: the cards waiting on it move on now (#38697)
 		s.relays.setup.Unreachable().Note(to, code)
 		go s.askTick(time.Now())
@@ -78,7 +80,7 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 	case msg.standalonePermission():
 		s.workEvent(machine, to, "ask_internal_delivery_failed", map[string]any{"id": msg.Card, "to": to, "code": code})
 		what = "its card moves on when its hold ends, or now when the conversation takes no message"
-		return false, nil
+		return false, func(ctx context.Context) { s.tellCardsRefused(ctx, machine, to, code, cards) }
 	case msg.Tool == superviseTool:
 		what = "delivery stopped; the owner is told"
 		outcome := assistantwire.TaskResultRetryable
@@ -95,9 +97,13 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 				}
 				return true, nil
 			}
-			return false, push
+			return false, func(ctx context.Context) {
+				s.tellCardsRefused(ctx, machine, to, code, cards)
+				push(ctx)
+			}
 		}
 		return false, func(ctx context.Context) {
+			s.tellCardsRefused(ctx, machine, to, code, cards)
 			s.markRelayTaskResultOutcome(ctx, msg, outcome)
 			push(ctx)
 		}
@@ -308,6 +314,34 @@ func (s *Service) relayRefusedNotice(ctx context.Context, machine, to string, ms
 		At: time.Now().UTC()}, true
 }
 
+// cardsCarried are the cards msg took to conversation to, those that still wait there: its own, or those a supervision
+// message told of.
+func (s *Service) cardsCarried(to string, msg relayMsg) []proto.Interaction {
+	if msg.Tool != superviseTool {
+		return s.fleet.cards.StillWith(to, []string{msg.Card}, msg.CardCreatedAt)
+	}
+	var ids []string
+	signals, _ := decodeDigestSignals(msg.Signals)
+	for _, g := range signals {
+		if id, _, _ := strings.Cut(g.Key, "@"); g.Kind == sigAsk && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return s.fleet.cards.StillWith(to, ids, time.Time{})
+}
+
+// tellCardsRefused tells the conversations that raised cards why conversation to did not get them (#44214). The line goes
+// in with the next message there: the card moves on by itself, so it is not worth a turn of its own.
+func (s *Service) tellCardsRefused(ctx context.Context, machine, to, code string, cards []proto.Interaction) {
+	for _, ix := range cards {
+		notice, ok := s.relayRefusedNotice(ctx, machine, to, relayMsg{From: ix.SessionID, Tool: ix.ToolName, Text: noticeAsk(ix)}, prompts.RelayRefused{Code: code, Card: true})
+		if ok {
+			notice.OnceID, notice.Internal = "card-refused-"+ix.ID+"-"+to, true
+			s.keepRelayLater(ix.SessionID, notice)
+		}
+	}
+}
+
 // behindHeld is what conversation from is told of a hold on what waits for conversation to, where it just queued a message.
 func (s *Service) behindHeld(to, from string) string {
 	s.relays.mu.Lock()
@@ -344,11 +378,12 @@ func (s *Service) quietNoticeRefused(ctx context.Context, msg relayMsg) {
 		}
 		if !s.pushQuietPlan(s.withTask(ix)) && !s.muted(ix.MachineID, ix.SessionID) {
 			if esc, wasEsc := s.escalatedCardOf(ctx, ix); wasEsc {
-				if esc.inApp {
+				if esc.InApp() {
 					return
 				}
-				if esc.explicit {
-					s.notifyInteractionWithEscalation(s.withTask(ix), s.machineName(ix.MachineID), s.fleetLive().LinkCovers(ix), true, esc.level, esc.key, esc.whyOwner)
+				if esc.Explicit() {
+					level, key, why := esc.Push()
+					s.notifyInteractionWithEscalation(s.withTask(ix), s.machineName(ix.MachineID), s.fleetLive().LinkCovers(ix), true, level, key, why)
 					return
 				}
 			}
@@ -377,7 +412,7 @@ func (s *Service) pendingUnroutedIx(id string) (proto.Interaction, bool) {
 	if id == "" {
 		return proto.Interaction{}, false
 	}
-	v, ok := s.fleet.cardView(id)
+	v, ok := s.fleet.cards.View(id)
 	if !ok || !unroutedCard(v) {
 		return proto.Interaction{}, false
 	}
@@ -398,7 +433,7 @@ func (s *Service) newestUnroutedTaskCard(t Todo) (proto.Interaction, bool) {
 	}
 	var newest proto.Interaction
 	found := false
-	for _, v := range s.fleet.activeCardViews() {
+	for _, v := range s.fleet.cards.Views() {
 		if !want[v.MachineID()][v.SessionID()] || !unroutedCard(v) {
 			continue
 		}

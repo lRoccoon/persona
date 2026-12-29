@@ -558,7 +558,7 @@ Freeze. **Snapshot** means the in-memory part goes into the record.
 | supervise | digests and signals | message to a session | `assistant.supervision_dedup` reserved before dispatch (fenced); `SupervisePending` in `assistant.relay` | **Yes**, pending signals | Drain `sentinelWg`. Snapshot batch deadlines, `digestUrgency`, `taken`, `endedUncertainHolds` (`server/internal/assistant/supervise_signals.go`). |
 | supervise | Agent-send reply waits (`tasks.agentSendWaits`, `server/internal/assistant/tasks.go`) | supervisor wake | none | **No** | **Snapshot.** |
 | notifications | `notify.request` pushes | push | the hub's `handed_over` per (manager, id); ids are random | Partly (the outbox is durable) | Gate. Drain `notifs.deliveryWG`. Snapshot pending follow-ups. |
-| notifications | owner card reminders (`remindTimer`, `reminded`, `server/internal/assistant/fleet_ix.go`) | reminder push | none | **No** | **Snapshot.** |
+| notifications | owner card reminders (`remindTimer`, `reminded`, `server/internal/assistant/conversation/cardbook`) | reminder push | none | **No** | **Snapshot.** |
 | notifications | finished-turn pushes (`turns`, `stopSig`, `pushedSig`) | push | none | **No** | **Snapshot.** |
 | outbox | replay of queued pushes and `ws.broadcast` | push, app update | `manager_outbox` plus the hub's `handed_over` | **Yes** | Gate. |
 | inbox | external routing, triage, progress jobs | model calls, item writes | one `ManagerBackgroundLease` per job | **Yes** | Leases stop renewing while frozen. |

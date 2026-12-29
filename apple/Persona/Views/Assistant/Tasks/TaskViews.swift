@@ -1039,7 +1039,8 @@ struct FeedLine: View {
         switch item.kind {
         case .plan, .task:
             if let tasks = DispatchedTasks.entries(for: item, plans: store.plans,
-                                                  titleOf: { store.todos[$0]?.title }, fallback: String(localized: "Tasks")) {
+                                                  titleOf: { store.todos[$0]?.title }, fallback: String(localized: "Tasks"),
+                                                  madeBy: { id in store.todos.values.filter { $0.planID == id }.map(\.id) }) {
                 let model = AppModel.shared
                 let rolesHere = model.collaborationRolesEnabled
                     && model.collaborationRolesEnabled(in: group, manager: model.feedManager(of: item.conversation, group: group))
@@ -1200,7 +1201,7 @@ struct AnsweredLine: View {
             ThemedIcon(Theme.Icon.done).font(Theme.Font.labelStrong)
             HStack(spacing: Theme.Space.xs) {
                 if let id = item.ref, store.todos[id] != nil {
-                    Button { store.detailTask = id } label: { Text(taskTitle).lineLimit(1) }
+                    Button { TaskNavigationRouter.shared.detailTask = id } label: { Text(taskTitle).lineLimit(1) }
                         .buttonStyle(.plain)
                 } else {
                     Text(taskTitle).lineLimit(1)
@@ -1224,7 +1225,7 @@ struct AnsweredLine: View {
         .accessibilityIdentifier(item.relayedAnswer ? "relayed-answer-line" : "answered-line")
         .accessibilityValue(expandable ? (open ? String(localized: "Expanded") : String(localized: "Collapsed [Assistant Sidebar e64447]")) : "")
         .accessibilityAction(named: open ? String(localized: "Collapse") : String(localized: "Expand")) { if expandable { toggle() } }
-        .accessibilityAction(named: "Open Task") { if let id = item.ref, store.todos[id] != nil { store.detailTask = id } }
+        .accessibilityAction(named: "Open Task") { if let id = item.ref, store.todos[id] != nil { TaskNavigationRouter.shared.openTask(id) } }
     }
 
     private func toggle() {
@@ -1276,7 +1277,7 @@ struct MessageCard: View {
                 .overlay(alignment: .leading) { Capsule().fill(Theme.loop).frame(width: Theme.Size.bar) }
             if let id = item.todoID, let todo = store.todos[id] {
                 let state = store.state(todo)
-                Button { store.detailTask = id } label: {
+                Button { TaskNavigationRouter.shared.detailTask = id } label: {
                     HStack(spacing: Theme.Space.s) {
                         TaskMark(state: state).scaledFrame(width: Theme.Size.markM)
                         Text(todo.title).font(Theme.Font.captionStrong).lineLimit(1)

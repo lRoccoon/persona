@@ -348,7 +348,7 @@ export struct ResourcesPage {
           Column({ space: 3 }) {
             if (this.resources.fleetSummary.cpuPercent !== null) {
               Row({ space: 4 }) {
-                Text('CPU').fontSize('10vp').minFontScale(1).maxFontScale(1.15).maxLines(1).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).flexShrink(0)
+                Text('CPU').fontSize('10vp').minFontScale(1).maxFontScale(1.15).maxLines(1).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).constraintSize({ minWidth: 30 }).flexShrink(0)
                 Column() {
                   this.miniProgressBar(
                     (): number => this.resources.fleetSummary.cpuPercent ?? 0,
@@ -359,7 +359,7 @@ export struct ResourcesPage {
             }
             if (this.resources.fleetSummary.memoryPercent !== null) {
               Row({ space: 4 }) {
-                Text('MEM').fontSize('10vp').minFontScale(1).maxFontScale(1.15).maxLines(1).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).flexShrink(0)
+                Text('MEM').fontSize('10vp').minFontScale(1).maxFontScale(1.15).maxLines(1).fontWeight(FontWeight.Medium).fontColor(Colors.secondary).constraintSize({ minWidth: 30 }).flexShrink(0)
                 Column() {
                   this.miniProgressBar(
                     (): number => this.resources.fleetSummary.memoryPercent ?? 0,

@@ -150,13 +150,13 @@ func TestBuildDirectionTreeProgressAndPartial(t *testing.T) {
 			func(g group) (string, bool, []sess) { return g.ID, g.Secretary, g.Sessions },
 			func(s sess) string { return s.MachineID },
 			func(visit func(map[string]*dirRec)) bool {
-				return sidebar.WithLocked(&dirMu, func() bool { return dirsLoaded }, func() map[string]*dirRec { return dirMap }, visit)
+				return withLocked(&dirMu, func() bool { return dirsLoaded }, func() map[string]*dirRec { return dirMap }, visit)
 			},
 			func(d *dirRec) *assistantwire.LeaderProgressSnapshot { return d.Progress },
 			spaces,
 			func(sp spaceRow) string { return sp.Slug + "/" + sp.ID },
 			func(visit func(map[string]assistantwire.LeaderProgressSnapshot)) bool {
-				return sidebar.WithLocked(&spaceMu, func() bool { return spacesLoaded }, func() map[string]assistantwire.LeaderProgressSnapshot { return spaceMap }, visit)
+				return withLocked(&spaceMu, func() bool { return spacesLoaded }, func() map[string]assistantwire.LeaderProgressSnapshot { return spaceMap }, visit)
 			},
 		)
 	}
@@ -203,4 +203,15 @@ func TestBuildDirectionTreeProgressAndPartial(t *testing.T) {
 	if _, _, _, _, _, complete, ok := build(); !ok || complete {
 		t.Fatalf("unloaded spaces must mark incomplete: complete=%v ok=%v", complete, ok)
 	}
+}
+
+// withLocked acquires mu, checks load, and passes get() to visit while the lock is held.
+func withLocked[M any](mu *sync.Mutex, load func() bool, get func() M, visit func(M)) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	if !load() {
+		return false
+	}
+	visit(get())
+	return true
 }

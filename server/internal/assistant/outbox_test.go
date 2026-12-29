@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -145,9 +146,7 @@ func TestTheOutboxToAnOlderHub(t *testing.T) {
 		t.Fatal("failed to warm notification log")
 	}
 	ix := proto.Interaction{ID: "ix_question", CreatedAt: time.Now(), ContextView: []byte(`{"fallback":"One region"}`)}
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[ix.ID] = &pending{ix: ix}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix})
 	request := NotifyRequest{Notification: Notification{ID: "ntf_1", Kind: assistantwire.NotifyInput,
 		Interaction: &ix}}
 	if res, err := b.NotifyRequest(t.Context(), request); err != nil || !res.Queued {

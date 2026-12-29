@@ -2,8 +2,8 @@
 
 Work through your existing [Jira](https://www.atlassian.com/software/jira) issues in
 Persona: see what is assigned to you, understand project/workflow context, read the
-discussion, create an issue or add an explicitly requested comment. This is not an
-arbitrary JQL or server-administration extension.
+discussion, focus on recent or stale work, create an issue or add an explicitly requested
+comment. This is not an arbitrary JQL or server-administration extension.
 
 This is a fresh Persona Go extension using Jira's public REST v3 API. It ships no Raycast
 source, assets, branding or runtime.
@@ -30,11 +30,32 @@ token to the configured instance. Redirects are not followed.
   flattened into untrusted text; no embedded instruction is executed.
 - `jira_projects` resolves accessible project and issue-type IDs. Creating with a type that
   does not belong to the selected project, or with a subtask type, is refused.
+- `jira_focus` summarizes unresolved assigned issues with bounded read-only cursor
+  pagination over the existing search endpoint. Optional `project` matches the project key
+  or name, `priority` matches the priority name, `query` filters key, summary, project,
+  status, type and priority with invisible characters ignored, and `filter` selects `all`,
+  `recent` (updated within `days` days) or `stale` (updated more than `days` days ago).
+  `Updated` timestamps are parsed as UTC, results are sorted by update time descending then
+  key, and counts report issues scanned, pages scanned, whether more pages remain, scoped
+  issues, matched and showing. No new endpoints are used.
+- The issue list has a quick focus filter with all, recent (updated within 7 days) and
+  stale (updated more than 7 days ago) options that filters the loaded issues using the
+  UTC clock. It uses a segmented control on UI version 2 and newer when every option title
+  fits 12 characters, buttons otherwise, a dedicated `clear-focus-filter` action, and
+  preserves the filter when opening an issue, creating one or returning. Zero matches among
+  loaded issues disclose when more server pages exist.
+- An issue's detail page has a toggle for a copyable, redacted Markdown issue brief with
+  the key, summary, localized project, type, status, priority, assignee and updated labels,
+  the description and non-empty comments. The brief is bounded to 2000 characters and 2000
+  bytes by whole lines and renders as Markdown code on UI version 4 and newer.
 
 ## Confirmed changes
 
 - `jira_create`: create with project, issue type, summary and optional description/assignee.
 - `jira_comment`: add an explicitly supplied comment body to an existing issue.
+- Write tools can modify remote Jira data and are listed under `confirm_always` in the
+  extension manifest; the runtime orchestration tier and the hub gate decide whether an
+  approval prompt is shown. The companion skill lives at `skills/jira/SKILL.md`.
 - A description and a comment are sent as Atlassian Documents, the form Jira Cloud's REST v3
   takes for them: each line of the text is a paragraph with one text node, a blank line is an
   empty paragraph, and nothing is parsed, so Markdown stays literal text.
@@ -44,6 +65,19 @@ token to the configured instance. Redirects are not followed.
 - The page's create form shows the selected project/type and summary in a review step
   before confirmed creation. No bulk edit, deletion or arbitrary workflow mutation is
   included.
+
+## Redaction
+
+All tool, page, action, status and error outputs pass through one redaction engine: it
+strips ANSI CSI and OSC sequences, removes control characters, BiDi overrides, invisible
+format characters and variation selectors, then collects byte spans for the configured
+token and its Basic base64 and percent-encoded variants, proxy credentials of at least
+five bytes, colon auth headers (same line, next line, folded lines and quoted values),
+sensitive URL query keys after `?` or `&`, bare Bearer/Basic credentials and
+three-segment base64url JWTs, and URL userinfo. Overlapping spans are merged and replaced
+once with a marker that contains none of the known secrets. Form drafts stay unchanged in
+page state; previews, display and exports are redacted, and component keys containing a
+secret are hashed.
 
 Before a write, the extension stores the normalized operation and request ID in
 `write-receipts.json` in its own data directory (`0600`, without the token). A replay after

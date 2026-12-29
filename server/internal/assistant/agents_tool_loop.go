@@ -533,7 +533,7 @@ func (s *Service) toolLoopAnswer(ctx context.Context, id string, r proto.Resolut
 		return true, cardanswer.ErrInvalidQuestionCancel
 	}
 	if r.SelectedSender != "" {
-		return true, errInvalidSenderSelection
+		return true, cardanswer.ErrInvalidSenderSelection
 	}
 	if err := s.loadToolLoops(ctx); err != nil {
 		return true, errors.New("the tool loop state could not be read yet")

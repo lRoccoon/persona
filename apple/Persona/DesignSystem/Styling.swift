@@ -1,3 +1,4 @@
+import BeautifulUI
 import SwiftUI
 
 // Surfaces and buttons that follow the chosen style (AppStyle, through StyleSpec.current): Liquid Glass in Liquid Glass /
@@ -31,6 +32,84 @@ extension View {
         } else {
             scrollContentBackground(.hidden).background(Theme.pageBackground)
         }
+    }
+
+    /// A compact status capsule pill: BeautifulUI's raised button surface, or a regular material capsule otherwise.
+    @ViewBuilder func statusCapsuleSurface() -> some View {
+        if AppStyle.current.usesBeautifulUI {
+            buiSurface(Capsule(), elevation: .button)
+        } else {
+            background(.regularMaterial, in: .capsule)
+        }
+    }
+
+    /// A tinted draft/recommendation well: neutral field well under BeautifulUI, accent-tinted card with hairline otherwise.
+    @ViewBuilder func draftWellSurface() -> some View {
+        if AppStyle.current.usesBeautifulUI {
+            background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        } else {
+            background(Theme.accent.opacity(0.07), in: .rect(cornerRadius: Theme.Radius.card))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(Theme.accent.opacity(0.18), lineWidth: Theme.Size.hairline))
+        }
+    }
+
+    /// Action button styling that adopts BeautifulUI's `.bui(...)` buttons when active and `.themedButton(...)` otherwise.
+    @ViewBuilder func buiActionButton(prominent: Bool = false) -> some View {
+        if AppStyle.current.usesBeautifulUI {
+            buttonStyle(.bui(prominent ? .accent : .secondary))
+        } else {
+            themedButton(prominent: prominent)
+        }
+    }
+
+    /// Removes vertical list row insets under BeautifulUI where `BUIListRow` carries its own vertical padding.
+    func bareListRowInsets() -> some View {
+        listRowVerticalInsets(StyleDispatch.bareListRowVerticalInset())
+    }
+
+    /// Applies `.buttonStyle(.plain)` under BeautifulUI (where row icon tiles carry tint) while leaving other styles untouched.
+    @ViewBuilder func plainButtonInBeautifulUI() -> some View {
+        if AppStyle.current.usesBeautifulUI {
+            buttonStyle(.plain)
+        } else {
+            self
+        }
+    }
+
+    /// Styles a list row as a floating card (or inset clear row) under BeautifulUI while keeping standard list chrome elsewhere.
+    @ViewBuilder func floatingCardListRow(
+        wrapsInCard: Bool = false,
+        cardHorizontalPadding: CGFloat = Theme.Space.m,
+        beautifulInsets: EdgeInsets = EdgeInsets(top: Theme.Space.xs, leading: Theme.Space.l, bottom: Theme.Space.xs, trailing: Theme.Space.l),
+        plainInsets: EdgeInsets? = nil,
+        appliesThemedRow: Bool = false
+    ) -> some View {
+        if AppStyle.current.usesBeautifulUI {
+            if wrapsInCard {
+                padding(.horizontal, cardHorizontalPadding)
+                    .card(padding: Theme.Space.flush)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(beautifulInsets)
+            } else {
+                listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(beautifulInsets)
+            }
+        } else if let plainInsets, appliesThemedRow {
+            listRowInsets(plainInsets).themedRow()
+        } else if let plainInsets {
+            listRowInsets(plainInsets)
+        } else if appliesThemedRow {
+            themedRow()
+        } else {
+            self
+        }
+    }
+
+    /// Applies style-specific edge insets without exposing `AppStyle.current` checks to feature views.
+    func stylePadding(beautiful: EdgeInsets, plain: EdgeInsets) -> some View {
+        padding(StyleDispatch.usesBeautifulUI() ? beautiful : plain)
     }
 }
 
@@ -318,4 +397,7 @@ extension Theme {
     /// The color `themedGroupedPage()` paints: what floats over such a page (a composer) is backed with it, so text
     /// that scrolls under it at large sizes does not show through.
     static var groupedPage: Color { StyleSpec.current.usesGlass ? Color(.systemGroupedBackground) : pageBackground }
+
+    /// The sidebar backdrop behind a split navigation column: the system sidebar fill under glass styles, the style's canvas otherwise.
+    static var sidebarBackdrop: Color { StyleDispatch.sidebarUsesGlass() ? Theme.systemSidebar : Theme.pageBackground }
 }

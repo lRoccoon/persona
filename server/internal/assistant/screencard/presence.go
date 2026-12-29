@@ -56,7 +56,7 @@ func Rows(list []proto.Session) map[string]proto.Session {
 
 // Presence belongs to one Codex screen occurrence, including its answer or
 // hand-back. A history scan can temporarily replace the blocked pane with a
-// non-terminal row. The fleet lock serializes observations and expiry.
+// non-terminal row. The cards' lock serializes observations and expiry.
 type Presence struct {
 	pane         string
 	rev          int64
@@ -129,7 +129,7 @@ func PutAwayIDs(entries map[string]Gone) map[string]bool {
 
 // Back consumes a detached or put-away occurrence when its card returns to the same session: the card inherits the
 // earlier ring, and whether it was the user's. A placeholder (dialog false) inherits the ring but leaves the mark, for its
-// dialog once it is drawn (#4252, #4979). The caller holds the fleet lock.
+// dialog once it is drawn (#4252, #4979). The caller holds the cards' lock.
 func Back(entries map[string]Gone, machine, session, id string, dialog bool, now time.Time, grace time.Duration) (back, announced, told bool) {
 	for k, g := range entries {
 		if g.Expired(now, grace) {
@@ -154,7 +154,7 @@ func Back(entries map[string]Gone, machine, session, id string, dialog bool, now
 // HandedBack suppresses the same dialog until the terminal moves on: shows another dialog, its input box or a screen of
 // an Agent whose dialogs no read may name, or, for Codex on reads absentFor apart, another whole screen, of which no card
 // is made. A read that shows nothing, a screen the dialog can be under, or part of a dialog, which its owner may be
-// scrolling, changes nothing. The caller holds the fleet lock.
+// scrolling, changes nothing. The caller holds the cards' lock.
 func (p *Probes) HandedBack(entries map[string]Gone, machine string, s proto.Session, text string, d *screen.Dialog, now time.Time) bool {
 	return p.handedBack(entries, machine, s.SessionID, cardID(machine, s.SessionID, d), shownBy(s.Agent, text, d, nil), now)
 }
@@ -260,7 +260,7 @@ func (r *probe) invalidateChanged(row proto.Session) {
 
 // Observe invalidates even a first capture if a list gap or a new turn
 // intervened. A later return of the same pane cannot validate the old read.
-// Observe and Current run under the fleet lock alongside the pending map.
+// Observe and Current run under the cards' lock.
 func (p *Probes) Observe(machine string, rows map[string]proto.Session) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

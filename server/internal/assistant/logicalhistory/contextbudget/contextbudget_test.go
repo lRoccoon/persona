@@ -375,9 +375,11 @@ func TestStandInPreservesBackgroundAndRefreshesStandingAcrossCompaction(t *testi
 		})
 	})
 
-	// Case 2: Previous snapshot in Book.last originally had NO standing section:
-	// stand-in automatically appends the independent last-good standing section (even after >5m).
-	t.Run("stand-in appends independent last-good standing section when previous snapshot lacked one", func(t *testing.T) {
+	// Case 2: Previous snapshot in Book.last originally had NO standing section, and the
+	// shared standing cache outlived its 5m TTL. When live resolution is unconfirmed empty,
+	// fail-closed stand-in must not append the cached standing section and must keep the
+	// base snapshot unchanged.
+	t.Run("stand-in does not append stale standing when live resolution is unconfirmed empty", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var b contextbudget.Book
 			standingGood := standingBlock("keep evidence attached", "prefer concise summaries")
@@ -391,7 +393,7 @@ func TestStandInPreservesBackgroundAndRefreshesStandingAcrossCompaction(t *testi
 				return assistantwire.ContextResult{Text: snapshotAt(time.Now().UTC(), "- Tasks: initial\n"+sec)}, true, nil
 			})
 
-			// Advance past standInFor (5m) to verify independent standing outlives Book.last's 5m TTL.
+			// Advance past standInFor (5m) so only Turn 2's base snapshot can stand in.
 			<-time.After(6 * time.Minute)
 
 			// Turn 2 succeeds with a base snapshot that has NO standing section (unconfirmed empty, e.g. extension outage).
@@ -402,7 +404,7 @@ func TestStandInPreservesBackgroundAndRefreshesStandingAcrossCompaction(t *testi
 			})
 
 			// Turn 3 times out while live standing is still unconfirmed empty (outage):
-			// stand-in must append the independent last-good standing section onto the base snapshot.
+			// fail-closed stand-in must keep the base snapshot without appending cached standing.
 			release := make(chan struct{})
 			res, _ := ask(t, &b, "mac", "s1", func(ctx context.Context) (any, bool, error) {
 				contextbudget.AuthorizedWithStanding(ctx, func(rctx context.Context) string {
@@ -414,8 +416,8 @@ func TestStandInPreservesBackgroundAndRefreshesStandingAcrossCompaction(t *testi
 			if !strings.Contains(res.Text, "- Tasks: post-outage-base") {
 				t.Fatalf("stand-in missing base snapshot:\n%s", res.Text)
 			}
-			if !strings.Contains(res.Text, "keep evidence attached") || !strings.Contains(res.Text, "prefer concise summaries") {
-				t.Fatalf("stand-in did not append independent last-good standing section:\n%s", res.Text)
+			if strings.Contains(res.Text, "keep evidence attached") || strings.Contains(res.Text, "prefer concise summaries") {
+				t.Fatalf("stand-in appended stale cached standing section:\n%s", res.Text)
 			}
 			close(release)
 			synctest.Wait()
@@ -493,9 +495,10 @@ func TestStandInPreservesBackgroundAndRefreshesStandingAcrossCompaction(t *testi
 		})
 	})
 
-	// Case 4: An older conversation whose cached snapshot / pin still holds 2 pre-hotfix rules
-	// automatically receives the 16 rules from the same-scope shared standing cache on post-compaction timeout.
-	t.Run("old 2-rule conversation upgrades to same-scope shared 16 rules on post-compaction timeout", func(t *testing.T) {
+	// Case 4: An older conversation whose cached snapshot still holds 2 pre-hotfix rules must not
+	// receive stale shared-cache rules when live resolution is unconfirmed empty; the old standing
+	// section is stripped while the rest of the snapshot stays.
+	t.Run("old 2-rule conversation strips stale standing on unconfirmed empty instead of using shared cache", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var b contextbudget.Book
 			const scopeLeader = "role=leader|scene=owner_leader|space=work|domain=work|projects=alpha|topics=?|lang=English|check=1"
@@ -534,7 +537,7 @@ func TestStandInPreservesBackgroundAndRefreshesStandingAcrossCompaction(t *testi
 			}
 
 			// Step 4a: First post-compaction full snapshot on leader-old times out while live read is unconfirmed empty.
-			// Must stand in with leader-old's background AND the same-scope shared 16 rules (not the old 2).
+			// Fail-closed stand-in must keep leader-old's background and strip both the old 2 rules and the shared 16.
 			postParams := json.RawMessage(`{"session_id":"leader-old","recovery_id":"compact-upgrade","prepare_recovery":true}`)
 			releaseA := make(chan struct{})
 			outA, handled, err := b.Answer(t.Context(), "mac", postParams, t.Logf, func(ctx context.Context) (any, bool, error) {
@@ -551,13 +554,13 @@ func TestStandInPreservesBackgroundAndRefreshesStandingAcrossCompaction(t *testi
 			if !strings.Contains(resA.Text, "- Tasks: leader-old-bg") {
 				t.Fatalf("stand-in lost leader-old background:\n%s", resA.Text)
 			}
-			if strings.Contains(resA.Text, "legacy pre-hotfix rule #01") {
-				t.Fatalf("stand-in still emitted old 2 rules instead of upgraded 16:\n%s", resA.Text)
+			if strings.Contains(resA.Text, "legacy pre-hotfix rule") {
+				t.Fatalf("stand-in kept old standing rules:\n%s", resA.Text)
 			}
 			for i := range sixteen {
 				want := fmt.Sprintf("upgraded scope rule #%02d", i+1)
-				if !strings.Contains(resA.Text, want) {
-					t.Fatalf("stand-in missing same-scope shared rule %q:\n%s", want, resA.Text)
+				if strings.Contains(resA.Text, want) {
+					t.Fatalf("stand-in resurrected shared cache rule %q:\n%s", want, resA.Text)
 				}
 			}
 			close(releaseA)

@@ -35,7 +35,7 @@ func (s *Service) isLeader(ctx context.Context, id string) bool {
 // Validate space leads, direction leads, and active eligible non-main assistant conversations. Outside directions only report.
 func (s *Service) validateSupervisorLead(ctx context.Context, id string) error {
 	seat, ok := s.activeSupervisor(ctx, id)
-	d, hasDir, loaded := s.directionSnapshot(ctx, id)
+	d, hasDir, loaded := s.directions().Snapshot(ctx, id)
 	return convpins.ValidateSupervisorTarget(
 		id, ok && seat.IsSpace(), s.supervisionRoleOf(ctx, id).IsLeader(),
 		hasDir, loaded, d.Outside != nil, s.ordinarySideEligible(ctx, id), errDirectionUnavailable,
@@ -367,7 +367,7 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 		return ""
 	}
 	if seat, _ := s.activeSupervisor(ctx, to); seat.IsDirection() {
-		d, _, loaded := s.directionSnapshot(ctx, to)
+		d, _, loaded := s.directions().Snapshot(ctx, to)
 		if !loaded {
 			return ""
 		}
@@ -490,11 +490,8 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 			return "", fmt.Errorf("%w: validate the approved operation against current state: %v", approvalops.ErrNotApplied, err)
 		}
 		priorEnded := convpins.PriorEndedAt(before, list, func(id string) (time.Time, bool) {
-			d, known, ok := s.directionSnapshot(ctx, id)
-			if ok && known && d.EndedAt != nil {
-				return *d.EndedAt, true
-			}
-			return time.Time{}, false
+			d, known, ok := s.directions().Snapshot(ctx, id)
+			return convpins.DerefTime(d.EndedAt), ok && known && d.EndedAt != nil
 		})
 		if _, err := s.updateProfile(ctx, func(v *Settings, write settings.ProfileEdit) error {
 			if !sameLeaders(v.Leaders, before) {
@@ -511,14 +508,18 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 			return "", err
 		}
 		// Removing a lead ends its direction: its open tasks go to main's supervision.
+		cctx := context.WithoutCancel(ctx)
 		handed := 0
 		for _, id := range before {
 			if !slices.Contains(list, id) {
-				s.preserveDirectionTitle(ctx, id)
-				handed += s.handBackDirectionTasks(context.WithoutCancel(ctx), id)
+				s.preserveDirectionTitle(ctx, s.settings(ctx), id, s.directions().Of(id))
+				handed += s.handBackDirectionTasks(cctx, id)
 			}
 		}
-		convpins.ClaimAddedLeaders(context.WithoutCancel(ctx), before, list, priorEnded, short, s.directionTodoOps())
+		convpins.PromoteAddedLeaders(cctx, before, list, priorEnded, func(ctx context.Context, id string) (time.Time, error) {
+			_, prev, err := s.directions().Promote(ctx, id, s.directionMachine(ctx, s.settings(ctx), id), "", "")
+			return prev, err
+		}, short, s.directionTodoOps())
 		s.settingsChanged(ctx)
 		out := fmt.Sprintf("assistant.leaders is %q: a manually started Agent the owner explicitly puts under one keeps its ordinary "+
 			"supervision there. A direction lead supervises its own task_plan work, including failed starts, retry and review; "+
@@ -627,7 +628,7 @@ func (s *Service) leaderList(ctx context.Context, cfg Settings, in []string) ([]
 		if err := checkNotRouterRole(ctx, s, id, "a direction leader"); err != nil {
 			return nil, err
 		}
-		if d := s.directionOf(id); d != nil && d.Outside != nil {
+		if d := s.directions().Of(id); d != nil && d.Outside != nil {
 			list = append(list, id) // a created conversationless direction survives whole-list edits
 			continue
 		}
@@ -654,26 +655,6 @@ func sameLeaders(a, b []string) bool {
 // endSessionCards ends the cards machine/session still waits on (cancelled in the history), as when its node goes away.
 // A caller that inspected particular cards before stopping the session can limit cancellation to those ids.
 func (s *Service) endSessionCards(machine, session string, only ...string) {
-	s.fleet.mu.Lock()
-	var ids []string
-	for id, p := range s.fleet.interactions {
-		if len(only) > 0 && !slices.Contains(only, id) {
-			continue
-		}
-		if p.ix.SessionID == session && s.sameMachine(p.ix.MachineID, machine) && (p.prepared != nil || !p.claimed) {
-			if p.prepared == nil {
-				p.claimed = true
-			}
-			ids = append(ids, id)
-		}
-	}
-	s.fleet.mu.Unlock()
-	s.larkModule().AskDetached(ids, resumeGrace, "")
-	for _, id := range ids {
-		if resolveFlow.EndPreparedByID(resolvePortFor(s), id, "cancelled", "The conversation that owned this approval ended; nothing changed.", "") {
-			continue
-		}
-		s.recordEnd(id, "cancelled", nil)
-		s.finishInteraction(id)
-	}
+	s.endCards(s.fleet.cards.EndSession(session, func(m string) bool { return s.sameMachine(m, machine) }, only), true,
+		"The conversation that owned this approval ended; nothing changed.")
 }

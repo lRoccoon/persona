@@ -92,8 +92,8 @@ func NorthStarWeeklyAt(ctx context.Context, manager, hub *db.DB, date, tz string
 	if err != nil {
 		return northstarweekly.Report{}, err
 	}
-	var dispatched []dispatchTask
-	if _, err := manager.Setting(ctx, dispatchSettingKey, &dispatched); err != nil {
+	dispatched, err := storedDispatched(ctx, manager)
+	if err != nil {
 		return northstarweekly.Report{}, err
 	}
 	continuations, continuationsReady, err := manager.NorthStarWeeklyContinuations(ctx)

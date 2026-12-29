@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -69,6 +70,7 @@ type agentSendNote struct {
 	until    time.Time
 	answered bool
 	exit     bool
+	taken    *taskapp.TakenSend // out from its note to its answer (tasksState.sendsTaken)
 }
 
 // sendsOut is what is out for one agent (tasksState.sendsOut): every send of more for its accepted task that still
@@ -141,7 +143,7 @@ func (o *sendsOut) holds(id string, doneAt time.Time) bool {
 // lost with a manager restart while the node holds the text, so the send must not go: the note is taken back as a send
 // that never went out, and the caller returns the error (the note is nil then).
 func (s *Service) noteAgentSend(ctx context.Context, self, mid, sid, task, text string) (*agentSendNote, error) {
-	n := &agentSendNote{s: s, key: [2]string{mid, sid}, from: self, at: time.Now(), exit: exitText(text)}
+	n := &agentSendNote{s: s, key: [2]string{mid, sid}, from: self, at: time.Now(), exit: exitText(text), taken: s.tasks.sendsTaken.Out(mid, sid)}
 	if n.exit {
 		return n, nil
 	}
@@ -150,6 +152,7 @@ func (s *Service) noteAgentSend(ctx context.Context, self, mid, sid, task, text 
 		return n, nil
 	}
 	if err := s.loadSendsOut(ctx); err != nil { // what a manager before this one kept is written with it
+		n.taken.Done(n.at)
 		return nil, errSendNotKept{task: t.ID, cause: err}
 	}
 	n.task, n.doneAt, n.until = t.ID, *t.DoneAt, n.at.Add(sendKeep)
@@ -196,11 +199,12 @@ func (n *agentSendNote) sent(ctx context.Context, err error) {
 	if n == nil {
 		return
 	}
+	took := n.taken.Done(time.Now()) // the directive's cutoff is when the node took the send, not when its bookkeeping is done (#48903)
 	if n.task == "" {
 		if err == nil {
 			n.s.noteTaskFollowup(ctx, n.from, n.key[0], n.key[1])
 			if !n.exit {
-				n.s.noteSupervisorDirective(ctx, n.from, n.key[0], n.key[1], time.Now())
+				n.s.noteSupervisorDirective(ctx, n.from, n.key[0], n.key[1], took)
 			}
 		}
 		return
@@ -218,7 +222,7 @@ func (n *agentSendNote) sent(ctx context.Context, err error) {
 	if err == nil {
 		n.s.noteTaskFollowup(ctx, n.from, n.key[0], n.key[1])
 		if !n.exit {
-			n.s.noteSupervisorDirective(ctx, n.from, n.key[0], n.key[1], time.Now())
+			n.s.noteSupervisorDirective(ctx, n.from, n.key[0], n.key[1], took)
 		}
 	}
 }

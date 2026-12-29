@@ -84,41 +84,11 @@ func (s *Service) markInteractionSeen(ctx context.Context, id string) bool {
 	if id == "" {
 		return false
 	}
-	var updated proto.Interaction
-	changed := false
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[id]
-	if p == nil || p.claimed || !ownerOnlyTimedCard(p.ix) {
-		s.fleet.mu.Unlock()
-		return false
-	}
-	if p.ix.SeenAt == nil {
-		now := time.Now().UTC()
-		p.ix.SeenAt = &now
-		ttl := p.seenTTL
-		if ttl <= 0 {
-			ttl = ownerCardSeenTTL(p.ix)
-		}
-		if ttl > 0 {
-			next := now.Add(ttl)
-			if p.ix.ExpiresAt.IsZero() || next.Before(p.ix.ExpiresAt) {
-				p.ix.ExpiresAt = next
-			}
-		}
-		updated = p.ix
-		changed = true
-		if p.deadlineChanged != nil {
-			select {
-			case p.deadlineChanged <- struct{}{}:
-			default:
-			}
-		}
-	}
-	s.fleet.mu.Unlock()
+	updated, changed, found := s.fleet.cards.NoteSeen(id, ownerOnlyTimedCard, ownerCardSeenTTL, time.Now())
 	if changed {
 		s.tellCard(s.withTask(updated))
 	}
-	return true
+	return found
 }
 
 // markSessionOwnerCardsSeen marks any unseen owner-only timed cards belonging to (machine, session)
@@ -128,13 +98,11 @@ func (s *Service) markSessionOwnerCardsSeen(ctx context.Context, machine, sessio
 		return
 	}
 	var ids []string
-	s.fleet.mu.Lock()
-	for id, p := range s.fleet.interactions {
-		if !p.claimed && p.ix.MachineID == machine && p.ix.SessionID == session && ownerOnlyTimedCard(p.ix) && p.ix.SeenAt == nil {
-			ids = append(ids, id)
+	for _, v := range s.fleet.cards.ViewsOn(machine) {
+		if ix := v.Ix(); !v.Claimed() && ix.SessionID == session && ownerOnlyTimedCard(ix) && ix.SeenAt == nil {
+			ids = append(ids, ix.ID)
 		}
 	}
-	s.fleet.mu.Unlock()
 	for _, id := range ids {
 		s.markInteractionSeen(ctx, id)
 	}

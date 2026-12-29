@@ -94,7 +94,7 @@ struct MeetingTalkButton: View {
     }
 
     /// Send's colors (`ComposerRoundButton`): ink on paper, the style's own under BeautifulUI.
-    private var ink: Color { AppStyle.current.usesBeautifulUI ? theme.colors.canvas : Theme.Shell.inkText }
-    private var fill: Color { AppStyle.current.usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink }
+    private var ink: Color { ComposerInk.sendInk(theme) }
+    private var fill: Color { ComposerInk.sendFill(theme) }
 }
 #endif

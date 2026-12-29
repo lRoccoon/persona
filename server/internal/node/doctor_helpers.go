@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/claudeplugin"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -27,10 +28,8 @@ func checkAgentSandbox(dir string) DoctorCheck {
 	return doctor.CheckAgentSandbox(dir, i18n.Default, agentSandboxOn, agentSandboxProbe, sandboxStatusPort)
 }
 
-func extensionHookOwner(dataDir, program string) string {
-	return doctor.ExtensionHookOwner(dataDir, program, func(root, id string) bool {
-		return (&pluginHost{dir: root}).owns(id)
-	})
+func extensionHookOwner(dataDir, programPath string) string {
+	return doctor.ExtensionHookOwner(dataDir, programPath, program.Owns)
 }
 
 func checkGlobalPermissionHooksIn(configDir, dataDir string, lang i18n.Lang) DoctorCheck {

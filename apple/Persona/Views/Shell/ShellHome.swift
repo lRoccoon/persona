@@ -406,35 +406,7 @@ struct StartErrorNote: View {
     var text: String
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI {
-            ShellErrorNote(text: text).padding(.horizontal, Theme.Space.s)
-        } else {
-            Label(text, systemImage: Theme.Icon.error)
-                .font(Theme.Font.caption)
-                .foregroundStyle(Theme.danger)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, Theme.Space.l)
-        }
-    }
-}
-
-/// The BeautifulUI style's start error: the message in its red on a soft red card, whole (a pill would cut it).
-private struct ShellErrorNote: View {
-    var text: String
-    @Environment(\.buiTheme) private var theme
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
-            ThemedIcon(Theme.Icon.error)
-            Text(text).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .buiFont(.detail)
-        .foregroundStyle(theme.colors.red)
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.sm)
-        .background(Theme.Fill.well, in: .rect(cornerRadius: theme.radii.card, style: .continuous))
-        .accessibilityElement(children: .combine)
+        ThemedErrorNote(text: text)
     }
 }
 
@@ -498,9 +470,10 @@ struct ShellNeedsYou: View {
     /// Its own height whatever it is offered: `body` picks the first that fits. `folded` is one line: the first row
     /// with the rest as a "+N" at its end; BeautifulUI's card, which has no such row, shows its count line alone.
     private func list(_ all: [Line], shown: Int, folded: Bool = false) -> some View {
-        Group {
-            if AppStyle.current.usesBeautifulUI { beautiful(all, shown: folded ? (all.count == 1 ? 1 : 0) : shown) }
-            else { plain(all, shown: shown, folded: folded) }
+        StyleAdaptiveView {
+            beautiful(all, shown: folded ? (all.count == 1 ? 1 : 0) : shown)
+        } plain: {
+            plain(all, shown: shown, folded: folded)
         }
         .fixedSize(horizontal: false, vertical: true)
     }

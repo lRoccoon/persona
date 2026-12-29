@@ -324,7 +324,7 @@ struct ToVerifyCardView: View {
 
     private var openButton: some View {
         Button {
-            if let open { open() } else { TasksStore.shared.detailTask = todo.id }
+            if let open { open() } else { TaskNavigationRouter.shared.detailTask = todo.id }
         } label: {
             Text("Open").lineLimit(1).buttonLabelHeight()
         }

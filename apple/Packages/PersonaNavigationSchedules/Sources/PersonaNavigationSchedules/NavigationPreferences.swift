@@ -39,7 +39,7 @@ public enum NavigationSidebarVisibility {
         isExtensionPage(id.rawValue)
     }
 
-    /// Built-in (non-extension) sidebar pages — including `settings` — default to hidden until listed in `sidebar_enabled`.
+    /// Built-in (non-extension) sidebar pages (including `settings`).
     public static func isBuiltInPage(_ key: String) -> Bool {
         !isExtensionPage(key)
     }
@@ -50,8 +50,8 @@ public enum NavigationSidebarVisibility {
 
     /// Evaluates whether a page key is visible in the sidebar / More list under the v2 default-hidden contract:
     /// - Omitted keys (`sidebar_omitted`) are always hidden.
-    /// - Built-in keys (non-`p:`, including `settings`) are visible only when explicitly present in `enabled`.
-    /// - Extension keys (`p:`) are visible unless present in `omitted`.
+    /// - All sidebar pages — built-in (including `settings`) and extension (`p:`) — are visible only when explicitly
+    ///   present in `enabled`.
     public static func isPageVisible(
         _ key: String,
         enabled: Set<NavigationPageID>,
@@ -68,8 +68,7 @@ public enum NavigationSidebarVisibility {
     ) -> Bool {
         let canonical = canonicalPageID(id) ?? id
         if omitted.contains(canonical) { return false }
-        if isBuiltInPage(canonical) { return enabled.contains(canonical) }
-        return true
+        return enabled.contains(canonical)
     }
 
     /// Normalizes and deduplicates a list of sidebar page keys while preserving order.
@@ -83,9 +82,12 @@ public enum NavigationSidebarVisibility {
 
     /// Projects a catalog against a navigation record's `pages`, `sidebar_enabled`, and `sidebar_omitted`
     /// following `spec/fixtures/navigation/sidebar-default-hidden.json` and `spec/fixtures/ui-placements/behavior.json`.
+    /// Opted-in grouped extension pages default into `shown` up to the 3-page extension cap; ungrouped extension
+    /// pages (and grouped extensions past the cap) default into `more` unless listed in `pages.shown`.
     public static func projectCatalog(
         _ catalog: [NavigationPageID],
-        record: NavigationPreferences
+        record: NavigationPreferences,
+        groupedPages: Set<NavigationPageID> = []
     ) -> (shown: [NavigationPageID], more: [NavigationPageID], visibleKeys: [NavigationPageID]) {
         let arrangement = record.pages ?? NavigationArrangement()
         let omitted = Set(record.sidebarOmitted ?? [])
@@ -93,15 +95,22 @@ public enum NavigationSidebarVisibility {
         let ordered = arrangement.orderedPages(catalog)
         let shownSet = Set(arrangement.shown.compactMap(canonicalPageID))
         let hiddenSet = Set(arrangement.hidden.compactMap(canonicalPageID))
+        let groupedSet = Set(groupedPages.compactMap(canonicalPageID))
         var shown: [NavigationPageID] = []
         var more: [NavigationPageID] = []
+        var extensionShownCount = 0
+        let extensionCap = 3
         for id in ordered {
             guard isPageVisible(id, enabled: enabled, omitted: omitted) else { continue }
             let canonical = canonicalPageID(id) ?? id
             if hiddenSet.contains(canonical) {
                 more.append(id)
-            } else if shownSet.contains(canonical) || isExtensionPage(canonical) {
+            } else if shownSet.contains(canonical) {
                 shown.append(id)
+                if isExtensionPage(canonical) { extensionShownCount += 1 }
+            } else if isExtensionPage(canonical), groupedSet.contains(canonical), extensionShownCount < extensionCap {
+                shown.append(id)
+                extensionShownCount += 1
             } else {
                 more.append(id)
             }

@@ -827,6 +827,7 @@ func RenderPRFollowupNotice(n PRFollowupNotice) string { return render("assistan
 type RelayRefused struct {
 	Language                       string
 	Tool, ID, Title, Code, Excerpt string
+	Card                           bool // a card the reader raised, which was handed to conversation ID; Excerpt is the card's
 	Held                           bool // not refused for good: it waits there until what Code names is put right
 	Passing                        bool // and that is expected to pass by itself
 }

@@ -480,7 +480,7 @@ struct ToolCallRow: View {
     var body: some View {
         let base = ToolPresentation.baseName(call.name)
         VStack(alignment: .leading, spacing: 0) {
-            let head = Group { if AppStyle.current.usesBeautifulUI { chipHeader } else { header(base) } }
+            let head = StyleAdaptiveView { chipHeader } plain: { header(base) }
                 .chatPinned(pinKey)
             if plan != nil, openPlan != nil {
                 head.contextMenu { Button("Details", action: toggleDetails) }
@@ -492,11 +492,11 @@ struct ToolCallRow: View {
             if plan != nil, openPlan != nil {
                 if isOpen { details }
             } else if base == "TodoWrite", openPlan == nil || isOpen {
-                if AppStyle.current.usesBeautifulUI {
-                    TodoList(todos: call.input["todos"]?.array ?? []).padding(.horizontal, pad).padding(.bottom, Theme.Space.m)
-                } else {
-                    TodoList(todos: call.input["todos"]?.array ?? []).padding(.leading, detailLeading).padding(.trailing, pad).padding(.bottom, Theme.Space.s)
-                }
+                TodoList(todos: call.input["todos"]?.array ?? [])
+                    .stylePadding(
+                        beautiful: EdgeInsets(top: 0, leading: pad, bottom: Theme.Space.m, trailing: pad),
+                        plain: EdgeInsets(top: 0, leading: detailLeading, bottom: Theme.Space.s, trailing: pad)
+                    )
             } else if isOpen {
                 details
             }
@@ -600,19 +600,8 @@ struct ToolCallRow: View {
         if let id = call.use.toolUseID, tasks.started.contains(id) || tasks.notes[id] != nil,
            !SubagentCard.isAgent(call) || tasks.started.contains(id) || call.input["run_in_background"]?.bool == true {
             let b = TaskNoteText.badge(tasks.notes[id] ?? [])
-            let text = Text(b.text).font(Theme.Font.label).foregroundStyle(b.failed ? Theme.danger : Color.secondary)
-            if AppStyle.current.usesBeautifulUI {
-                BUIPill(b.text, tone: b.failed ? .red : .neutral, truncates: false)
-            } else {
-                badgePill(text)
-            }
+            ThemedStatusPill(text: b.text, isError: b.failed)
         }
-    }
-
-    private func badgePill(_ text: some View) -> some View {
-        text.lineLimit(1).fixedSize()
-            .padding(.horizontal, Theme.Space.sm).padding(.vertical, Theme.Space.xxs)
-            .background(Theme.Fill.well, in: .capsule)
     }
 
     private func chip(_ subject: String) -> BeautifulUI.ToolCall {
@@ -1435,9 +1424,9 @@ struct TodoList: View {
     var todos: [JSONValue]
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI {
+        StyleAdaptiveView {
             TaskRows(Self.items(todos), style: .list, showsPills: false, maxWidth: nil)
-        } else {
+        } plain: {
             checklist
         }
     }

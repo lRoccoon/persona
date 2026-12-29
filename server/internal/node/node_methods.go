@@ -17,6 +17,12 @@ import (
 type Methods struct {
 	handlers map[methodName]methodHandler
 	sessions map[methodName]sessionHandler
+	prefixes []prefixHandler
+}
+
+type prefixHandler struct {
+	prefix string
+	handle func(context.Context, string, json.RawMessage) (any, error)
 }
 
 type methodName string
@@ -71,6 +77,41 @@ func (t *Methods) Dispatch(ctx context.Context, name string, raw json.RawMessage
 	}
 	out, err := h(ctx, raw)
 	return out, err, true
+}
+
+// bindPrefix reserves a managed prefix for its dedicated dispatcher. The prefix must be one of
+// reservedMethodPrefixes, non-empty and non-overlapping with a prefix already bound; assembly fails
+// on any conflict. Prefixes are matched in binding order, and overlaps are forbidden, so a name can
+// match at most one.
+func (t *Methods) bindPrefix(prefix string, h func(context.Context, string, json.RawMessage) (any, error)) {
+	m := methodName(prefix)
+	if prefix == "" {
+		m.reject(errUnnamedMethod)
+	}
+	if h == nil {
+		m.reject(errNoHandler)
+	}
+	if !slices.Contains(reservedMethodPrefixes, prefix) {
+		m.reject(errReservedPrefix)
+	}
+	for _, p := range t.prefixes {
+		if strings.HasPrefix(p.prefix, prefix) || strings.HasPrefix(prefix, p.prefix) {
+			m.reject(errPrefixOverlap)
+		}
+	}
+	t.prefixes = append(t.prefixes, prefixHandler{prefix: prefix, handle: h})
+}
+
+// DispatchPrefix answers a name under a bound managed prefix, leaving other names to the rest of
+// handleMethod. Exact ordinary entries keep precedence at the earlier Dispatch call.
+func (t *Methods) DispatchPrefix(ctx context.Context, name string, raw json.RawMessage) (any, error, bool) {
+	for _, p := range t.prefixes {
+		if strings.HasPrefix(name, p.prefix) {
+			out, err := p.handle(ctx, name, raw)
+			return out, err, true
+		}
+	}
+	return nil, nil, false
 }
 
 // methodParams decodes a call of method name's params into P. Fields P does not have are ignored, as the shared
@@ -132,6 +173,7 @@ var (
 	errNoHandler       = errors.New("a method in the table needs a handler")
 	errRegisteredTwice = errors.New("registered twice")
 	errReservedPrefix  = errors.New("reserved for a dedicated dispatcher")
+	errPrefixOverlap   = errors.New("prefix overlaps an existing binding")
 	errDeliveryAlias   = errors.New("delivery aliases cannot be registered")
 	errSessionBound    = errors.New("bound to a session: use BindSession")
 	errNotSessionBound = errors.New("not bound to a session: use Bind")
@@ -169,7 +211,7 @@ var (
 	deliveryAliases = []methodName{nodeproto.SourceSend, nodeproto.OwnerInterrupt, nodeproto.OwnerCardAnswer}
 
 	// reservedMethodPrefixes are the namespaces handleMethod hands to a dispatcher of their own (assistantSegment,
-	// backendGit, handleUpdate, taskWorkspace, handlePlugins), before the table or after it: a table entry under one
-	// would never be reached, or would take the method from its dispatcher.
+	// backendGit, handleUpdate, taskWorkspace, or a prefix bound with bindPrefix), before the table or after it: a table
+	// entry under one would never be reached, or would take the method from its dispatcher.
 	reservedMethodPrefixes = []string{"agentbot.", "assistant.segment.", methodGitBackendPrefix, "node.update.", "task.workspace.", "plugin.node."}
 )

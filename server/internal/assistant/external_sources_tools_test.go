@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/mcptoolgolden"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -119,7 +120,7 @@ func TestExternalSourceToolsManageBindingsAndCompareApprovedState(t *testing.T) 
 		if beforeAnswer != nil {
 			beforeAnswer(card)
 		}
-		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":true}`)}); stale != errors.Is(err, errNotPending) || (!stale && err != nil) {
+		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":true}`)}); stale != errors.Is(err, cardanswer.ErrNotPending) || (!stale && err != nil) {
 			t.Fatal(err)
 		}
 		got := <-result

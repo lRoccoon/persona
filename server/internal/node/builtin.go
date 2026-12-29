@@ -2,7 +2,7 @@ package node
 
 // Built-in programs (#1830 steps 5-6): cua, ego and imessage run in-process. Hubs using builtin_programs call
 // plugin.node.call {id, method, params}; legacy hubs use computer.*/browser.*/connector.*. Both route here.
-// Handoff ids in builtinHandoffs (imessage only) may be taken over by an installed package while its lease is live.
+// Handoff ids in localext/program (imessage only) may be taken over by an installed package while its lease is live.
 
 import (
 	"context"
@@ -14,29 +14,23 @@ import (
 	"github.com/nwverse/persona/server/internal/node/computerport"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// builtinHandoffs are the built-in program ids an installed package of the same id may take over (#16271). A package
-// of one of these ids is allowed through plugin.node.start and answers calls while it runs; the built-in stays the
-// fallback (and the only answer on a build without the reader). cua, ego and iphone are never added.
-var builtinHandoffs = map[string]bool{imessagewire.ID: true}
-
 // builtinHandoffsInfo is node.info's builtin_handoffs, in a fixed order. It is the same on every build, including
 // persona_without_imessage and persona_core_only: a node built without the reader still lets the official package
-// supply Messages through the hand-off.
+// supply Messages through the hand-off. The hand-off membership itself is owned by localext/program.
 func builtinHandoffsInfo() []string { return []string{imessagewire.ID} }
-
-// builtinProgramIDs lists the reserved slots in announcement order.
-var builtinProgramIDs = []string{"cua", "ego", "imessage", "iphone"}
 
 // Only advertise available readers. A trimmed node still supports package
 // handoff, and the reserved IDs keep their N-1 RPC routing.
 func builtinProgramsInfo() []string {
 	enabled := nodeModules()
-	out := make([]string, 0, len(builtinProgramIDs))
-	for _, id := range builtinProgramIDs {
+	ids := program.IDs()
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
 		if id == "cua" && cuaBridgeFor(enabled) == nil ||
 			id == "ego" && computerport.Browser(enabled) == nil ||
 			id == imessagewire.ID && imessageport.Serve(enabled) == nil ||

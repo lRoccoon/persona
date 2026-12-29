@@ -6,30 +6,8 @@ import (
 	"sync"
 )
 
-// nodePrivacyEnv are the environment variables every node program gets about the macOS privacy attribution the node
-// itself runs under (#16271). A package that takes over the built-in imessage program is a child of the node process;
-// TCC's responsible-process attribution is inherited across fork/exec, so the node's existing Full Disk Access covers
-// it, and the package's denial guide must name the same program the built-in reader names.
-//
-// PERSONA_NODE_VIA is how the node was started ("launchd" or "ssh"; omitted when unknown) and
-// PERSONA_NODE_PRIVACY_PROGRAM is the program TCC holds the grant to (fullDiskAccessProgram: the LaunchAgent's
-// program, the node binary, or the ssh responsible program's wording input). Both are set only on darwin and only
-// when known; on Linux and Windows the slice is nil and the child environment is unchanged. The names carry the
-// reserved PERSONA_ prefix (compat.ReservedEnv), so no manifest's env can set or override them: ph.run appends them
-// after the manifest variables and skips reserved names from manifests.
-func nodePrivacyEnv(goos, via, program string) []string {
-	if goos != "darwin" {
-		return nil
-	}
-	var env []string
-	if via != "" {
-		env = append(env, "PERSONA_NODE_VIA="+via)
-	}
-	if program != "" {
-		env = append(env, "PERSONA_NODE_PRIVACY_PROGRAM="+program)
-	}
-	return env
-}
+// The macOS privacy attribution the node process itself runs under is probed once per process here; the program
+// owner (localext/program) encodes it into each extension program's environment through its Builtins.Privacy.
 
 // nodePrivacy is the once-per-process macOS privacy attribution of the node.
 type nodePrivacy struct {

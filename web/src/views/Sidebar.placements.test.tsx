@@ -870,7 +870,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     resetDirectionNames();
     resetDirectionTree();
     resetSidebarRowDisplay();
-    setShellEntry(true);
+    setShellEntry(false);
     setRecentCount(5);
     Reflect.deleteProperty(document, "fullscreenEnabled");
     Reflect.deleteProperty(document, "exitFullscreen");
@@ -1471,6 +1471,9 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
   it("keeps Persona chat ordering out of code-projects mode when the Agents section is hidden (#44888)", async () => {
     localStorage.setItem(CODE_PROJECTS_LABS_KEY, "1");
     localStorage.setItem(CODE_PROJECTS_VIEW_KEY, "1");
+    placementsState.sessions = {
+      m1: [{ machine_id: "m1", session_id: "agent-1", title: "Worker 1", cwd: "/work", status: "idle", state: "idle" }],
+    };
     placementsState.assistant = {
       machine_id: "m1",
       main: "main-chat",
@@ -1987,6 +1990,9 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
 
   it("defaults to single-column, preserves legacy three-column opt-ins, and always honors explicit ui_placements variants", async () => {
     const baseAssistant = placementsState.assistant!;
+    placementsState.sessions = {
+      m1: [{ machine_id: "m1", session_id: "agent-1", title: "Worker 1", cwd: "/work", status: "idle", state: "idle" }],
+    };
     // 1. Default branch: fresh baseline ("default" or unset) with no legacy opt-in renders single-column ("default").
     const freshBaseline = makeSnapshot();
     freshBaseline.layout.baseline = [

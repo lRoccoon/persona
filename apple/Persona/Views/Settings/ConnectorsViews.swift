@@ -556,9 +556,9 @@ private struct ConnectorRowLabel: View {
     var value: String
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI {
+        StyleAdaptiveView {
             SettingsRow(title: title, symbol: symbol, tint: Theme.accent, value: value, brand: brand)
-        } else {
+        } plain: {
             LabeledContent {
                 Text(value).lineLimit(1)
             } label: {

@@ -36,7 +36,7 @@
     <string name="settings_sidebar_pages_group_name">Group name</string>
     <string name="settings_sidebar_pages_group_empty">No pages here yet. Move a page into this group from its menu.</string>
     <string name="settings_sidebar_pages_save">Save</string>
-    <string name="settings_sidebar_pages_footer">Built-in pages stay hidden from the sidebar and More by default until you turn them on here. Use the arrows to reorder shown pages, switch them between the sidebar and More, or group related pages together; up to %1$d grouped extension pages appear in the sidebar by default.</string>
+    <string name="settings_sidebar_pages_footer">Sidebar pages stay hidden from the sidebar and More by default until you turn them on here. Use the arrows to reorder shown pages, switch them between the sidebar and More, or group related pages together; up to %1$d enabled grouped extension pages appear in the sidebar by default.</string>
     <string name="settings_sidebar_pages_synced_footer">All your devices follow this arrangement.</string>
     <string name="settings_sidebar_pages_local_only">Saved on this device only. Update your Hub to sync across devices.</string>
     <string name="settings_sidebar_pages_readonly_title">Read-only device</string>

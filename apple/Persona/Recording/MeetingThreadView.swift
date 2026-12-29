@@ -382,10 +382,7 @@ struct MeetingThreadView: View {
     }
 
     private var rule: some View {
-        let beautiful = AppStyle.current.usesBeautifulUI
-        return Rectangle().fill(beautiful ? Theme.cardStroke : Color(uiColor: .separator))
-            .frame(height: beautiful ? Theme.Size.line : Theme.Size.hairline)
-            .frame(maxWidth: .infinity)
+        ThemedRule()
             .accessibilityHidden(true)
     }
 

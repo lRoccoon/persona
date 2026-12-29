@@ -83,6 +83,22 @@ func (s *Service) dispatched(ctx context.Context) []dispatchTask {
 	return slices.Clone(b.tasks)
 }
 
+// dispatchSettingReader reads one settings row. The dispatch book is the only writer of dispatchSettingKey; the
+// read-only weekly report reads the same record through storedDispatched rather than naming the key itself.
+type dispatchSettingReader interface {
+	Setting(ctx context.Context, key string, dst any) (bool, error)
+}
+
+// storedDispatched decodes the persisted dispatch records straight from a store, without the process book's
+// in-memory additions. It is the query the weekly readout uses for the stored history.
+func storedDispatched(ctx context.Context, st dispatchSettingReader) ([]dispatchTask, error) {
+	var saved []dispatchTask
+	if _, err := st.Setting(ctx, dispatchSettingKey, &saved); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
 // loadDispatched reads the saved tasks once, before those this process added; the book's lock is held.
 func (s *Service) loadDispatched(ctx context.Context) {
 	b := &s.dispatch
@@ -90,8 +106,8 @@ func (s *Service) loadDispatched(ctx context.Context) {
 	if b.loaded || st == nil {
 		return
 	}
-	var saved []dispatchTask
-	if _, err := st.Setting(ctx, dispatchSettingKey, &saved); err != nil {
+	saved, err := storedDispatched(ctx, st)
+	if err != nil {
 		s.logf("dispatch: the saved tasks could not be read: %v", err)
 		return
 	}

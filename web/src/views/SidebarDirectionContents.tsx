@@ -2,6 +2,7 @@
 // Renders flattened sub-Agent rows directly (no intermediate to-do hierarchy, no todo checkboxes, no inline chat icons,
 // and no bottom "Direction details" footer link — Direction details now lives in the chat header overflow menu).
 import { memo, useMemo } from "react";
+import { archivedNow, useArchivedRev } from "../lib/agent-archive-state";
 import { sessionKey, sessionRowKey } from "../lib/child-sessions";
 import { t } from "../i18n";
 import {
@@ -176,12 +177,15 @@ export default function SidebarDirectionContents({
   go: GoFn;
   onNavigate?: () => void;
 }) {
+  const archivedRev = useArchivedRev();
   const visibleSessions = useMemo(() => {
-    const list = node.sessions ?? [];
+    void archivedRev;
+    const list = (node.sessions ?? []).filter((s) => !archivedNow(s.machine_id, s.session_id));
     return isHiddenFiledSession ? list.filter((s) => !isHiddenFiledSession(s)) : list;
-  }, [node.sessions, isHiddenFiledSession]);
+  }, [archivedRev, node.sessions, isHiddenFiledSession]);
 
   const { todos, direct, unplacedFiled } = useMemo(() => {
+    void archivedRev;
     const sessions = new Map(agentSessions.map((s) => [sessionRowKey(s.machine_id, s.session_id, ""), s]));
     const placed = new Set<string>();
     const rows: FlatTaskRow[] = [];
@@ -201,7 +205,7 @@ export default function SidebarDirectionContents({
       ? orderedFiled.filter((s) => !placed.has(sessionKey(s.machine_id, s.session_id)))
       : [];
     return { todos: rows, direct: directNodes, unplacedFiled: filedRemaining };
-  }, [agentSessions, mode, node.tasks, showDetailLink, visibleSessions]);
+  }, [agentSessions, archivedRev, mode, node.tasks, showDetailLink, visibleSessions]);
 
   const alignDirectionEnd = mode === "pinned";
   const row = { keyPrefix: `d:${node.id}:`, reg, hover, go };

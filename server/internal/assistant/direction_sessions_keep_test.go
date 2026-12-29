@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -199,7 +201,7 @@ func TestProfileLeavesKeepOutWhenPlacementsCannotBeRead(t *testing.T) {
 			s.deletedConversations.loaded = false
 			s.deletedConversations.mu.Unlock()
 		}},
-		{directionsKey, func(s *Service) { s.directions.mu.Lock(); s.directions.loaded = false; s.directions.mu.Unlock() }},
+		{settings.DirectionsKey, func(s *Service) { directiontest.Unload(s.directions()) }},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			st := &memStore{}

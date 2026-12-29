@@ -330,3 +330,27 @@ func TestBuiltinRuntimeCapsExcludeStaticPi(t *testing.T) {
 		t.Fatalf("pi without a declaration should judge runtime_unknown, got codes %v", codes)
 	}
 }
+
+func TestChannelUnknownEmptyUsesUnconfiguredCopyAndKeepsNamedCopy(t *testing.T) {
+	caps := MergeRuntimeCaps(BuiltinRuntimeCaps(), nil)
+	d := ExecDecl{Runtimes: caps, Channels: map[string]proto.ChannelSupply{}}
+	for _, lang := range []i18n.Lang{i18n.ZhHans, i18n.En, i18n.Ja} {
+		emptyVerdict := d.Resolve(proto.ExecutionSpec{Runtime: "claude"}, "").ProtoVerdict(lang)
+		if emptyVerdict.Level != proto.CombinationBlocked || len(emptyVerdict.Reasons) == 0 || emptyVerdict.Reasons[0].Code != proto.ReasonChannelUnknown {
+			t.Fatalf("%s empty channel verdict = %+v, want blocked channel_unknown", lang, emptyVerdict)
+		}
+		wantEmpty := i18n.T(lang, "assistant-execution.reason_channel_unconfigured")
+		if emptyVerdict.Reasons[0].Text != wantEmpty {
+			t.Errorf("%s empty channel text = %q, want %q", lang, emptyVerdict.Reasons[0].Text, wantEmpty)
+		}
+		if strings.Contains(emptyVerdict.Reasons[0].Text, "「」") || strings.Contains(emptyVerdict.Reasons[0].Text, `""`) {
+			t.Errorf("%s empty channel text rendered empty quotes: %q", lang, emptyVerdict.Reasons[0].Text)
+		}
+
+		namedVerdict := d.Resolve(proto.ExecutionSpec{Runtime: "claude", Channel: "foo"}, "").ProtoVerdict(lang)
+		wantNamed := i18n.T(lang, "assistant-execution.reason_channel_unknown", i18n.Args{"channel": "foo"})
+		if len(namedVerdict.Reasons) == 0 || namedVerdict.Reasons[0].Text != wantNamed {
+			t.Errorf("%s named channel text = %+v, want %q", lang, namedVerdict.Reasons, wantNamed)
+		}
+	}
+}

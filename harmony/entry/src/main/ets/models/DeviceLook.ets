@@ -16,6 +16,7 @@ import { chooseDeviceLookAvatarFile, deviceLookPackageJSON, deviceLookPalette, p
 const HIDDEN_CHAT_TOOLS_KEY: string = 'ui.hiddenChatTools';
 const STORAGE_KEY: string = 'device-look';
 const SIDEBAR_CONVERSATION_TREE_KEY: string = 'ui.sidebarConversationTree';
+const PHONE_CHATS_ENABLED_KEY: string = 'labs.phoneChats';
 const BUILTIN_ID: string = 'persona';
 const BUILTIN_KEY: string = 'builtin:persona';
 const MAX_AVATAR_BYTES: number = DEVICE_LOOK_MAX_AVATAR_BYTES;
@@ -63,6 +64,7 @@ export class DeviceLook {
   @Trace returnSends: boolean = false;
   @Trace hapticsEnabled: boolean = true;
   @Trace sidebarConversationTreeEnabled: boolean = true;
+  @Trace phoneChatsEnabled: boolean = false;
   @Trace avatars: DeviceLookAvatar[] = [new DeviceLookAvatar(BUILTIN_ID, 'Mochi')];
   @Trace busy: boolean = false;
   @Trace error: string = '';
@@ -84,6 +86,9 @@ export class DeviceLook {
   private savedSidebarConversationTree: boolean = true;
   private sidebarConversationTreeRevision: number = 0;
   private sidebarConversationTreeListeners: Set<(enabled: boolean) => void> = new Set();
+  private savedPhoneChatsEnabled: boolean = false;
+  private phoneChatsRevision: number = 0;
+  private phoneChatsListeners: Set<(enabled: boolean) => void> = new Set();
 
   get avatarId(): string { return this.selectedAvatar.id; }
   get avatarKey(): string { return this.selectedAvatar.optionKey(); }
@@ -117,6 +122,9 @@ export class DeviceLook {
     Haptics.setEnabled(this.hapticsEnabled);
     this.savedSidebarConversationTree = (await store.get(SIDEBAR_CONVERSATION_TREE_KEY).catch(() => '')) !== 'false';
     this.publishSidebarConversationTree(this.savedSidebarConversationTree);
+    const savedPhoneChatsRaw = (await store.get(PHONE_CHATS_ENABLED_KEY).catch(() => '')).trim().toLowerCase();
+    this.savedPhoneChatsEnabled = savedPhoneChatsRaw === '1' || savedPhoneChatsRaw === 'true';
+    this.publishPhoneChatsEnabled(this.savedPhoneChatsEnabled);
   }
 
   private beginBusy(): number {
@@ -355,6 +363,62 @@ export class DeviceLook {
     if (enabled === this.sidebarConversationTreeEnabled) return;
     this.sidebarConversationTreeEnabled = enabled;
     this.sidebarConversationTreeListeners.forEach((listener: (enabled: boolean) => void) => listener(enabled));
+  }
+
+  subscribePhoneChatsEnabled(listener: (enabled: boolean) => void): () => void {
+    this.phoneChatsListeners.add(listener);
+    return (): void => { this.phoneChatsListeners.delete(listener); };
+  }
+
+  async setPhoneChatsEnabled(enabled: boolean): Promise<boolean> {
+    const store = this.storage;
+    if (!this.ready || !store) return false;
+    const revision = ++this.phoneChatsRevision;
+    const task = this.commitTail.then(async (): Promise<boolean> => {
+      if (enabled === this.savedPhoneChatsEnabled) return true;
+      try {
+        await store.put(PHONE_CHATS_ENABLED_KEY, enabled ? '1' : '0');
+        this.savedPhoneChatsEnabled = enabled;
+        this.error = '';
+        return true;
+      } catch (_) {
+        if (revision === this.phoneChatsRevision) {
+          this.publishPhoneChatsEnabled(this.savedPhoneChatsEnabled);
+          this.error = 'device_look_storage_failed';
+        }
+        return false;
+      }
+    });
+    this.commitTail = task.then(() => {}).catch(() => {});
+    this.publishPhoneChatsEnabled(enabled);
+    return task;
+  }
+
+  private publishPhoneChatsEnabled(enabled: boolean): void {
+    if (enabled === this.phoneChatsEnabled) return;
+    this.phoneChatsEnabled = enabled;
+    this.phoneChatsListeners.forEach((listener: (enabled: boolean) => void) => listener(enabled));
+  }
+
+  async readDevicePreference(key: string): Promise<string> {
+    if (!this.storage || !key) return '';
+    try { return await this.storage.get(key); }
+    catch (_) { return ''; }
+  }
+
+  async writeDevicePreference(key: string, value: string): Promise<boolean> {
+    const store = this.storage;
+    if (!this.ready || !store || !key) return false;
+    const task = this.commitTail.then(async (): Promise<boolean> => {
+      try {
+        await store.put(key, value);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+    this.commitTail = task.then(() => {}).catch(() => {});
+    return task;
   }
 
   async setChatToolVisible(id: string, visible: boolean): Promise<boolean> {

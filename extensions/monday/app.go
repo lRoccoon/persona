@@ -22,6 +22,7 @@ type app struct {
 	receipts *writeStore
 	lastOK   time.Time
 	lastErr  error
+	now      func() time.Time
 }
 
 type hubNotifier interface{ Invalidate(string) error }
@@ -94,12 +95,15 @@ func (a *app) status() map[string]any {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	state := "ok"
+	token := ""
 	if a.client == nil || a.client.token == "" {
 		state = "not_configured"
+	} else {
+		token = a.client.token
 	}
 	out := map[string]any{"state": state, "account": "monday 个人工作项"}
 	if a.lastErr != nil {
-		out["error"] = clipText(a.lastErr.Error(), 200)
+		out["error"] = clipText(redactSecrets(a.lastErr.Error(), token), 200)
 		switch {
 		case errors.Is(a.lastErr, errToken):
 			out["state"] = "not_signed_in"
@@ -146,7 +150,11 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "actions.list":
 		return map[string]any{"tools": actionTools}, nil
 	case "actions.describe":
-		return describeAction(in.Name, in.Args)
+		token := ""
+		if c, _, _ := a.snapshot(); c != nil {
+			token = c.token
+		}
+		return describeActionWithToken(in.Name, in.Args, token)
 	case "actions.do":
 		if len(in.RequestID) == 0 || len(in.RequestID) > 128 || strings.TrimSpace(in.RequestID) == "" {
 			return nil, errors.New("actions.do needs a nonempty request_id of at most 128 characters")

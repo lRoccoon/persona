@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1119,7 +1120,7 @@ func pendingModelCard(t *testing.T, s *Service, row proto.Session) proto.Interac
 	s.work.cards[ix.ID] = ix
 	s.work.loaded = true
 	s.work.mu.Unlock()
-	putPending(s, &pending{ix: ix, local: func(ctx context.Context, r proto.Resolution) error {
+	pendCard(s, cardbooktest.Card{Ix: ix, Local: func(ctx context.Context, r proto.Resolution) error {
 		_, err := s.workAnswer(ctx, ix.ID, r)
 		return err
 	}})

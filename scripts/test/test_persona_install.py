@@ -189,6 +189,104 @@ exec /usr/bin/curl -fsSL "http://127.0.0.1:{server.server_port}/$path" -o "$4"
             self.assertTrue(os.access(tools / 'herdr', os.X_OK))
             self.assertIn('herdr: installed', result.stdout + result.stderr)
 
+    def test_claude_cli_auto_install_and_graceful_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            # Local stub installer for Claude Code that puts a fake claude binary in ~/.local/bin.
+            claude_installer = home / 'fake-claude-install.sh'
+            claude_installer.write_text(
+                '#!/bin/sh\nmkdir -p "$HOME/.local/bin"\n'
+                'printf "#!/bin/sh\\necho 2.1.500\\n" > "$HOME/.local/bin/claude"\n'
+                'chmod 755 "$HOME/.local/bin/claude"\n'
+            )
+            # Serve the fake installer via file URL by intercepting curl in PATH, or override via local HTTP server.
+            class ClaudeHandler(SimpleHTTPRequestHandler):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, directory=str(home), **kwargs)
+                def log_message(self, *args):
+                    pass
+            srv = ThreadingHTTPServer(('127.0.0.1', 0), ClaudeHandler)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                # 1. Installs claude into ~/.local/bin when enabled.
+                result = self.run_install(home, extra={
+                    'PERSONA_INSTALL_CLAUDE': '1',
+                    'PERSONA_CLAUDE_INSTALL': f'http://127.0.0.1:{srv.server_port}/fake-claude-install.sh',
+                })
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(os.access(home / '.local/bin/claude', os.X_OK))
+                self.assertIn('claude: installed', result.stdout + result.stderr)
+
+                # 2. Failed claude install only warns and never fails install.sh.
+                home_fail = home / 'fail-home'
+                home_fail.mkdir()
+                res_fail = self.run_install(home_fail, extra={
+                    'PERSONA_INSTALL_CLAUDE': '1',
+                    'PERSONA_CLAUDE_INSTALL': f'http://127.0.0.1:{srv.server_port}/missing.sh',
+                })
+                self.assertEqual(res_fail.returncode, 0, res_fail.stderr)
+                self.assertIn('could not install Claude Code', res_fail.stderr)
+
+                # 3. Hub-only container (PERSONA_LOCAL_NODE=0) skips agent CLI installation cleanly.
+                home_hub_only = home / 'hub-only-home'
+                home_hub_only.mkdir()
+                res_hub = self.run_install(home_hub_only, extra={
+                    'PERSONA_LOCAL_NODE': '0',
+                    'PERSONA_INSTALL_CLAUDE': '1',
+                    'PERSONA_CLAUDE_INSTALL': f'http://127.0.0.1:{srv.server_port}/missing.sh',
+                })
+                self.assertEqual(res_hub.returncode, 0, res_hub.stderr)
+                self.assertNotIn('could not install Claude Code', res_hub.stderr)
+
+                # 4. Optional Codex install skips gracefully when npm is absent (use a clean PATH dir without npm).
+                home_codex = home / 'codex-no-npm'
+                home_codex.mkdir()
+                clean_bin = home / 'clean-bin-no-npm'
+                clean_bin.mkdir()
+                for tool in ('sh', 'uname', 'gzip', 'curl', 'sha256sum', 'shasum', 'awk', 'sed', 'cut', 'mkdir', 'cp', 'mv', 'chmod', 'rm', 'cat', 'mktemp', 'dirname', 'ln', 'python3', 'grep'):
+                    src = Path('/usr/bin') / tool
+                    if not src.exists():
+                        src = Path('/bin') / tool
+                    if src.exists():
+                        (clean_bin / tool).symlink_to(src)
+                res_codex = self.run_install(home_codex, extra={
+                    'PATH': str(clean_bin),
+                    'PERSONA_SKIP_CLAUDE': '1',
+                    'PERSONA_INSTALL_CODEX': '1',
+                })
+                self.assertEqual(res_codex.returncode, 0, res_codex.stderr)
+                self.assertIn('codex: skipped (npm not found', res_codex.stdout + res_codex.stderr)
+
+                # 5. Optional Codex install invokes npm with --prefix "$HOME/.local" when npm is available.
+                home_codex_ok = home / 'codex-with-npm'
+                home_codex_ok.mkdir()
+                fake_npm_bin = home / 'fake-npm-bin'
+                fake_npm_bin.mkdir()
+                fake_npm = fake_npm_bin / 'npm'
+                fake_npm.write_text(
+                    '#!/bin/sh\n'
+                    'echo "$*" >> "$HOME/npm-calls"\n'
+                    'mkdir -p "$HOME/.local/bin"\n'
+                    'printf "#!/bin/sh\\necho 0.120.0\\n" > "$HOME/.local/bin/codex"\n'
+                    'chmod 755 "$HOME/.local/bin/codex"\n'
+                )
+                fake_npm.chmod(0o755)
+                res_codex_ok = self.run_install(home_codex_ok, extra={
+                    'PATH': f'{fake_npm_bin}:{clean_bin}',
+                    'PERSONA_SKIP_CLAUDE': '1',
+                    'PERSONA_INSTALL_CODEX': '1',
+                })
+                self.assertEqual(res_codex_ok.returncode, 0, res_codex_ok.stderr)
+                self.assertTrue(os.access(home_codex_ok / '.local/bin/codex', os.X_OK))
+                self.assertIn('--prefix', (home_codex_ok / 'npm-calls').read_text())
+                self.assertIn('@openai/codex', (home_codex_ok / 'npm-calls').read_text())
+                self.assertIn('codex: installed', res_codex_ok.stdout + res_codex_ok.stderr)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=5)
+
     def test_harmony_installer_signs_verified_downloads_before_publishing(self):
         for signer in ('selfsign', 'binary-sign-tool', 'missing', 'failed'):
             with self.subTest(signer=signer), tempfile.TemporaryDirectory() as directory:

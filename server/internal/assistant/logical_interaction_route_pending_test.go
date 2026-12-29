@@ -135,7 +135,7 @@ func TestLogicalDetachedApprovalKeepsRoutePendingUntilResolved(t *testing.T) {
 
 	// Detach the card into approvalWaitingWindow (24h), as happens on owner message
 	// or when approvalInitialWait elapses.
-	clarifyFlow.DetachPendingOnOwnerMessage(clarifyPortFor(ft.s), "mac", "side-chat")
+	clarifyFlow.OwnerSpoke(resolvePortFor(ft.s), "mac", "side-chat")
 
 	select {
 	case res := <-done:

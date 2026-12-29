@@ -1,6 +1,8 @@
 package extwire
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -72,6 +74,25 @@ type ExtensionDrainRequest struct {
 	// RecordingWriter is the explicit next-start trial target. It is accepted only for the recording extension and
 	// is mutually exclusive with ordinary resume/status actions.
 	RecordingWriter string `json:"recording_writer,omitempty"`
+}
+
+// recordingWriterExtension is the one extension RecordingWriter is accepted for.
+const recordingWriterExtension wireids.ExtensionID = "recording"
+
+// CheckRecordingWriter says why r may not switch the recording writer of the named manager. It is the only copy of the
+// rule: the command line asks it before it sends r, and the server as it gets it.
+func (r ExtensionDrainRequest) CheckRecordingWriter(manager string) error {
+	switch {
+	case r.RecordingWriter != string(RecordingWriterLegacy) && r.RecordingWriter != string(RecordingWriterCandidate):
+		return errors.New("the recording writer must be legacy or candidate")
+	case r.Action == wire.DrainActionResume || r.Action == wire.DrainActionStatus:
+		return errors.New("a recording writer switch does not go together with resume or status")
+	case len(r.ExtensionIDs) != 1 || r.ExtensionIDs[0] != recordingWriterExtension:
+		return errors.New("a recording writer switch requires --id recording")
+	case strings.TrimSpace(manager) == "":
+		return errors.New("a recording writer switch requires an explicit --manager")
+	}
+	return nil
 }
 
 type ExtensionDrainItem struct {

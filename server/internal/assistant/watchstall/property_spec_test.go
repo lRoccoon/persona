@@ -15,15 +15,15 @@ import (
 // decision functions as their own oracle.
 
 func specGuardOn(c Settings) bool {
-	return c.WatchStallGuard == nil || *c.WatchStallGuard
+	return c.v.WatchStallGuard == nil || *c.v.WatchStallGuard
 }
 
 func specMaxWaitMinutes(c Settings) int {
 	const def = 240
-	if c.WatchMaxWaitMinutes == nil {
+	if c.v.WatchMaxWaitMinutes == nil {
 		return def
 	}
-	if v := *c.WatchMaxWaitMinutes; v >= 0 && v <= 1440 {
+	if v := *c.v.WatchMaxWaitMinutes; v >= 0 && v <= 1440 {
 		return v
 	}
 	return def
@@ -31,10 +31,10 @@ func specMaxWaitMinutes(c Settings) int {
 
 func specStallAfterMinutes(c Settings) int {
 	const def = 90
-	if c.WatchStallAfterMinutes == nil {
+	if c.v.WatchStallAfterMinutes == nil {
 		return def
 	}
-	if v := *c.WatchStallAfterMinutes; v >= 0 && v <= 1440 {
+	if v := *c.v.WatchStallAfterMinutes; v >= 0 && v <= 1440 {
 		return v
 	}
 	return def
@@ -42,10 +42,10 @@ func specStallAfterMinutes(c Settings) int {
 
 func specEscalateMinutes(c Settings) int {
 	const def = 30
-	if c.WatchStallEscalateMinutes == nil {
+	if c.v.WatchStallEscalateMinutes == nil {
 		return def
 	}
-	if v := *c.WatchStallEscalateMinutes; v >= 1 && v <= 120 {
+	if v := *c.v.WatchStallEscalateMinutes; v >= 1 && v <= 120 {
 		return v
 	}
 	return def
@@ -267,12 +267,12 @@ func rapidOptBool(t *rapid.T, name string) *bool {
 }
 
 func rapidSettings(t *rapid.T, name string) Settings {
-	return Settings{
+	return Settings{stored{
 		WatchStallGuard:           rapidOptBool(t, name+"_guard"),
 		WatchMaxWaitMinutes:       rapidOptInt(t, name+"_max", []int{-1441, -3, -1, 0, 1, 29, 30, 90, 120, 121, 240, 1440, 1441, 99999}),
 		WatchStallAfterMinutes:    rapidOptInt(t, name+"_stall", []int{-1441, -3, -1, 0, 1, 29, 30, 90, 120, 121, 240, 1440, 1441, 99999}),
 		WatchStallEscalateMinutes: rapidOptInt(t, name+"_esc", []int{-3, -1, 0, 1, 2, 30, 119, 120, 121, 99999}),
-	}
+	}}
 }
 
 func rapidWatchCondition(t *rapid.T, name string) db.ParkWatchCondition {

@@ -1,0 +1,12 @@
+# The second agent reports that it is blocked, then the supervisor writes to the first ("bA"): on main the report was retired with the first agent's and never told (#48903).
+v0.4.8#46
+0x0
+0x0
+0x0
+0x0
+0x1
+0x5d1745d1745d2
+0x0
+0x38e38e38e38e4
+0x2
+0x0

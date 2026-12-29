@@ -33,10 +33,14 @@ type commentArgs struct {
 }
 
 func (in commentArgs) validate() error {
+	return in.validateWithToken("")
+}
+
+func (in commentArgs) validateWithToken(token string) error {
 	if err := (reviewArgs{Project: in.Project, IID: in.IID}).validate(); err != nil {
 		return err
 	}
-	return validComment(in.Body)
+	return validateCommentForToken(in.Body, token)
 }
 
 func (in reviewArgs) validate() error {
@@ -63,7 +67,7 @@ func isBiDiControl(r rune) bool {
 }
 
 func isLineSeparator(r rune) bool {
-	return r == '\n' || r == '\r' || r == '\u2028' || r == '\u2029'
+	return r == '\n' || r == '\r' || r == '\u0085' || r == '\u2028' || r == '\u2029'
 }
 
 func sanitizeSingleLine(s string) string {
@@ -102,16 +106,35 @@ func validComment(body string) error {
 	return nil
 }
 
+// validateCommentForToken refuses a comment body that contains the configured
+// token, a recognized credential pattern, or hidden formatting characters that
+// the redaction and normalization pipeline would alter. The review preview and
+// the text actually sent to GitLab must match byte for byte, so a body that
+// would be redacted in the preview is rejected instead of being sent raw.
+func validateCommentForToken(body, token string) error {
+	if err := validComment(body); err != nil {
+		return err
+	}
+	if redactSecretsMultiline(body, token) != body {
+		return errors.New("comment contains credentials or unsupported formatting characters")
+	}
+	return nil
+}
+
 func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
+	return describeActionWithToken(name, raw, "")
+}
+
+func describeActionWithToken(name string, raw json.RawMessage, token string) (map[string]any, error) {
 	if name == "gitlab_comment" {
 		var in commentArgs
 		if err := decode(raw, &in); err != nil {
 			return nil, err
 		}
-		if err := in.validate(); err != nil {
+		if err := in.validateWithToken(token); err != nil {
 			return nil, err
 		}
-		return map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": fmt.Sprintf("Comment on MR !%d in project %s\n\n%s", in.IID, in.Project, in.Body)}, nil
+		return map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": fmt.Sprintf("Comment on MR !%d in project %s\n\n%s", in.IID, redactedInline(in.Project, token), redactSecretsMultiline(in.Body, token))}, nil
 	}
 	if name != "gitlab_approve" && name != "gitlab_unapprove" {
 		return nil, fmt.Errorf("unknown action %q", name)
@@ -126,9 +149,9 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 	var summary string
 	switch name {
 	case "gitlab_approve":
-		summary = fmt.Sprintf("Approve MR !%d in project %s", in.IID, in.Project)
+		summary = fmt.Sprintf("Approve MR !%d in project %s", in.IID, redactedInline(in.Project, token))
 	case "gitlab_unapprove":
-		summary = fmt.Sprintf("Remove approval from MR !%d in project %s", in.IID, in.Project)
+		summary = fmt.Sprintf("Remove approval from MR !%d in project %s", in.IID, redactedInline(in.Project, token))
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
@@ -140,13 +163,18 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"text": text}, nil
+	token := ""
+	if c, _, _ := a.deps(); c != nil {
+		token = c.token
+	}
+	return map[string]any{"text": redactedInline(text, token)}, nil
 }
 
 func (a *app) executeAction(ctx context.Context, requestID, name string, raw json.RawMessage) (string, error) {
 	if err := validRequestID(requestID); err != nil {
 		return "", err
 	}
+	c, hub, receipts := a.deps()
 	var in reviewArgs
 	var body string
 	switch name {
@@ -155,7 +183,7 @@ func (a *app) executeAction(ctx context.Context, requestID, name string, raw jso
 		if err := decode(raw, &comment); err != nil {
 			return "", err
 		}
-		if err := comment.validate(); err != nil {
+		if err := comment.validateWithToken(clientToken(c)); err != nil {
 			return "", err
 		}
 		in, body = reviewArgs{Project: comment.Project, IID: comment.IID}, comment.Body
@@ -186,7 +214,6 @@ func (a *app) executeAction(ctx context.Context, requestID, name string, raw jso
 	}
 	rawKey := string(keyData)
 	keyDigest := hashReceiptKey(rawKey)
-	c, hub, receipts := a.deps()
 	var fn func() (string, error)
 	switch name {
 	case "gitlab_approve":
@@ -236,5 +263,5 @@ func (a *app) executeAction(ctx context.Context, requestID, name string, raw jso
 	if err != nil {
 		return "", err
 	}
-	return text, nil
+	return redactedInline(text, c.token), nil
 }

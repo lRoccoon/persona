@@ -1,4 +1,6 @@
 {
+  "sidebar_agents_always_show": "始终在侧栏显示 Agents 区",
+  "sidebar_agents_always_show_hint": "关闭时，没有 Agent 会话的新账号会自动收起空的 Agents 区，有会话后再显示。开启后始终在侧栏保留。仅当前浏览器。",
   "sidebar_terminals": "在电脑分组下显示命令行",
   "sidebar_terminals_off": "关闭后，每台电脑下面只列出 Agent。",
   "sidebar_shell": "在侧栏添加「终端」入口",

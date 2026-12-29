@@ -5,13 +5,20 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -55,13 +62,13 @@ func TestDirectionNotesRoute(t *testing.T) {
 	if !found {
 		t.Fatalf("listed: %s", rec.Body)
 	}
-	if n := len([]rune(cleanDirectionNotes(strings.Repeat("a", directionNotesMost+50)))); n > directionNotesMost {
+	if n := len([]rune(cleanDirectionNotes(strings.Repeat("a", convpins.DirectionNotesMost+50)))); n > convpins.DirectionNotesMost {
 		t.Fatalf("clipped to %d", n)
 	}
 	if rec := putNotes(t, s, "conv_lead", `{"notes":"  "}`, false); rec.Code != 200 {
 		t.Fatalf("clear: %d", rec.Code)
 	}
-	if d := s.directionOf("conv_lead"); d.Notes != "" || d.NotesAt != nil {
+	if d := s.directions().Of("conv_lead"); d.Notes != "" || d.NotesAt != nil {
 		t.Fatalf("cleared: %+v", d)
 	}
 }
@@ -150,7 +157,7 @@ func TestDirectionNotesReachNewAgents(t *testing.T) {
 // The prompts, in each language (UPDATE_GOLDEN=1 writes them).
 func TestGoldenDirectionNotes(t *testing.T) {
 	for _, l := range []i18n.Lang{i18n.ZhHans, i18n.En, i18n.Ja} {
-		d := prompts.DirectionNotes{Lang: directionLang(l), Name: "Weather", Notes: "- Readings: the store build number\n- Never deploy on Fridays",
+		d := prompts.DirectionNotes{Lang: convpins.DirectionLang(l), Name: "Weather", Notes: "- Readings: the store build number\n- Never deploy on Fridays",
 			ProjectName: "Weather app", ProjectGoal: "Ship on iOS and Android"}
 		golden(t, "direction_notes."+string(l), prompts.RenderDirectionNotes(d))
 		golden(t, "todo_direction."+string(l), prompts.RenderTodoDirection(d))
@@ -168,13 +175,9 @@ func TestDirectionNotesReachALeadersOwnTask(t *testing.T) {
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
-	b := &s.directions
-	b.mu.Lock()
-	if !s.directionsLocked(context.Background()) {
-		t.Fatal("directions unreadable")
-	}
-	b.m["lead1"] = &direction{MachineID: "server", Project: "another-project", By: directionByUser, At: time.Now(), Name: "Platform"}
-	b.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["lead1"] = &directionowner.Direction{MachineID: "server", Project: "another-project", By: directionowner.ByUser, At: time.Now(), Name: "Platform"}
+	})
 	if _, _, err := s.setDirectionNotes(context.Background(), "lead1", "Heavy gates run on the shared runner.", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -239,5 +242,55 @@ func TestTaskDirectionOfKeepsNotesSeparateFromMainSupervision(t *testing.T) {
 	}
 	if got := s.taskDirectionOf(ctx, worker); got != "lead1" {
 		t.Fatalf("worker direction = %q, want the handed-over leader", got)
+	}
+}
+
+// seatLossStore lets only the call under test read the directions, and runs seat then: the caller holds the records' lock
+// and has looked everything else up.
+type seatLossStore struct {
+	*memStore
+	seat atomic.Pointer[func()]
+}
+
+type seatLossCall struct{}
+
+func (st *seatLossStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if seat := st.seat.Load(); key == settings.DirectionsKey && seat != nil {
+		if ctx.Value(seatLossCall{}) == nil {
+			return false, errors.New("not yet")
+		}
+		(*seat)()
+	}
+	return st.memStore.Setting(ctx, key, out)
+}
+
+// A space supervisor without a record that loses its seat while its first notes or review policy wait for the records'
+// lock gets neither.
+func TestFirstDirectionEditIsRefusedOnceTheSeatIsLost(t *testing.T) {
+	const lead = "lead-space"
+	for name, edit := range map[string]func(context.Context, *Service) error{
+		"notes": func(ctx context.Context, s *Service) error {
+			_, _, err := s.setDirectionNotes(ctx, lead, "Check alerts.", nil)
+			return err
+		},
+		"policy": func(ctx context.Context, s *Service) error {
+			_, err := s.setDirectionAutoReviewPolicy(ctx, lead, assistantwire.AutoReviewPolicyOff, nil, false)
+			return err
+		},
+	} {
+		for holder, want := range map[string]error{lead: nil, "": directionowner.ErrNoDirection} {
+			st := &seatLossStore{memStore: &memStore{}}
+			s := newTodoEventEnv(t, st).s
+			setSettings(t, s, func(v *Settings) { v.Main = "conv_main" })
+			spaceSupervised(s, "space-alpha", lead)
+			directiontest.Unload(s.directions())
+			st.seat.Store(new(func() { spaceSupervised(s, "space-alpha", holder) }))
+			err := edit(context.WithValue(t.Context(), seatLossCall{}, true), s)
+			st.seat.Store(nil)
+			directiontest.Unload(s.directions())
+			if kept := s.directions().Of(lead) != nil; !errors.Is(err, want) || kept != (want == nil) {
+				t.Errorf("%s with the seat held by %q: %v, record kept %v", name, holder, err, kept)
+			}
+		}
 	}
 }

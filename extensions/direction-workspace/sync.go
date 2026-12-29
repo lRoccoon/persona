@@ -206,7 +206,8 @@ func (s store) initDir(dir string, req initRequest) (initResult, error) {
 	if err = json.Unmarshal(raw, &existing); err != nil {
 		return result, err
 	}
-	if cmpID := cmpOr(existing.Workspace, existing.Stable, existing.Direction, existing.ID, filepath.Base(src)); cmpID != id {
+	// Stable ID precedence matches parsePilot and the documented contract.
+	if cmpID := cmpOr(existing.Stable, existing.Workspace, existing.Direction, existing.ID, filepath.Base(src)); cmpID != id {
 		return result, errors.New("existing direction.json names a different workspace_id")
 	}
 	return result, nil
@@ -260,7 +261,8 @@ func (s store) syncDir(dir string) (syncResult, error) {
 	}
 	defer tree.Close()
 	var total int64
-	incoming, err := parsePilot(tree.FS(), rel, &total)
+	// fs.FS paths use slash separators even when filepath.Rel reports OS ones.
+	incoming, err := parsePilot(tree.FS(), filepath.ToSlash(rel), &total)
 	if err != nil {
 		return syncResult{}, err
 	}
@@ -341,7 +343,9 @@ func mergeSynced(w *workspace, in workspace) (changed, refreshed bool, err error
 		w.Projection.Brief = w.Current
 		refreshed = true
 	}
-	changed = !reflect.DeepEqual(before, *w)
+	// before shares the Projection pointer, so a brief-only mutation is
+	// invisible to DeepEqual; refreshed is the authoritative signal.
+	changed = refreshed || !reflect.DeepEqual(before, *w)
 	return changed, refreshed, nil
 }
 

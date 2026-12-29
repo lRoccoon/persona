@@ -455,6 +455,31 @@ final class TodoStore {
         return todos.filter { scope.has($0.manager) }
     }
     var openTodos: [TodoItem] { scopedTodos.filter { !$0.isDone } }
+
+    /// The to-dos belonging to `shown` (when provided) or the current assistant scope, preserving `byID` indexing.
+    func scopedTodos(shown: AssistantLists.Shown?) -> [TodoItem] {
+        let activeScope = shown == nil ? scope : nil
+        return byID.values.filter { todo in
+            if let shown { return shown.owns(todo.manager) }
+            if let activeScope { return activeScope.has(todo.manager) }
+            return true
+        }
+    }
+
+    /// Calm superseded info when a failed start is covered by a related active or finished to-do, or marked superseded
+    /// by the hub's view (#21809).
+    func supersededInfo(for todo: TodoItem, now: Date = .now) -> TodoSupersededInfo? {
+        let view = views[todo.id]
+        let target: TodoSupersededTarget? = (todo.failedToStart(view: view) || todo.isSuperseded(view: view))
+            ? TodoTriageLogic.supersededFailedStartTargets(todos, now: now, views: views)[todo.id]
+            : nil
+        return TodoTriageLogic.supersededSummary(
+            view: view,
+            superseded: todo.isSuperseded(view: view) || target != nil,
+            target: target,
+            titleOf: { self.byID[$0]?.title }
+        )
+    }
     /// The last `supersededFailedStarts(now:)`: the revisions it was worked out from, the moments it holds between, and
     /// the set.
     private struct SupersededMemo {
@@ -510,13 +535,23 @@ final class TodoStore {
     /// (docs/protocol/protocol.md "Per-manager routing"); none for the default's, or one the list doesn't have.
     func named(_ id: String) -> String? { managers.naming(byID[id]?.manager) }
 
+    /// Shared offline error returned when a task/to-do mutation has no connected hub client.
+    nonisolated static func notConnectedError() -> APIError {
+        APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
+    }
+
     /// The client a change to to-do `id` goes through: the one given (tests) or the hub's, naming the to-do's manager.
     private func taskRouteFallbackDomain(_ api: APIClient) -> TodoDomain {
         api.taskWriteRoutes ? .task : .personal
     }
 
-    private func client(for id: String, _ injected: APIClient?) -> APIClient? {
+    func client(for id: String, api injected: APIClient? = nil) -> APIClient? {
         (injected ?? AppModel.shared.api)?.manager(named(id))
+    }
+
+    func requireClient(for id: String, api injected: APIClient? = nil) throws -> APIClient {
+        guard let api = client(for: id, api: injected) else { throw Self.notConnectedError() }
+        return api
     }
 
     /// A write reply can omit the manager stamp and classification carried by the list.
@@ -1384,22 +1419,19 @@ final class TodoStore {
     func create(title: String, notes: String? = nil, due: APIClient.TodoPlanChange.Due? = nil, owner: Owner = .current,
                 api injected: APIClient? = nil) async throws -> TodoItem {
         let made = manager(of: owner)
-        guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(made)) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(made)) else { throw Self.notConnectedError() }
         let targetGeneration = generation
         let created = try await stamped(api.createTodo(title: title, notes: notes, due: due, domain: .personal), as: made,
                                         routes: api.taskRouteFeatures)
         guard generation == targetGeneration else { return created }
-        mutationRevision += 1
-        var updated = todos
-        updated.insert(created, at: 0)
-        apply(updated)
+        replace(created)
         return created
     }
 
     /// `notice`: closing it says what its Agent still runs, as the hub answers (#25811, `StillRunningNotice`).
     func update(id: String, title: String? = nil, notes: String? = nil, done: Bool? = nil, api injected: APIClient? = nil,
                 notice: Bool = true) async throws -> TodoItem {
-        guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: id, api: injected)
         let targetGeneration = generation
         let owner = byID[id]?.manager
         let domain = byID[id]?.domain ?? taskRouteFallbackDomain(api)
@@ -1409,61 +1441,58 @@ final class TodoStore {
             StillRunningNotice.show(work, title: res.title, todoID: id, passed: StillRunningContext.passing, group: AppModel.shared.hub?.group ?? "")
         }
         guard generation == targetGeneration else { return res }
-        mutationRevision += 1
-        var updated = todos
-        if let idx = updated.firstIndex(where: { $0.id == id }) {
-            updated[idx] = res
-        } else {
-            updated.insert(res, at: 0)
-        }
-        apply(updated)
+        replace(res)
         return res
     }
 
     /// Changes a todo's due date, reminder or priority (#1683).
     @discardableResult
     func updatePlan(id: String, _ change: APIClient.TodoPlanChange, api injected: APIClient? = nil) async throws -> TodoItem {
-        guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: id, api: injected)
         let targetGeneration = generation
         let owner = byID[id]?.manager
         let domain = byID[id]?.domain ?? taskRouteFallbackDomain(api)
         let res = try await stamped(api.updateTodoPlan(id: id, change, domain: domain), as: owner,
                                     routes: api.taskRouteFeatures)
         guard generation == targetGeneration else { return res }
-        mutationRevision += 1
-        var updated = todos
-        if let idx = updated.firstIndex(where: { $0.id == id }) {
-            updated[idx] = res
-        } else {
-            updated.insert(res, at: 0)
-        }
-        apply(updated)
+        replace(res)
         return res
     }
 
-    /// Moves a to-do to another due date (#2045: dragged on the calendar, or its "Change Due Date…"): drawn there at
-    /// once, before the hub answers; a failed save puts it back and says why. The task ends with whether it was saved.
-    @discardableResult
-    func reschedule(_ id: String, to due: APIClient.TodoPlanChange.Due, api: APIClient? = nil) -> Task<Bool, Never> {
-        guard let before = todo(id: id) else { return Task { false } }
+    private func optimisticPlanEdit(
+        _ id: String,
+        allowing predicate: (TodoItem) -> Bool = { _ in true },
+        applyLocal: (inout TodoItem) -> Void,
+        change: APIClient.TodoPlanChange,
+        api: APIClient?
+    ) -> Task<Bool, Never> {
+        guard let before = todo(id: id), predicate(before) else { return Task { false } }
         let targetGeneration = generation
         // Optimistic, as toggleDone: a read already in flight cannot replace it.
         mutationRevision += 1
         var updated = todos
         if let idx = updated.firstIndex(where: { $0.id == id }) {
-            updated[idx] = TodoCalendar.moved(before, to: due)
+            applyLocal(&updated[idx])
             apply(updated)
         }
         return Task {
             guard generation == targetGeneration else { return false }
             do {
-                try await updatePlan(id: id, APIClient.TodoPlanChange(due: due), api: api)
+                try await updatePlan(id: id, change, api: api)
                 return true
             } catch {
                 putBack(before, generation: targetGeneration, error)
                 return false
             }
         }
+    }
+
+    /// Moves a to-do to another due date (#2045: dragged on the calendar, or its "Change Due Date…"): drawn there at
+    /// once, before the hub answers; a failed save puts it back and says why. The task ends with whether it was saved.
+    @discardableResult
+    func reschedule(_ id: String, to due: APIClient.TodoPlanChange.Due, api: APIClient? = nil) -> Task<Bool, Never> {
+        optimisticPlanEdit(id, applyLocal: { $0 = TodoCalendar.moved($0, to: due) },
+                           change: APIClient.TodoPlanChange(due: due), api: api)
     }
 
     /// Files to-do `id` under a knowledge-base project (its slug, "" for none; the To-dos list's menu, #10465): drawn there
@@ -1471,24 +1500,9 @@ final class TodoStore {
     /// was saved. Projects belong to Core Tasks only: a Personal row refuses before touching the row or the hub.
     @discardableResult
     func refile(_ id: String, project: String, api: APIClient? = nil) -> Task<Bool, Never> {
-        guard let before = todo(id: id), before.allowsProjectEdit else { return Task { false } }
-        let targetGeneration = generation
-        mutationRevision += 1
-        var updated = todos
-        if let idx = updated.firstIndex(where: { $0.id == id }) {
-            updated[idx].project = project.isEmpty ? nil : project
-            apply(updated)
-        }
-        return Task {
-            guard generation == targetGeneration else { return false }
-            do {
-                try await updatePlan(id: id, APIClient.TodoPlanChange(project: project), api: api)
-                return true
-            } catch {
-                putBack(before, generation: targetGeneration, error)
-                return false
-            }
-        }
+        optimisticPlanEdit(id, allowing: \.allowsProjectEdit,
+                           applyLocal: { $0.project = project.isEmpty ? nil : project },
+                           change: APIClient.TodoPlanChange(project: project), api: api)
     }
 
     /// Surfaces a failed explicit to-do write (`toggleDone`, `reschedule`, `refile`, `delete`): `AppModel.show`
@@ -1511,16 +1525,22 @@ final class TodoStore {
         show(error)
     }
 
-    /// A change drawn before the hub answered failed: the to-do back as it was (only it, so what else changed meanwhile
-    /// stays), and why, felt as well as shown (offline has its own haptic, in `notDone`).
-    private func putBack(_ before: TodoItem, generation targetGeneration: Int, _ error: Error) {
-        guard generation == targetGeneration else { return }
+    /// Reverts a single optimistic row edit without disturbing concurrent changes to other rows.
+    private func revert(_ before: TodoItem, generation targetGeneration: Int) -> Bool {
+        guard generation == targetGeneration else { return false }
         mutationRevision += 1
         var back = todos
         if let idx = back.firstIndex(where: { $0.id == before.id }) {
             back[idx] = before
             apply(back)
         }
+        return true
+    }
+
+    /// A change drawn before the hub answered failed: the to-do back as it was (only it, so what else changed meanwhile
+    /// stays), and why, felt as well as shown (offline has its own haptic, in `notDone`).
+    private func putBack(_ before: TodoItem, generation targetGeneration: Int, _ error: Error) {
+        guard revert(before, generation: targetGeneration) else { return }
         Self.reportWriteFailure(error)
     }
 
@@ -1549,13 +1569,7 @@ final class TodoStore {
             } catch {
                 // Revert only this to-do on failure so concurrent updates to other to-dos during a long confirmation
                 // wait stay intact.
-                guard generation == targetGeneration else { return false }
-                mutationRevision += 1
-                var back = todos
-                if let idx = back.firstIndex(where: { $0.id == before.id }) {
-                    back[idx] = before
-                    apply(back)
-                }
+                guard revert(before, generation: targetGeneration) else { return false }
                 if let onFailure { onFailure(error) } else { Self.reportWriteFailure(error) }
                 return false
             }
@@ -1568,7 +1582,7 @@ final class TodoStore {
     /// mark shown before the hub answers is not earlier than it on a clock behind the hub's. Only the mark is taken from
     /// the answer: the list's own fields (its ask) are not in it.
     func setSeen(id: String, _ seen: Bool, after: Date = .distantPast, api injected: APIClient? = nil) async throws {
-        guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: id, api: injected)
         let targetGeneration = generation
         let before = byID[id]?.seenAt
         markSeen(id, seen ? max(Date(), after) : nil)
@@ -1592,9 +1606,9 @@ final class TodoStore {
     }
 
     func delete(id: String, api injected: APIClient? = nil) async throws {
-        guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: id, api: injected)
         let targetGeneration = generation
-        let domain = byID[id]?.domain ?? (taskRouteFallbackDomain(api))
+        let domain = byID[id]?.domain ?? taskRouteFallbackDomain(api)
         try await api.deleteTodo(id: id, domain: domain)
         guard generation == targetGeneration else { return }
         mutationRevision += 1
@@ -1603,25 +1617,31 @@ final class TodoStore {
         apply(updated)
     }
 
+    private func validateSomedayDomain(id: String, on: Bool, domain: TodoDomain, api: APIClient) throws {
+        let legacyRoutes = api.taskRouteFeatures.personalTodosRoute == .legacy
+        if on {
+            guard domain == .personal || legacyRoutes else { throw TodoDomainUnsupportedError(operation: "someday") }
+        } else {
+            guard domain == .personal || legacyRoutes || byID[id]?.hasActiveSomeday() == true else {
+                throw TodoDomainUnsupportedError(operation: "someday")
+            }
+        }
+    }
+
     /// Someday on to-do `id`, back on `until` (nil: on no set day); `clearSomeday` brings it back now (#10226,
     /// docs/assistant/todos.md "Restores and Someday"). Strict dual-domain Hubs allow new deferrals only on Personal
     /// rows; clearing an older Core deferral stays available through the legacy Someday route.
     func setSomeday(id: String, until: Date?, api injected: APIClient? = nil) async throws {
-        guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: id, api: injected)
         let domain = byID[id]?.domain ?? .personal
-        guard domain == .personal || api.taskRouteFeatures.personalTodosRoute == .legacy else {
-            throw TodoDomainUnsupportedError(operation: "someday")
-        }
+        try validateSomedayDomain(id: id, on: true, domain: domain, api: api)
         try await confirmed(id, api: api) { try await $0.setSomeday(id: id, until: until, domain: domain) }
     }
 
     func clearSomeday(id: String, api injected: APIClient? = nil) async throws {
-        guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: id, api: injected)
         let domain = byID[id]?.domain ?? .personal
-        if domain == .task, api.taskRouteFeatures.personalTodosRoute != .legacy,
-           byID[id]?.hasActiveSomeday() != true {
-            throw TodoDomainUnsupportedError(operation: "someday")
-        }
+        try validateSomedayDomain(id: id, on: false, domain: domain, api: api)
         try await confirmed(id, api: api) { try await $0.clearSomeday(id: id, domain: domain) }
     }
 
@@ -1633,7 +1653,7 @@ final class TodoStore {
     /// Restore on an inactive to-do: the hub's, so every device sees it (the app's own rules keep theirs on the device,
     /// `TodoRestores`, for hubs without `todo_view`).
     func restore(id: String, api injected: APIClient? = nil) async throws {
-        guard let api = client(for: id, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: id, api: injected)
         try await confirmed(id, api: api) { try await $0.restore(id: id) }
     }
 
@@ -1643,10 +1663,7 @@ final class TodoStore {
         let targetGeneration = generation
         let res = try await stamped(write(api), as: byID[id]?.manager, routes: api.taskRouteFeatures)
         guard generation == targetGeneration else { return }
-        mutationRevision += 1
-        var updated = todos
-        if let idx = updated.firstIndex(where: { $0.id == id }) { updated[idx] = res } else { updated.insert(res, at: 0) }
-        apply(updated)
+        replace(res)
         await confirmWrite(api: api)
     }
 
@@ -1659,7 +1676,7 @@ final class TodoStore {
                answered: @MainActor (TodoOutbox.Answer) -> Void = { _ in }, api injected: APIClient? = nil) async throws -> TodoWritten {
         let owner = byID[id]?.manager ?? stamp
         guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(owner)) else {
-            throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
+            throw Self.notConnectedError()
         }
         let targetGeneration = generation
         var created: String?
@@ -1669,7 +1686,7 @@ final class TodoStore {
             case .create(_, _, _, _, let project):
                 return project?.isEmpty == false ? .task : .personal
             default:
-                return api.taskWriteRoutes ? .task : .personal
+                return taskRouteFallbackDomain(api)
             }
         }()
         switch write {
@@ -1684,14 +1701,7 @@ final class TodoStore {
                 StillRunningNotice.show(work, title: res.title, todoID: id, passed: false, group: AppModel.shared.hub?.group ?? "")
             }
         case .someday(let on):
-            let legacyRoutes = api.taskRouteFeatures.personalTodosRoute == .legacy
-            if on {
-                guard rowDomain == .personal || legacyRoutes else { throw TodoDomainUnsupportedError(operation: "someday") }
-            } else {
-                guard rowDomain == .personal || legacyRoutes || byID[id]?.hasActiveSomeday() == true else {
-                    throw TodoDomainUnsupportedError(operation: "someday")
-                }
-            }
+            try validateSomedayDomain(id: id, on: on, domain: rowDomain, api: api)
             let res = try await stamped(on ? api.setSomeday(id: id, until: nil, opID: opID, domain: rowDomain)
                                            : api.clearSomeday(id: id, opID: opID, domain: rowDomain),
                                         as: owner, routes: api.taskRouteFeatures)
@@ -1765,9 +1775,7 @@ final class TodoStore {
     /// held: through the asks route with an op id of its own while the hub lists `todo_asks` and the view names the
     /// decision, else (or where the manager lacks the route) today's accept route.
     func respond(todo id: String, round: String, response: String, api injected: APIClient? = nil) async throws {
-        guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(byID[id]?.manager)) else {
-            throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
-        }
+        let api = try requireClient(for: id, api: injected)
         let ask = askID(todo: id, round: round)
         if v1.features().asks, !ask.isEmpty {
             do {
@@ -1791,9 +1799,7 @@ final class TodoStore {
     /// to-do's supervisor passes it on (`delivered: none`).
     func answerInWords(todo id: String, round: String, _ target: DecisionReplies.Target, text: String, opID: UUID,
                        api injected: APIClient? = nil) async throws -> Bool {
-        guard let api = (injected ?? AppModel.shared.api)?.manager(managers.naming(byID[id]?.manager)) else {
-            throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]"))
-        }
+        let api = try requireClient(for: id, api: injected)
         switch target {
         case .ask(let ask):
             return try await api.answerAsk(todo: id, ask: ask, TodoAskAnswer(text: text), opID: opID).delivered != "none"
@@ -1811,43 +1817,35 @@ final class TodoStore {
         apply(updated)
     }
 
-    func linkAgent(todoID: String, machineID: String, sessionID: String, api injected: APIClient? = nil) async throws {
-        guard let api = client(for: todoID, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+    private func setAgentLink(todoID: String, machineID: String, sessionID: String, linked: Bool, api injected: APIClient?) async throws {
+        let api = try requireClient(for: todoID, api: injected)
         let targetGeneration = generation
         do {
-            try await api.linkTodoAgent(todoID: todoID, machineID: machineID, sessionID: sessionID)
-        } catch {
-            if generation == targetGeneration {
-                await confirmWrite(api: api)
+            if linked {
+                try await api.linkTodoAgent(todoID: todoID, machineID: machineID, sessionID: sessionID)
+            } else {
+                try await api.unlinkTodoAgent(todoID: todoID, machineID: machineID, sessionID: sessionID)
             }
+        } catch {
+            if generation == targetGeneration { await confirmWrite(api: api) }
             throw error
         }
-        if generation == targetGeneration {
-            await confirmWrite(api: api)
-        }
+        if generation == targetGeneration { await confirmWrite(api: api) }
+    }
+
+    func linkAgent(todoID: String, machineID: String, sessionID: String, api injected: APIClient? = nil) async throws {
+        try await setAgentLink(todoID: todoID, machineID: machineID, sessionID: sessionID, linked: true, api: injected)
     }
 
     func unlinkAgent(todoID: String, machineID: String, sessionID: String, api injected: APIClient? = nil) async throws {
-        guard let api = client(for: todoID, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
-        let targetGeneration = generation
-        do {
-            try await api.unlinkTodoAgent(todoID: todoID, machineID: machineID, sessionID: sessionID)
-        } catch {
-            if generation == targetGeneration {
-                await confirmWrite(api: api)
-            }
-            throw error
-        }
-        if generation == targetGeneration {
-            await confirmWrite(api: api)
-        }
+        try await setAgentLink(todoID: todoID, machineID: machineID, sessionID: sessionID, linked: false, api: injected)
     }
 
     /// Membership changes immediately; the hub then supplies the authoritative Agent attachments.
     @discardableResult
     func setSpace(todoID: String, space: TodoItem.Space, linked: Bool, api injected: APIClient? = nil) async throws -> Bool {
         guard !changingSpaces else { throw APIError(status: 409, message: String(localized: "Updating projects. Try again in a moment.")) }
-        guard let api = client(for: todoID, injected) else { throw APIError(status: 0, message: String(localized: "Not connected to a hub [Todo Store 04f822]")) }
+        let api = try requireClient(for: todoID, api: injected)
         let targetGeneration = generation
         changingSpaces = true
         defer { if generation == targetGeneration { changingSpaces = false } }

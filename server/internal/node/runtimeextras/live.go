@@ -6,11 +6,14 @@ package runtimeextras
 // a single report. It stays internal: DrainLive hands the fields to the meter
 // through a primitive callback.
 type liveObservation struct {
-	atNanos  int64
-	session  string
-	model    string
-	launcher string
-	output   int64
+	atNanos    int64
+	session    string
+	model      string
+	launcher   string
+	input      int64
+	cacheWrite int64
+	cacheRead  int64
+	output     int64
 }
 
 // appendLiveLocked stores one observation, dropping the oldest when the buffer
@@ -28,12 +31,12 @@ func (u *UsageReports) appendLiveLocked(o liveObservation) {
 // and delivers them to emit. The buffer is swapped under the reports lock and
 // emit runs only after it is released, so the meter's live-rate lock is never
 // taken while this package's lock is held.
-func (u *UsageReports) DrainLive(emit func(atNanos int64, model, launcher, session string, output int64)) {
+func (u *UsageReports) DrainLive(emit func(atNanos int64, model, launcher, session string, input, cacheWrite, cacheRead, output int64)) {
 	u.mu.Lock()
 	live := u.live
 	u.live = nil
 	u.mu.Unlock()
 	for _, o := range live {
-		emit(o.atNanos, o.model, o.launcher, o.session, o.output)
+		emit(o.atNanos, o.model, o.launcher, o.session, o.input, o.cacheWrite, o.cacheRead, o.output)
 	}
 }

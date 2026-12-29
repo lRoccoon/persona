@@ -1,4 +1,6 @@
 {
+  "sidebar_agents_always_show": "サイドバーに Agents 領域を常に表示",
+  "sidebar_agents_always_show_hint": "オフにすると、Agent セッションがない間は空の Agents 領域を隠し、セッションができると自動で表示します。オンにすると常に表示します。このブラウザーのみに適用されます。",
   "sidebar_terminals": "パソコンごとにシェルを表示",
   "sidebar_terminals_off": "オフにすると各パソコンの下には Agent だけが表示されます。",
   "sidebar_shell": "サイドバーに「ターミナル」を追加",

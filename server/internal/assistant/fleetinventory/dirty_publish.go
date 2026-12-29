@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -146,15 +147,10 @@ func InteractionDigestFromProto(ix, disp proto.Interaction) InteractionDigestIte
 }
 
 // HashPendingInteractions returns a stable digest over one machine's pending interaction map.
-func HashPendingInteractions[P any](
-	machine string, pending map[string]P, unpack func(P) (ix, disp proto.Interaction),
-) uint64 {
-	var items []InteractionDigestItem
-	for _, p := range pending {
-		ix, disp := unpack(p)
-		if ix.MachineID == machine {
-			items = append(items, InteractionDigestFromProto(ix, disp))
-		}
+func HashPendingInteractions(pending []fleetstate.ActiveCardView) uint64 {
+	items := make([]InteractionDigestItem, 0, len(pending))
+	for _, v := range pending {
+		items = append(items, InteractionDigestFromProto(v.Ix(), v.Display()))
 	}
 	return HashInteractions(items)
 }

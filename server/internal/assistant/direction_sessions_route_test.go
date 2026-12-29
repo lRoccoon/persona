@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -61,15 +62,15 @@ type directionEndedTaskView struct {
 }
 
 type directionReadAnswer struct {
-	ID         string                   `json:"id"`
-	Name       string                   `json:"name"`
-	EndedAt    *time.Time               `json:"ended_at"`
-	Notes      string                   `json:"notes"`
-	NotesAt    *time.Time               `json:"notes_at"`
-	Progress   *leaderProgress          `json:"progress"`
-	Sessions   []directionSessionView   `json:"sessions"`
-	EndedTasks []directionEndedTaskView `json:"ended_tasks"`
-	More       bool                     `json:"more"`
+	ID         string                                `json:"id"`
+	Name       string                                `json:"name"`
+	EndedAt    *time.Time                            `json:"ended_at"`
+	Notes      string                                `json:"notes"`
+	NotesAt    *time.Time                            `json:"notes_at"`
+	Progress   *assistantwire.LeaderProgressSnapshot `json:"progress"`
+	Sessions   []directionSessionView                `json:"sessions"`
+	EndedTasks []directionEndedTaskView              `json:"ended_tasks"`
+	More       bool                                  `json:"more"`
 	// SessionsUnavailable (#11458): what places sessions could not be read; the ended tasks are still there.
 	SessionsUnavailable bool `json:"sessions_unavailable"`
 }

@@ -147,6 +147,7 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
     // the session's own provider is called what its row calls it (a Paseo provider's label, #8142)
     if (mine && s.agent_label) p.engineLabel = s.agent_label;
     if (e.error) p.error = e.error;
+    if (e.errorCode) p.errorCode = e.errorCode;
     if (e.loading || (e.list === undefined && !e.error)) p.loading = true;
     if (e.list === undefined) {
       // the model it runs stays there while its list is read or couldn't be: its flyout (effort, Fast, ultracode) works

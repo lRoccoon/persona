@@ -232,7 +232,7 @@ class NarrowSidebarDrawerTest {
                             prefs = hideAll,
                             moreExpanded = moreExpanded,
                             iconMode = iconMode,
-                            sidebarEnabled = listOf("inbox", "todos", "machines", "settings"),
+                            sidebarEnabled = listOf("inbox", "todos", "machines", "p:ext/dash", "settings"),
                             onToggleMore = { moreExpanded = !moreExpanded },
                         )
                     }
@@ -285,7 +285,7 @@ class NarrowSidebarDrawerTest {
                             entries = entries,
                             prefs = prefs,
                             moreExpanded = false,
-                            sidebarEnabled = listOf("inbox", "machines", "settings"),
+                            sidebarEnabled = listOf("inbox", "machines", "p:ext/solo", "settings"),
                             onToggleMore = {},
                         )
                     }

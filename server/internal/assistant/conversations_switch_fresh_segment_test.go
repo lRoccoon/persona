@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -265,9 +266,7 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 		card, machine string
 		want          bool
 	}{{"connected", "server", true}, {"", "", false}} {
-		r.s.fleet.mu.Lock()
-		r.s.fleet.interactions = map[string]*pending{"ix_alias": {ix: proto.Interaction{ID: "ix_alias", SessionID: "busy-chat", MachineID: tc.card}}}
-		r.s.fleet.mu.Unlock()
+		pendCard(r.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_alias", SessionID: "busy-chat", MachineID: tc.card}})
 		ordinaryBlocked := r.s.conversationExecutionView(tc.machine, "busy-chat", proto.Session{}, false).SwitchBlocked()
 		hostBlocked, _ := r.s.conversationSwitchBlocked(tc.machine, "busy-chat", proto.Session{}, false)
 		if ordinaryBlocked != tc.want || hostBlocked != tc.want {

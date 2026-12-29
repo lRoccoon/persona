@@ -64,7 +64,7 @@ func (s *Service) compactRecoverySource(ctx context.Context, p ContextParams) co
 			lead = id
 		}
 	}
-	if d := s.directionOf(lead); d != nil && d.EndedAt == nil {
+	if d := s.directions().Of(lead); d != nil && d.EndedAt == nil {
 		for _, line := range strings.Split(d.Notes, "\n") {
 			out.Rules = append(out.Rules, prompts.RecoveryEntry{Source: "direction/" + lead + "/notes", Text: line})
 		}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/kbtools/kbtoolstest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
@@ -113,12 +114,9 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 				c = withOutwardReader(c)
 			}
 			bind := func(slug string) {
-				s.directions.mu.Lock()
-				defer s.directions.mu.Unlock()
-				if !s.directionsLocked(ctx) {
-					t.Fatal("directions unreadable")
-				}
-				s.directions.m[tc.Source] = &direction{Project: slug, By: directionByUser, MachineID: "mac"}
+				editDirections(t, s, func(m map[string]*directionowner.Direction) {
+					m[tc.Source] = &directionowner.Direction{Project: slug, By: directionowner.ByUser, MachineID: "mac"}
+				})
 			}
 			if tc.Bound != "" {
 				bind(tc.Bound)

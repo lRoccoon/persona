@@ -79,8 +79,8 @@ struct RedrawIsolationDriverTests {
         #expect(rootContent.contains("RootReconnectSyncDriver()"))
         #expect(rootContent.contains("RootModalPresentationDriver()"))
 
-        let chatSource = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/ChatView.swift"), encoding: .utf8)
-        let composerStruct = Self.typeBody(in: chatSource, named: "struct Composer: View, Equatable")
+        let composerSource = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/ChatComposerHost.swift"), encoding: .utf8)
+        let composerStruct = Self.typeBody(in: composerSource, named: "struct Composer: View, Equatable")
         #expect(!composerStruct.isEmpty)
         #expect(!composerStruct.contains("@Environment(\\.scenePhase)"), "Composer must not declare @Environment(\\.scenePhase) directly")
         #expect(composerStruct.contains("ComposerScenePhaseDriver("))

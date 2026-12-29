@@ -25,9 +25,9 @@ const (
 const standingAuthorizationsKey = "assistant.standing_authorizations"
 
 // AlwaysOwnersSettings are the red-line settings the owner confirms every change of, in autonomous mode too and whatever
-// the turn holds: how much may be spent, and what Agents may do for good without asking.
+// the turn holds: how much may be spent, what Agents may do for good without asking, and which names are the owner's.
 func AlwaysOwnersSettings() []string {
-	return []string{SpendingCapSettingToolKey, WorkflowBudgetSettingToolKey, standingAuthorizationsKey}
+	return []string{SpendingCapSettingToolKey, WorkflowBudgetSettingToolKey, standingAuthorizationsKey, OwnerAliasesKey}
 }
 
 // AlwaysOwners reports whether a change of setting key is one the owner always confirms. Of the standing authorizations a

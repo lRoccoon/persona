@@ -1,129 +1,24 @@
 {
- "apple/Modules/Health/HealthView.swift": {
-  "app-style-read": 1
- },
  "apple/Modules/ScreenShare/VNCPage.swift": {
   "secure-field": 1
- },
- "apple/Modules/Voice/VoiceBar.swift": {
-  "app-style-read": 1
  },
  "apple/Persona/App/AppModel.swift": {
   "app-style-read": 2
  },
- "apple/Persona/Recording/MeetingTalkButton.swift": {
-  "app-style-read": 2
- },
- "apple/Persona/Recording/MeetingThreadView.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Assistant/AssistantProfileView.swift": {
-  "app-style-read": 4
- },
  "apple/Persona/Views/Assistant/AssistantSidebar.swift": {
-  "app-style-read": 4
- },
- "apple/Persona/Views/Assistant/AssistantView.swift": {
-  "app-style-read": 5
- },
- "apple/Persona/Views/Chat/APIErrorCard.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Chat/AttachSheet.swift": {
   "app-style-read": 3
- },
- "apple/Persona/Views/Chat/ChatView.swift": {
-  "app-style-read": 11
- },
- "apple/Persona/Views/Chat/MessageViews.swift": {
-  "app-style-read": 3
- },
- "apple/Persona/Views/Chat/ModelChange.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Chat/TaskNoteRow.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Chat/ToolViews.swift": {
-  "app-style-read": 4
  },
  "apple/Persona/Views/Chats/ChatsView.swift": {
   "app-style-read": 6
  },
- "apple/Persona/Views/Chats/SpaceView.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Inbox/InboxEventViews.swift": {
-  "app-style-read": 2
- },
- "apple/Persona/Views/Inbox/InboxView.swift": {
-  "app-style-read": 4
- },
  "apple/Persona/Views/Inbox/Lark/LarkEncryptionControls.swift": {
   "secure-field": 1
- },
- "apple/Persona/Views/Interactions/InteractionViews.swift": {
-  "app-style-read": 6
- },
- "apple/Persona/Views/Knowledge/KnowledgeView.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Machines/MachineDetailView.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Session/SessionPanes.swift": {
-  "app-style-read": 4
- },
- "apple/Persona/Views/Settings/AppearanceSettingsView.swift": {
-  "app-style-read": 2
- },
- "apple/Persona/Views/Settings/AssistantProactiveViews.swift": {
-  "app-style-read": 6
- },
- "apple/Persona/Views/Settings/ChannelsViews.swift": {
-  "app-style-read": 1
  },
  "apple/Persona/Views/Settings/ConnectorSignInViews.swift": {
   "secure-field": 1
  },
- "apple/Persona/Views/Settings/ConnectorsViews.swift": {
-  "app-style-read": 1
- },
  "apple/Persona/Views/Settings/ExtensionAuthViews.swift": {
   "secure-field": 1
- },
- "apple/Persona/Views/Settings/ExtensionSlots.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Settings/ExtensionsViews.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Settings/HubUpdateViews.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Settings/LayoutSettingsPage.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Settings/ManagersView.swift": {
-  "app-style-read": 2
- },
- "apple/Persona/Views/Settings/ModelConfigurationView.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Settings/SettingsView.swift": {
-  "app-style-read": 5
- },
- "apple/Persona/Views/Shell/ShellHome.swift": {
-  "app-style-read": 2
- },
- "apple/Persona/Views/Shell/ShellStatus.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/Spaces/SpaceHomeView.swift": {
-  "app-style-read": 1
- },
- "apple/Persona/Views/SplitNavigation.swift": {
-  "app-style-read": 1
  },
  "apple/PersonaUITests/AttachMenuTests.swift": {
   "launch-persona": 1

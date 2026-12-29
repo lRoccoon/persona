@@ -289,7 +289,7 @@ struct InteractiveAssistantViewCard: View {
                            push: conversationAgentPush(pushChat))
         case "task" where parts.count == 1:
             app.selectHub(location.scope.group)
-            TasksStore.shared.detailTask = parts[0]
+            TaskNavigationRouter.shared.openTask(parts[0])
         case "file" where parts.count == 2:
             openedFile = FileRef(group: location.scope.group, machineID: parts[0], path: parts[1])
         case "kb" where parts.count >= 2:

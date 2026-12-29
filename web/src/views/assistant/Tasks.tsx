@@ -48,7 +48,7 @@ import { conversationCards, useCards } from "../../lib/assistant-view-store";
 import { onSummaryTrayRequest, openedSummary, requestSummaryTray, summaryCard, summaryCount, summaryIsNew } from "../../lib/summary-card";
 import { pinnedInk } from "../extensions/pinned-look";
 import type { AssistantView } from "../../lib/extension-wire";
-import { getState, taskSessionLookup, useStore, type State } from "../../lib/store";
+import { assistantSessionRows, getState, taskSessionLookup, useStore, type State } from "../../lib/store";
 import type { AgentState, Interaction, Item, Machine, Session } from "../../lib/types";
 import { Button, Collapse, cx, Loading } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
@@ -701,7 +701,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   const metadata = useFeed((s) => s.taskCards[conversation] ?? EMPTY_CARDS);
   const deferred = useFeed((s) => s.later);
   const todos = useStore((s) => s.todos);
-  const sessionRows = useStoreRows<Session>((s) => s.features.includes("sessions_list") ? s.sessionSummaries : Object.values(s.sessions).flat());
+  const sessionRows = useStoreRows(assistantSessionRows);
   const interactions = useStore((s) => s.interactions);
   const answered = useStore((s) => s.answered);
   const main = useStore((s) => s.assistant?.main);

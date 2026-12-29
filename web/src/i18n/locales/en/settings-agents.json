@@ -1,4 +1,6 @@
 {
+  "sidebar_agents_always_show": "Always show Agents in the sidebar",
+  "sidebar_agents_always_show_hint": "When off, the empty Agents section stays hidden until you have an Agent session. Turn it on to always keep Agents visible in the sidebar. This browser only.",
   "sidebar_terminals": "List shells under each computer",
   "sidebar_terminals_off": "Turn it off to list only Agents under each computer.",
   "sidebar_shell": "Add a Terminal shortcut to the sidebar",

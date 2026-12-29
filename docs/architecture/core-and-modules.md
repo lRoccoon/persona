@@ -719,11 +719,15 @@ composition-root metadata and `modapi.ExtensionModules()` entry preserve `featur
 - **The seam (Wave C6/C7 retired the legacy host)**: the legacy in-process recording module and recordinghost seam are retired. `server/internal/modules/all/recording.go` registers the standard extension
   under `!persona_without_recording && !persona_core_only` with `AutoHandoff: true` for the official standalone package
   under `extensions/recording/`. Core reaches the running extension through `server/internal/assistant/meetingbook` and
-  the per-run UDS host bridges in `server/internal/extmgr/`.
+  `server/internal/recordinghost`, which owns its private bridges, run credentials, admission, activation and writer
+  switch. The extension manager calls `recordinghost` through `RuntimeSeams` at the same moments for every extension and
+  does not name recording. What a recording package must declare is the `moduleslot.Contract` that
+  `managerhost.AttachRecording` gives the manager as data.
 - **Who supplies recording** (#38391): the built-in program, or on a build without it (`persona_without_recording`,
   `persona_core_only`) the installed official package. `RecordingRuntime.Enabled` is the one answer: the module was on
   when the manager started, and one of the two is there. The assistant starts before the extension registry loads, so
-  the manager tells the shared runtime about the package (`SetPackaged`) after the load and whenever the slot changes;
+  the manager tells `recordinghost` (`PackageChanged`) after the load and whenever the slot changes, which tells the shared
+  runtime about the package (`SetPackaged`);
   code asks when it needs the answer and never keeps it. The package counts while it is on with its `api/recording`
   contribution (`moduleProviderOn`) and passes `approvedModuleProvider` and the recording contract
   (`moduleslot.Contract.Complete`), judged from the saved markets so that a start without a network works. The writer

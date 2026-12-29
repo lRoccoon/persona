@@ -542,13 +542,13 @@ func newA2AHopPorts(s *Service) assembly.A2AHopPorts {
 			return relayText(fromHopConv(m), w)
 		},
 		CardShownInTurnWithPrev: func(to, id string, at time.Time, forWake bool) (time.Time, time.Time, bool) {
-			return s.cardShownInTurnWithPrev(to, id, at, forWake)
+			return s.fleet.cards.ShowInTurn(to, id, at, time.Now(), forWake)
 		},
 		CommitCardShownInTurnWake: func(to, id string, at time.Time) {
-			s.commitCardShownInTurnWake(to, id, at)
+			s.fleet.cards.KeepShown(to, id, at)
 		},
 		UndoCardShownInTurn: func(to, id string, at, prevSince, prevInTurn time.Time) bool {
-			return s.undoCardShownInTurn(to, id, at, prevSince, prevInTurn)
+			return s.fleet.cards.UndoShown(to, id, at, prevSince, prevInTurn, time.Now())
 		},
 		RelayCanExpandEvent: func(ctx context.Context, machine, session string) bool {
 			return s.relayCanExpandEvent(ctx, machine, session)

@@ -282,7 +282,7 @@ func RecordLoader(store any, runCtx func() context.Context, timeout time.Duratio
 	}
 }
 
-// BuildListed normalizes node-reported cards into a keyed map before taking the fleet lock.
+// BuildListed normalizes node-reported cards into a keyed map before taking the cards' lock.
 func BuildListed(
 	machine string,
 	payload proto.CodexInteractions,

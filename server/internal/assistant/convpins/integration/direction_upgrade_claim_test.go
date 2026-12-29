@@ -2,10 +2,12 @@ package integration_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -729,5 +731,208 @@ func TestMakeDirectionClaimAttachmentPreservesConcurrentExplicitTransfer(t *test
 	if !hasSup || gotSup.Supervisor != "main-0001" || gotSup.SupervisorSource != "explicit" || gotDir != "" {
 		t.Fatalf("claim attachment clobbered concurrent transfer: hasSup=%v sup=%+v dir=%q, want supervisor=main-0001 source=explicit dir=\"\"",
 			hasSup, gotSup, gotDir)
+	}
+}
+
+func TestConcurrentTodoCreateAndMakeDirectionClaimsInFlightTask(t *testing.T) {
+	ctx := t.Context()
+	for iter := range 5 {
+		st := newMemTodoStore()
+		seedProfileRaw(t, st, "main-0001", []string{})
+
+		svc, _ := newHandoffService(t, st,
+			idleAssistant("main-0001"), idleAssistant("side-0001"),
+		)
+		// Warm to-dos before hooking store writes.
+		doJSON(t, svc, http.MethodGet, "/api/v1/todos", "", http.StatusOK)
+
+		inCreate := make(chan db.TodoRow, 1)
+		directionsSaved := make(chan struct{})
+		var closeSaved sync.Once
+		var releaseOnce sync.Once
+		releaseCreate := make(chan struct{})
+
+		st.tmu.Lock()
+		st.beforeCreate = func(row db.TodoRow) {
+			inCreate <- row
+			<-releaseCreate
+		}
+		st.afterPutSetting = func(key string) {
+			if key == settings.DirectionsKey {
+				closeSaved.Do(func() { close(directionsSaved) })
+			}
+		}
+		st.tmu.Unlock()
+
+		title := fmt.Sprintf("Concurrent direction task %d", iter)
+		rawCreate, _ := json.Marshal(map[string]any{
+			"title":           title,
+			"conversation_id": "side-0001",
+		})
+		createDone := make(chan proto.ToolResult, 1)
+		go func() {
+			createDone <- svc.Tool(ctx, assistant.ToolCall{
+				MachineID: "mac", SessionID: "side-0001", Name: "todo_create", Arguments: rawCreate,
+			})
+		}()
+
+		var row db.TodoRow
+		select {
+		case row = <-inCreate:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("iter %d: timed out waiting for in-flight CreateTodo", iter)
+		}
+		if row.DirectionID != "" || !row.DirectionStored {
+			releaseOnce.Do(func() { close(releaseCreate) })
+			t.Fatalf("iter %d: expected pre-promotion CreateTodo row to have unassigned direction, got (%q, stored=%v)", iter, row.DirectionID, row.DirectionStored)
+		}
+
+		makeDone := make(chan struct{})
+		go func() {
+			defer close(makeDone)
+			doJSON(t, svc, http.MethodPost, "/api/v1/assistant/directions/side-0001/make", `{"title":"Promoted Side"}`, http.StatusOK)
+		}()
+
+		select {
+		case <-directionsSaved:
+		case <-time.After(5 * time.Second):
+			releaseOnce.Do(func() { close(releaseCreate) })
+			t.Fatalf("iter %d: timed out waiting for makeDirection to persist directions", iter)
+		}
+		releaseOnce.Do(func() { close(releaseCreate) })
+
+		select {
+		case res := <-createDone:
+			if res.IsError {
+				t.Fatalf("iter %d: todo_create failed: %+v", iter, res)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("iter %d: timed out waiting for todo_create", iter)
+		}
+		select {
+		case <-makeDone:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("iter %d: timed out waiting for makeDirection", iter)
+		}
+
+		if dir, stored := todoDirInStore(t, st, row.ID); dir != "side-0001" || !stored {
+			t.Fatalf("iter %d: concurrent task %s stranded with direction=(%q, stored=%v), want (side-0001, true)", iter, row.ID, dir, stored)
+		}
+		tree := readTree(t, svc)
+		var sideTasks, secTasks []string
+		for _, d := range tree.Directions {
+			for _, tk := range d.Tasks {
+				if d.ID == "side-0001" {
+					sideTasks = append(sideTasks, tk.ID)
+				}
+				if d.Secretary {
+					secTasks = append(secTasks, tk.ID)
+				}
+			}
+		}
+		if !slices.Contains(sideTasks, row.ID) || slices.Contains(secTasks, row.ID) {
+			t.Fatalf("iter %d: concurrent task %s placed wrong in tree: side=%v sec=%v", iter, row.ID, sideTasks, secTasks)
+		}
+	}
+}
+
+func TestApprovedLeadersChangeRecordsDirectionSynchronouslyAndPreservesReopenFence(t *testing.T) {
+	ctx := t.Context()
+	st := newMemTodoStore()
+	seedProfileRaw(t, st, "main-0001", []string{})
+	now := time.Now().UTC().Truncate(time.Second)
+	endedAt := now.Add(-10 * time.Minute)
+	preEndAt := endedAt.Add(-5 * time.Minute)
+	postEndAt := endedAt.Add(2 * time.Minute)
+
+	// dir-reopen was previously ended; side-fresh has never been recorded as a direction before.
+	g.Put(t, st, settings.DirectionsKey, map[string]any{
+		"dir-reopen": map[string]any{
+			"machine_id": "mac",
+			"by":         "user",
+			"at":         preEndAt.Add(-time.Hour),
+			"ended_at":   endedAt,
+			"name":       "Reopened Direction",
+		},
+	})
+	for _, row := range []db.TodoRow{
+		{ID: "todo_pre_end", Title: "Cleared before end", Origin: "dir-reopen", DirectionID: "", DirectionStored: true, CreatedAt: preEndAt, UpdatedAt: endedAt},
+		{ID: "todo_post_end", Title: "Created after end", Origin: "dir-reopen", DirectionID: "", DirectionStored: true, CreatedAt: postEndAt, UpdatedAt: postEndAt},
+	} {
+		if err := st.CreateTodo(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	host := &node{Node: g.Inventory("mac")}
+	host.Rows = []proto.Session{
+		idleAssistant("main-0001"), idleAssistant("side-fresh"), idleAssistant("dir-reopen"),
+	}
+	svc := assistant.New(assistant.Options{
+		Store:   func() assistant.Store { return st },
+		Hub:     host,
+		Devices: host.Fleet(),
+		Modules: []modapi.Module{},
+	})
+
+	raw, _ := json.Marshal(map[string]any{"action": "set", "key": "assistant.leaders", "value": []string{"side-fresh", "dir-reopen"}})
+	done := make(chan proto.ToolResult, 1)
+	go func() {
+		done <- svc.Tool(ctx, assistant.ToolCall{
+			MachineID: "mac", SessionID: "main-0001", Name: "persona_settings", Arguments: raw,
+		})
+	}()
+
+	var card proto.Interaction
+	select {
+	case card = <-host.Cards:
+	case res := <-done:
+		t.Fatalf("persona_settings returned without approval card: %+v", res)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for assistant.leaders approval card")
+	}
+	allow := true
+	answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
+	if _, err := svc.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: answer}); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-done; res.IsError {
+		t.Fatalf("persona_settings set leaders failed: %+v", res)
+	}
+
+	// Both newly added leaders must be recorded synchronously in assistant.directions before any async directionsSync runs.
+	var dirs map[string]struct {
+		MachineID   string     `json:"machine_id"`
+		By          string     `json:"by"`
+		At          time.Time  `json:"at"`
+		EndedAt     *time.Time `json:"ended_at"`
+		LastEndedAt *time.Time `json:"last_ended_at"`
+	}
+	if ok, err := st.Setting(ctx, settings.DirectionsKey, &dirs); err != nil || !ok {
+		t.Fatalf("read assistant.directions: ok=%v err=%v", ok, err)
+	}
+	fresh, ok := dirs["side-fresh"]
+	if !ok || fresh.MachineID != "mac" || fresh.By != "user" || fresh.At.IsZero() || fresh.EndedAt != nil {
+		t.Fatalf("side-fresh direction record not saved synchronously: ok=%v rec=%+v", ok, fresh)
+	}
+	reopen, ok := dirs["dir-reopen"]
+	if !ok || reopen.EndedAt != nil || reopen.LastEndedAt == nil || !reopen.LastEndedAt.Equal(endedAt) || !reopen.At.After(endedAt) {
+		t.Fatalf("dir-reopen direction record not reopened synchronously with fresh At and LastEndedAt: ok=%v rec=%+v", ok, reopen)
+	}
+
+	if dir, _ := todoDirInStore(t, st, "todo_pre_end"); dir != "" {
+		t.Fatalf("leadersChange reopen reclaimed pre-end cleared task: direction_id=%q", dir)
+	}
+	if dir, _ := todoDirInStore(t, st, "todo_post_end"); dir != "dir-reopen" {
+		t.Fatalf("leadersChange reopen missed post-end task: direction_id=%q", dir)
+	}
+
+	// Restart backfill must also keep todo_pre_end unassigned using the synchronously persisted LastEndedAt fence.
+	svc2, _ := newHandoffService(t, st,
+		idleAssistant("main-0001"), idleAssistant("side-fresh"), idleAssistant("dir-reopen"),
+	)
+	doJSON(t, svc2, http.MethodGet, "/api/v1/todos", "", http.StatusOK)
+	if dir, _ := todoDirInStore(t, st, "todo_pre_end"); dir != "" {
+		t.Fatalf("startup backfill after leadersChange reopen reclaimed pre-end task: direction_id=%q", dir)
 	}
 }

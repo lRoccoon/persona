@@ -104,6 +104,16 @@ describe("the main chat's runtime line", () => {
     expect(line()?.getAttribute("aria-label")).toBe("主对话 · 运行中");
   });
 
+  it("is not drawn when the main chat has not started yet, and shows Starting while starting", async () => {
+    Object.assign(store.getState(), { assistant: { machine_id: "hub", conversations: [] } });
+    await draw();
+    expect(line()).toBeNull();
+    expect(host.textContent).toBe("");
+
+    await act(async () => root.render(<MainRuntimeBadge starting />));
+    expect(line()?.getAttribute("aria-label")).toBe("主对话 · 启动中…");
+  });
+
   it("is not drawn when the hub does not report where the main chat runs", async () => {
     hub.answer = () => Promise.reject(new Error("404"));
     await draw();

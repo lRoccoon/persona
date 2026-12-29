@@ -70,15 +70,29 @@ type notification struct {
 func (c *Connector) Watch(ctx context.Context, changed func(connector.Scope)) error {
 	for {
 		wait := pollDefault
-		if c.signedIn() {
-			w, moved, err := c.poll(ctx)
-			if err != nil {
-				return err
+		if finish, ok := c.beginWork(); ok {
+			var pollErr error
+			func() {
+				defer finish()
+				if c.signedIn() {
+					w, moved, err := c.poll(ctx)
+					if err != nil {
+						pollErr = err
+						return
+					}
+					if moved {
+						changed(connector.ScopeInbox)
+					}
+					wait = max(w, pollDefault)
+				}
+			}()
+			if pollErr != nil {
+				return pollErr
 			}
-			if moved {
-				changed(connector.ScopeInbox)
-			}
-			wait = max(w, pollDefault)
+		} else {
+			// Draining for package replacement: skip this poll (including its cursor save), keep watching, and
+			// retry at the default interval after resume. The timer below is deliberately outside the gate.
+			wait = pollDefault
 		}
 		timer := time.NewTimer(wait)
 		select {

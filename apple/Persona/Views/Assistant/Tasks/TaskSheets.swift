@@ -332,11 +332,10 @@ extension TaskDetailSheet {
                    select: { picked = $0 }, menu: menu, showsLinkedTodo: showsLinkedTodo,
                    openInAgents: { key in
                        // The sheet (or the pushed page) goes, and the Agents page opens on the agent.
-                       store.detailTask = nil
-                       store.detailAgent = nil
+                       TaskNavigationRouter.shared.clearDetail()
                        AppModel.shared.open(key)
                    },
-                   expand: pushed ? nil : { store.expand($0) })
+                   expand: pushed ? nil : { TaskNavigationRouter.shared.expand($0) })
     }
 
     /// The agent's own page (the Agents page's chat), its header the sheet's. Pushed, it is the detail column's page
@@ -428,13 +427,12 @@ struct TaskBoardSheet: View {
                 ForEach(rows, id: \.todo.id) { row in
                     if let ask = row.todo.openAsk {
                         TodoAskRow(todo: row.todo, ask: ask, group: AppModel.shared.hub?.group ?? "", open: {
-                            store.openAfterBoard = row.todo.id
-                            store.showBoard = false
-                        }, openedChat: { store.showBoard = false })
+                            TaskNavigationRouter.shared.deferTaskAfterBoard(row.todo.id)
+                        }, openedChat: { TaskNavigationRouter.shared.closeBoard() })
                     } else {
                         Button {
-                            store.openAfterBoard = row.todo.id // opened once the board is down (one sheet at a time)
-                            store.showBoard = false
+                            TaskNavigationRouter.shared.openAfterBoard = row.todo.id // opened once the board is down (one sheet at a time)
+                            TaskNavigationRouter.shared.showBoard = false
                         } label: {
                             HStack(spacing: Theme.Space.m) {
                                 TaskMark(state: row.state).scaledFrame(width: Theme.Size.markM)
@@ -469,8 +467,8 @@ struct TaskBoardSheet: View {
 
     private func agentRow(_ agent: DockAgent) -> some View {
         Button {
-            store.openAgentAfterBoard = agent.key // opened once the board is down (one sheet at a time)
-            store.showBoard = false
+            TaskNavigationRouter.shared.openAgentAfterBoard = agent.key // opened once the board is down (one sheet at a time)
+            TaskNavigationRouter.shared.showBoard = false
         } label: {
             HStack(spacing: Theme.Space.m) {
                 StatusDot(state: agent.state, size: Theme.Size.dotL).scaledFrame(width: Theme.Size.markM)

@@ -13,7 +13,7 @@ struct TodayDigest: Equatable {
     enum Run: Hashable {
         /// The task's details.
         case open(String)
-        /// The In Progress tray of the conversation (`TasksStore.trayRequest`), the one way to the running work.
+        /// The In Progress tray of the conversation (`TaskNavigationRouter.trayRequest`), the one way to the running work.
         case runningTray
         /// Says this to Persona (Prepare, Go Through): a button, not the row.
         case say(String)
@@ -194,8 +194,8 @@ struct TodayCard: View {
 
     private func perform(_ run: TodayDigest.Run) {
         switch run {
-        case .open(let id): store.detailTask = id
-        case .runningTray: store.trayRequest = TrayRequest(conversation: item.conversation, tray: .running)
+        case .open(let id): TaskNavigationRouter.shared.openTask(id)
+        case .runningTray: TaskNavigationRouter.shared.requestTray(.running, conversation: item.conversation)
         case .say(let text): say(text)
         case .routines: Self.showRoutines?()
         }

@@ -11,13 +11,22 @@ import (
 
 func liveBucket() proto.UsageBucket {
 	return proto.UsageBucket{Minute: 1_700_000_000, Model: "toy-model", Launcher: "toy-launcher",
-		Agent: "toy", Output: 12, Requests: 1}
+		Agent: "toy", Input: 100, CacheWrite: 200, CacheRead: 1000, Output: 12, Requests: 1}
 }
 
 func drainLive(u *UsageReports) []liveObservation {
 	var got []liveObservation
-	u.DrainLive(func(atNanos int64, model, launcher, session string, output int64) {
-		got = append(got, liveObservation{atNanos: atNanos, model: model, launcher: launcher, session: session, output: output})
+	u.DrainLive(func(atNanos int64, model, launcher, session string, input, cacheWrite, cacheRead, output int64) {
+		got = append(got, liveObservation{
+			atNanos:    atNanos,
+			model:      model,
+			launcher:   launcher,
+			session:    session,
+			input:      input,
+			cacheWrite: cacheWrite,
+			cacheRead:  cacheRead,
+			output:     output,
+		})
 	})
 	return got
 }
@@ -38,7 +47,8 @@ func TestUsageLiveObservationDedup(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("live observations = %d, want 3 (dedup retry): %+v", len(got), got)
 	}
-	if got[0].session != "s1" || got[0].atNanos != at.UnixNano() || got[0].output != 12 ||
+	if got[0].session != "s1" || got[0].atNanos != at.UnixNano() ||
+		got[0].input != 100 || got[0].cacheWrite != 200 || got[0].cacheRead != 1000 || got[0].output != 12 ||
 		got[0].model != "toy-model" || got[0].launcher != "toy-launcher" {
 		t.Fatalf("first observation mismatch: %+v", got[0])
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -71,9 +72,7 @@ func TestMissingPaneFinishesStartupRetirement(t *testing.T) {
 	row.PendingInteractions = 1
 	s, f, done := missingPaneTaskFixture(t, row)
 	ix := proto.Interaction{ID: "startup-card", Kind: proto.IxScreen, MachineID: row.MachineID, SessionID: row.SessionID}
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[ix.ID] = &pending{ix: ix}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix})
 	f.answerNode(deviceSessionStop, func(string, json.RawMessage) (any, error) {
 		return nil, &rpc.Error{Message: "pane_not_found: pane w1:p1 not found"}
 	})

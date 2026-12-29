@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance/acceptancetest"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
@@ -446,14 +447,9 @@ func TestProjectionAsksByTheRunsCard(t *testing.T) {
 			ExpiresAt: began.Add(time.Hour), Cwd: "/home/user/.persona/health", Questions: []proto.Question{{
 				Question: "Which clinic?", Options: []proto.QuestionOption{{Label: "The one by the station"}}}}},
 	}
-	e.s.fleet.mu.Lock()
-	if e.s.fleet.interactions == nil {
-		e.s.fleet.interactions = map[string]*pending{}
-	}
 	for _, c := range cards {
-		e.s.fleet.interactions[c.ID] = &pending{ix: c}
+		pendCard(e.s, cardbooktest.Card{Ix: c})
 	}
-	e.s.fleet.mu.Unlock()
 
 	runAsk := func(body []byte) assistantwire.OwnerAsk {
 		t.Helper()
@@ -481,17 +477,13 @@ func TestProjectionAsksByTheRunsCard(t *testing.T) {
 		}
 	}
 
-	e.s.fleet.mu.Lock()
-	delete(e.s.fleet.interactions, "ix_visa")
-	e.s.fleet.mu.Unlock()
+	e.s.fleet.cards.TakeID("ix_visa")
 	if a := runAsk(e.must("GET", "/api/v1/todos", "").Body.Bytes()); a.Kind != assistantwire.OwnerAskKindQuestion ||
 		a.Interaction != "ix_visa_q" || a.Risk != assistantwire.OwnerAskRiskOpen ||
 		a.Lockscreen != assistantwire.OwnerAskLockscreenOpenOnly {
 		t.Fatalf("the run's ask by a health conversation's question %+v", a)
 	}
-	e.s.fleet.mu.Lock()
-	delete(e.s.fleet.interactions, "ix_visa_q")
-	e.s.fleet.mu.Unlock()
+	e.s.fleet.cards.TakeID("ix_visa_q")
 	if a := runAsk(e.must("GET", "/api/v1/todos", "").Body.Bytes()); a.Kind != assistantwire.OwnerAskKindQuestion ||
 		a.Interaction != "" || a.Risk != assistantwire.OwnerAskRiskOpen {
 		t.Fatalf("the run's ask with its cards answered %+v", a)
@@ -578,15 +570,10 @@ func TestProjectionDirectionTreeFiveStateCompat(t *testing.T) {
 	)
 
 	// Mark s-held's pending card as delegating (held by supervisor).
-	e.s.fleet.mu.Lock()
-	if e.s.fleet.interactions == nil {
-		e.s.fleet.interactions = map[string]*pending{}
-	}
-	e.s.fleet.interactions["ix_compat_held"] = &pending{ix: proto.Interaction{
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{
 		ID: "ix_compat_held", MachineID: "mac", SessionID: "s-held", Kind: proto.IxQuestion, ToolName: "AskUserQuestion", Delegating: true,
 		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}}
-	e.s.fleet.mu.Unlock()
+	}})
 
 	lead := func(fns ...func(*Todo)) func(*Todo) {
 		return func(td *Todo) {

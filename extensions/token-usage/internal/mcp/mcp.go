@@ -37,6 +37,11 @@ type Tool struct {
 	Schema      map[string]any
 }
 
+// Summaries and rankings share dimensions. Changes compare groups across periods.
+func usageDimensions() []string {
+	return []string{"model", "machine", "launcher", "day"}
+}
+
 func usageRangeProp() map[string]any {
 	return enumProp("Use yesterday for the previous calendar day, month_to_date for this month through today and last_month for the previous month in the reporting time zone. 30d is a rolling window.",
 		[]string{"today", yesterday, "7d", "30d", monthToDate, lastMonth})
@@ -56,14 +61,14 @@ func Tools() []Tool {
 			Schema: object(map[string]any{
 				"range":    usageRangeProp(),
 				"filter":   usageFilterProp(),
-				"group_by": enumProp("Return just this breakdown", []string{"model", "machine", "launcher", "day"}),
+				"group_by": enumProp("Return just this breakdown", usageDimensions()),
 			}, "range")},
-		{Name: "usage_top", Read: true, About: "Rank models, machines or launchers by recorded counts in the selected period. Use usage_summary for all groups and usage_changes for differences between periods.",
+		{Name: "usage_top", Read: true, About: "Rank models, machines, launchers or days by recorded counts in the selected period. Day rankings include only dates with matching records in the reporting time zone. Use usage_summary for the full trend and usage_changes for differences between periods.",
 			Schema: object(map[string]any{
 				"range":  usageRangeProp(),
 				"filter": usageFilterProp(),
 				"metric": enumProp("Rank by total tokens (default), input, output, cache writes, cache reads or request count. Equal counts sort by name.", usage.ChangeMetrics()),
-				"dim":    enumProp("Rank by this dimension", []string{"model", "machine", "launcher"}),
+				"dim":    enumProp("Rank by this dimension", usageDimensions()),
 				"n":      map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum entries to return (default 8)"},
 			}, "range", "dim")},
 		changeTool(),

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -31,7 +31,7 @@ func TestAskEscalateUnattendedCard(t *testing.T) {
 			t.Cleanup(func() {
 				_ = e.s.resolve(ix.ID, proto.Resolution{Dismiss: true})
 			})
-			first := e.noticeWith("conv1", "interaction_id="+ix.ID)
+			first := e.noticeIn("conv1", "interaction_id="+ix.ID)
 			wakeID := prompts.RelayMessageID(first)
 			if wakeID == "" || !e.lastShown(ix.ID).Delegating || e.pushesOf(ix.ID) != 0 {
 				t.Fatal("unattended approval did not stay with its reviewer")
@@ -103,7 +103,7 @@ func TestAskEscalateResumableCardStaysWithOwner(t *testing.T) {
 	if !ok || shown.Delegating || shown.Delegate == nil || shown.Delegate.Reason != "Owner choice" || shown.Delegate.Recommend != "Allow" {
 		t.Fatalf("restarted card lost the owner's handoff: %+v", shown)
 	}
-	if _, routed := s2.routedTo(ix.ID, "conv1", true); routed {
+	if _, routed := s2.fleet.cards.AnswersFrom(ix.ID, "conv1", true); routed {
 		t.Fatal("the owner card returned to the reviewer after restart")
 	}
 
@@ -134,10 +134,7 @@ func testAskEscalateDropsDeferredReviewerRetry(t *testing.T, legacy bool) {
 	ctx := t.Context()
 	ix := askPermission("ix_deferred_retry", "worker-1")
 	now := time.Now()
-	route := cardroute.Internal("", "", "side-chat", ix.ExpiresAt, now)
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[ix.ID] = &pending{ix: ix, route: route}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix, Route: cardbooktest.ReviewedBy("", "", "side-chat", 0, now)})
 	wake := routedWake{To: "side-chat", Card: ix.ID, At: now}
 	wakeCtx := context.WithValue(ctx, routedWakeKey{}, wake)
 	const once = "card-retry"
@@ -184,9 +181,7 @@ func TestOwnerApprovalRefusalNamesStandaloneInteraction(t *testing.T) {
 	e.f.withQueue(ix)
 	// A retained route can reach the owner-only answer check even though current
 	// internal-card admission filters out this kind of permission.
-	e.s.fleet.mu.Lock()
-	e.s.ixMapLocked()[ix.ID] = &pending{ix: ix, route: cardroute.Ask("", "", nil, []string{"lead1"}, time.Now())}
-	e.s.fleet.mu.Unlock()
+	pendCard(e.s, cardbooktest.Card{Ix: ix, Route: cardbooktest.HeldBy("", "", nil, []string{"lead1"}, time.Now())})
 	_, err := runJSON(t, e.s, "lead1", "interaction_answer", map[string]any{
 		"machine": ix.MachineID, "session_id": ix.SessionID, "interaction_id": ix.ID, "allow": true,
 	})
@@ -214,20 +209,18 @@ func TestAskEscalateCardChecksCurrentReviewer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ix := askPermission("ix_candidate", "worker-1")
 			ix.Delegating = true
-			p := &pending{ix: ix, claimed: tc.claimed, told: tc.told, route: cardroute.Ask("", "", nil, []string{tc.holder}, time.Now())}
+			card := cardbooktest.Card{Ix: ix, Claimed: tc.claimed, Told: tc.told, Route: cardbooktest.HeldBy("", "", nil, []string{tc.holder}, time.Now())}
 			want := "not a pending card held by you"
 			switch tc.name {
 			case "expired":
-				p.ix.ExpiresAt = p.ix.CreatedAt
+				card.Ix.ExpiresAt = ix.CreatedAt
 			case "unrouted":
-				p.route = nil
+				card.Route = nil
 			case "task card":
-				p.route.BindTodo(e.todo.ID)
+				card.Route = cardbooktest.HeldBy(e.todo.ID, "", nil, []string{tc.holder}, time.Now())
 				want = "escalate with todo_id " + e.todo.ID
 			}
-			e.s.fleet.mu.Lock()
-			e.s.ixMapLocked()[ix.ID] = p
-			e.s.fleet.mu.Unlock()
+			pendCard(e.s, card)
 			for _, sel := range []string{"interaction_id", "todo_id"} { // a card's id passed as todo_id is held to the same checks
 				if _, err := runJSON(t, e.s, tc.caller, "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "recommend": "proceed", sel: ix.ID, "reason": "Owner choice"}); err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("escalation refusal with %s = %v, want %q", sel, err, want)

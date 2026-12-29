@@ -3,8 +3,18 @@
 // Never polls in the background: fetches once per selected machine on demand and only re-probes on Refresh.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
+import {
+  agentCLIErrorText,
+  classifyAgentCLIUnavailable,
+  fetchAgentCLIInstallStatus,
+  isInstallableAgentCLI,
+  startAgentCLIInstall,
+  type AgentCLIInstallState,
+  type AgentCLIInstallUnavailable,
+} from "../../lib/agent-cli-install";
 import { api, ApiError, enc, errorText, isAbort, pastHub } from "../../lib/api";
 import { ago } from "../../lib/format";
+import { readinessChanged } from "../../lib/readiness";
 import type { Machine } from "../../lib/types";
 import { MachineTool, type MachineToolProps } from "./MachinePicker";
 import { Button, cx, EASE, Spinner } from "../../ui/atoms";
@@ -96,6 +106,7 @@ type LoadState =
   | { kind: "error"; mid: string; message: string };
 
 const TOOLCHAIN_TIMEOUT_MS = 20_000;
+const AGENT_CLI_POLL_MS = 2_000;
 const UNKNOWN_METHOD_RE = /\bunknown method(?::\s*|\s+)machine\.toolchain\b/i;
 
 function statusTone(status: string | undefined): { pill: string; dot: string } {
@@ -177,10 +188,23 @@ function Toolchain({ activeMachine }: { activeMachine?: Machine }) {
   const [state, setState] = useState<LoadState>({ kind: "idle" });
   const [refreshing, setRefreshing] = useState<{ seq: number; mid: string } | null>(null);
   const [showPath, setShowPath] = useState(false);
+  const [cliStates, setCliStates] = useState<Record<string, AgentCLIInstallState>>({});
+  const [cliUnavailable, setCliUnavailable] = useState<AgentCLIInstallUnavailable | null>(null);
   const seq = useRef(0);
   const activeMidRef = useRef(activeMid);
   activeMidRef.current = activeMid;
   const inFlight = useRef<{ seq: number; mid: string; ctrl: AbortController } | null>(null);
+  const cliPollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cliPollCtrl = useRef<AbortController | null>(null);
+
+  const stopCliPoll = useCallback(() => {
+    if (cliPollTimer.current) {
+      clearTimeout(cliPollTimer.current);
+      cliPollTimer.current = null;
+    }
+    cliPollCtrl.current?.abort();
+    cliPollCtrl.current = null;
+  }, []);
 
   const abortInFlight = useCallback(() => {
     inFlight.current?.ctrl.abort();
@@ -234,8 +258,95 @@ function Toolchain({ activeMachine }: { activeMachine?: Machine }) {
     [abortInFlight],
   );
 
+  const pollCliInstalls = useCallback(
+    (mid: string) => {
+      stopCliPoll();
+      const ctrl = new AbortController();
+      cliPollCtrl.current = ctrl;
+      const tick = async () => {
+        try {
+          const rep = await fetchAgentCLIInstallStatus(mid, { invalidateIfInstalled: true, signal: ctrl.signal });
+          if (ctrl.signal.aborted || activeMidRef.current !== mid) return;
+          const next: Record<string, AgentCLIInstallState> = {};
+          let stillInstalling = false;
+          let newlyInstalled = false;
+          for (const item of rep.clis) {
+            next[item.cli] = item;
+            if (item.state === "installing") stillInstalling = true;
+          }
+          setCliStates((prev) => {
+            for (const item of rep.clis) {
+              if (item.state === "installed" && prev[item.cli]?.state === "installing") {
+                newlyInstalled = true;
+              }
+            }
+            return { ...prev, ...next };
+          });
+          if (newlyInstalled) {
+            void fetchReport(mid, true);
+            void readinessChanged();
+          }
+          if (stillInstalling) {
+            cliPollTimer.current = setTimeout(() => void tick(), AGENT_CLI_POLL_MS);
+          }
+        } catch (err) {
+          if (ctrl.signal.aborted || isAbort(err) || activeMidRef.current !== mid) return;
+          const reason = classifyAgentCLIUnavailable(err);
+          if (reason) {
+            setCliUnavailable(reason);
+          }
+        }
+      };
+      cliPollTimer.current = setTimeout(() => void tick(), AGENT_CLI_POLL_MS);
+    },
+    [fetchReport, stopCliPoll],
+  );
+
+  const handleInstallCli = useCallback(
+    async (cli: string) => {
+      const mid = activeMidRef.current;
+      if (!mid) return;
+      setCliUnavailable(null);
+      setCliStates((prev) => ({
+        ...prev,
+        [cli]: { cli, state: "installing", step: "starting" },
+      }));
+      try {
+        const st = await startAgentCLIInstall(mid, cli);
+        if (activeMidRef.current !== mid) return;
+        setCliStates((prev) => ({ ...prev, [cli]: st }));
+        if (st.state === "installed") {
+          void fetchReport(mid, true);
+          void readinessChanged();
+        } else if (st.state === "installing") {
+          pollCliInstalls(mid);
+        }
+      } catch (err) {
+        if (activeMidRef.current !== mid) return;
+        const reason = classifyAgentCLIUnavailable(err);
+        if (reason) {
+          setCliUnavailable(reason);
+          setCliStates((prev) => {
+            const copy = { ...prev };
+            delete copy[cli];
+            return copy;
+          });
+          return;
+        }
+        setCliStates((prev) => ({
+          ...prev,
+          [cli]: { cli, state: "failed", error: agentCLIErrorText(err) },
+        }));
+      }
+    },
+    [fetchReport, pollCliInstalls],
+  );
+
   useEffect(() => {
     setShowPath(false);
+    setCliStates({});
+    setCliUnavailable(null);
+    stopCliPoll();
     if (!activeMachine || !activeMachine.online) {
       seq.current++;
       abortInFlight();
@@ -247,9 +358,10 @@ function Toolchain({ activeMachine }: { activeMachine?: Machine }) {
     return () => {
       seq.current++;
       abortInFlight();
+      stopCliPoll();
       setRefreshing(null);
     };
-  }, [activeMachine?.id, activeMachine?.online, fetchReport, abortInFlight]);
+  }, [activeMachine?.id, activeMachine?.online, fetchReport, abortInFlight, stopCliPoll]);
 
   if (!activeMachine) {
     return (
@@ -357,7 +469,14 @@ function Toolchain({ activeMachine }: { activeMachine?: Machine }) {
           {/* Core development tools & Agent CLIs */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             <ToolListCard title={t("machines-toolchain.section_core")} entries={report.tools} testId="toolchain-core-list" />
-            <ToolListCard title={t("machines-toolchain.section_agents")} entries={report.agent_clis} testId="toolchain-agent-list" />
+            <ToolListCard
+              title={t("machines-toolchain.section_agents")}
+              entries={report.agent_clis}
+              testId="toolchain-agent-list"
+              cliStates={cliStates}
+              cliUnavailable={cliUnavailable}
+              onInstallCli={handleInstallCli}
+            />
           </div>
 
           {/* Runtime integrations & Hardware */}
@@ -387,7 +506,21 @@ function SummaryTile({ label, value, status }: { label: string; value: string; s
   );
 }
 
-function ToolListCard({ title, entries, testId }: { title: string; entries: ToolchainEntry[]; testId: string }) {
+function ToolListCard({
+  title,
+  entries,
+  testId,
+  cliStates,
+  cliUnavailable,
+  onInstallCli,
+}: {
+  title: string;
+  entries: ToolchainEntry[];
+  testId: string;
+  cliStates?: Record<string, AgentCLIInstallState>;
+  cliUnavailable?: AgentCLIInstallUnavailable | null;
+  onInstallCli?: (cli: string) => void;
+}) {
   return (
     <section data-testid={testId} className="overflow-hidden rounded-card bg-surface shadow-card">
       <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
@@ -396,11 +529,25 @@ function ToolListCard({ title, entries, testId }: { title: string; entries: Tool
           {t("machines-toolchain.ratio", { ready: entries.filter((e) => e.found).length, total: entries.length })}
         </span>
       </div>
+      {cliUnavailable && (
+        <div role="status" className="border-b border-line bg-orange-tint px-4 py-2 text-submeta text-ink">
+          {cliUnavailable === "forbidden"
+            ? t("machines-toolchain.cli_install_forbidden")
+            : cliUnavailable === "old_hub"
+              ? t("machines-toolchain.cli_install_old_hub")
+              : t("machines-toolchain.cli_install_old_node")}
+        </div>
+      )}
       <ul className="divide-y divide-line">
         {entries.map((entry) => {
           const tone = statusTone(entry.status);
           const displayPath = entry.resolved_path || entry.path;
           const symlinked = Boolean(entry.path && entry.resolved_path && entry.path !== entry.resolved_path);
+          const installSt = cliStates?.[entry.id];
+          const canInstall = Boolean(onInstallCli && !entry.found && isInstallableAgentCLI(entry.id) && !cliUnavailable);
+          const installing = installSt?.state === "installing";
+          const failed = installSt?.state === "failed";
+          const justInstalled = !entry.found && installSt?.state === "installed";
           return (
             <li key={entry.id} data-tool={entry.id} className="flex items-start gap-3 px-4 py-2.5">
               <span className={cx("mt-2 size-1.5 shrink-0 rounded-full", tone.dot)} aria-hidden />
@@ -420,6 +567,14 @@ function ToolListCard({ title, entries, testId }: { title: string; entries: Tool
                   </p>
                 )}
                 {entry.note && <p className="mt-0.5 break-words text-submeta text-ink-3">{entry.note}</p>}
+                {justInstalled && (
+                  <p className="mt-0.5 text-submeta text-green">{t("machines-toolchain.cli_installed_notice")}</p>
+                )}
+                {failed && installSt?.error && (
+                  <p role="alert" className="mt-0.5 break-words text-submeta text-red">
+                    {t("machines-toolchain.cli_install_failed", { error: installSt.error })}
+                  </p>
+                )}
                 {entry.capabilities && entry.capabilities.length > 0 && (
                   <div className="mt-1 flex flex-wrap gap-1">
                     {entry.capabilities.map((cap) => (
@@ -430,9 +585,26 @@ function ToolListCard({ title, entries, testId }: { title: string; entries: Tool
                   </div>
                 )}
               </div>
-              <span className={cx("inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-submeta font-medium", tone.pill)}>
-                {statusLabel(entry.status)}
-              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {canInstall && !justInstalled && (
+                  <Button
+                    testId={`toolchain-install-${entry.id}`}
+                    tone="secondary"
+                    size="sm"
+                    busy={installing}
+                    onClick={() => onInstallCli?.(entry.id)}
+                  >
+                    {installing
+                      ? t("machines-toolchain.cli_installing")
+                      : failed
+                        ? t("machines-toolchain.cli_retry_install")
+                        : t("machines-toolchain.cli_install")}
+                  </Button>
+                )}
+                <span className={cx("inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-submeta font-medium", tone.pill)}>
+                  {statusLabel(entry.status)}
+                </span>
+              </div>
             </li>
           );
         })}

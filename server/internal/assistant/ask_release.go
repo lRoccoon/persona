@@ -116,21 +116,10 @@ func (s *Service) releaseAsk(ctx context.Context, q *question) bool {
 			return false
 		}
 	}
-	s.fleet.mu.Lock()
-	var card *pending
-	if p := s.fleet.interactions[ix.ID]; p != nil {
-		if p.claimed { // being answered: the answer goes to the call, and whoever claimed the card reads it without the lock
-			s.fleet.mu.Unlock()
-			return false
-		}
-		p.ix.Resumable = true // its node going away no longer ends it (cancelMachineInteractions)
-		card = p
+	shown, pending, free := s.fleet.cards.Release(ix.ID)
+	if !free {
+		return false // being answered: the answer goes to the call
 	}
-	shown := ix
-	if card != nil {
-		shown = card.ix
-	}
-	s.fleet.mu.Unlock()
 	s.questions.mu.Lock()
 	// Answered or taken back while its record was written: the call has that, and the record goes (the defer).
 	if s.questions.m[ix.ID] != q || q.userSpoke || q.withdrawn || q.answered {
@@ -141,7 +130,7 @@ func (s *Service) releaseAsk(ctx context.Context, q *question) bool {
 	close(q.release)
 	kept = true
 	s.questions.mu.Unlock()
-	if card != nil {
+	if pending {
 		s.show(shown) // the apps and the hub learn it is resumable now; no second push
 	}
 	s.publish(context.WithoutCancel(ctx))

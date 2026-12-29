@@ -21,6 +21,10 @@
       "title": "表示しないエリア",
       "description": "エリアの名前または id。ページにもアシスタントにも、そのエリアのものは見えません"
     },
+    "camera_stream_links": {
+      "title": "カメラのライブ映像リンク",
+      "description": "カメラのエンティティ ID と閲覧用の HTTPS URL をスペースで区切り、1 行に 1 台ずつ入力します。認証情報やトークンは含めないでください。 camera.porch https://cameras.example.com/porch"
+    },
     "watches": {
       "title": "通知ルール",
       "description": "1 行に 1 件：対象 条件 [for=継続時間] [do=notify|assistant|both] [level=time-sensitive] [cooldown=30m] [name=名前] [message=メモ]。対象はエンティティ id（* 可）または「種類@エリア」、条件は =状態、>数値、<数値、offline。例：binary_sensor.front_door =on for=1m；switch.* offline"

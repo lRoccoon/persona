@@ -1,5 +1,13 @@
 # larkx changelog
 
+## 0.15.0 - 2026-12-29
+
+- Persona Messages attachments can quote a message or reply inside its thread: image and file uploads accept `reply_to` with the same checks as text replies and `thread=true` to continue that message's thread. The manifest now declares `attachment_replies`. Uploads without `reply_to` are sent as before.
+
+## 0.14.2 - 2026-12-29
+
+- Offer the signed-in account for ordinary Lark CLI Inbox replies when Feishu confirms the exact conversation. The sender hint explains that the reply posts as a new message. Threads and unverified destinations stay unavailable.
+
 ## 0.14.1 - 2026-12-29
 
 - Mark whom each group message in an inbox item's context mentions, right after its sender: the signed-in user, everyone, or other people by name. The marks for the user and for everyone are the ones the hub's tier criteria already read. Before, a topic or opted-in group listed every mention on one neutral line, so a request to somebody else could be sorted as needing you.

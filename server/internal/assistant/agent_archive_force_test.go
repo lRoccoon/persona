@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -45,7 +46,7 @@ func TestForceArchiveConfirmationDatabase(t *testing.T) {
 	for _, kind := range []string{proto.IxPermission, proto.IxPlan, proto.IxScreen} {
 		ix := proto.Interaction{ID: "force-" + kind, MachineID: "mac", SessionID: row.SessionID, Kind: kind, ExpiresAt: time.Now().Add(time.Hour)}
 		ft.s.record(ix)
-		ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, local: func(_ context.Context, r proto.Resolution) error {
+		pendCard(ft.s, cardbooktest.Card{Ix: ix, Local: func(_ context.Context, r proto.Resolution) error {
 			if r.Allow != nil && *r.Allow || r.Approve != nil && *r.Approve || r.Always || r.Mode != "" {
 				t.Errorf("force archive granted approval: %+v", r)
 			}
@@ -53,7 +54,7 @@ func TestForceArchiveConfirmationDatabase(t *testing.T) {
 				t.Errorf("screen was not cancelled: %+v", r)
 			}
 			return nil
-		}}
+		}})
 	}
 	result, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID, "force": true})
 	if err != nil {
@@ -96,7 +97,7 @@ func TestForceArchiveConfirmationDatabase(t *testing.T) {
 func TestForceArchiveHTTPAndQuestionBoundary(t *testing.T) {
 	ft, row := closeTestService(t, func(s *proto.Session) { s.Status = proto.StatusBlocked; s.State = proto.StateNeedsYou })
 	ix := proto.Interaction{ID: "waiting-question", MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxQuestion}
-	ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix}
+	pendCard(ft.s, cardbooktest.Card{Ix: ix})
 	_, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID, "force": true})
 	if err == nil || len(ft.d.callsTo("mac", "session.close")) != 0 {
 		t.Fatal("force archive bypassed an ordinary question")
@@ -240,7 +241,7 @@ func TestForceArchiveCloseWriteWindowDatabase(t *testing.T) {
 	for _, kind := range []string{proto.IxPermission, proto.IxPlan, proto.IxScreen} {
 		ix := proto.Interaction{ID: "window-" + kind, MachineID: "mac", SessionID: row.SessionID, Kind: kind, ExpiresAt: time.Now().Add(time.Hour)}
 		ft.s.record(ix)
-		ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, local: func(_ context.Context, r proto.Resolution) error {
+		pendCard(ft.s, cardbooktest.Card{Ix: ix, Local: func(_ context.Context, r proto.Resolution) error {
 			resolved++
 			if !closed || r.Allow != nil && *r.Allow || r.Approve != nil && *r.Approve || r.Always || r.Mode != "" {
 				t.Errorf("unsafe cancellation: %+v", r)
@@ -249,7 +250,7 @@ func TestForceArchiveCloseWriteWindowDatabase(t *testing.T) {
 				t.Errorf("wrong cancellation: %+v", r)
 			}
 			return nil
-		}}
+		}})
 	}
 	before := time.Now()
 	if err := ft.s.forceArchiveConfirmation(ctx, "mac", row.SessionID); err != nil {
@@ -292,7 +293,7 @@ func TestForceArchiveCloseFailureClearsFenceDatabase(t *testing.T) {
 	for _, kind := range []string{proto.IxPermission, proto.IxPlan, proto.IxScreen} {
 		ix := proto.Interaction{ID: "failed-" + kind, MachineID: "mac", SessionID: row.SessionID, Kind: kind, ExpiresAt: time.Now().Add(time.Hour)}
 		ft.s.record(ix)
-		ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, local: func(context.Context, proto.Resolution) error { t.Error("failed close resolved a card"); return nil }}
+		pendCard(ft.s, cardbooktest.Card{Ix: ix, Local: func(context.Context, proto.Resolution) error { t.Error("failed close resolved a card"); return nil }})
 	}
 	ft.d.setArchiveCall(row.MachineID, func(method string, _ json.RawMessage) (any, error) {
 		if method != "session.close" {
@@ -346,7 +347,7 @@ func TestForceArchiveFenceWriteFailureKeepsAgent(t *testing.T) {
 	store := &archiveFailStore{fleetMem: ft.st, failWrite: true}
 	ft.s.setStore(func() Store { return store })
 	ix := proto.Interaction{ID: "keep-card", MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxScreen}
-	ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix}
+	pendCard(ft.s, cardbooktest.Card{Ix: ix})
 	if err := ft.s.forceArchiveConfirmation(context.Background(), "mac", row.SessionID); err == nil {
 		t.Fatal("failed fence write claimed success")
 	}
@@ -370,12 +371,10 @@ func TestForceArchiveCardOutcomes(t *testing.T) {
 			got := map[string]proto.Resolution{}
 			for _, kind := range []string{proto.IxPermission, proto.IxPlan, proto.IxScreen} {
 				ix := proto.Interaction{ID: "card-" + kind, MachineID: "mac", SessionID: row.SessionID, Kind: kind, ExpiresAt: time.Now().Add(time.Hour)}
-				ft.s.fleet.mu.Lock()
-				ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, local: func(_ context.Context, r proto.Resolution) error {
+				pendCard(ft.s, cardbooktest.Card{Ix: ix, Local: func(_ context.Context, r proto.Resolution) error {
 					got[kind] = r
 					return nil
-				}}
-				ft.s.fleet.mu.Unlock()
+				}})
 			}
 			_, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID, "force": true})
 			if status == proto.StatusWorking {
@@ -415,9 +414,7 @@ func TestForceArchiveOnlyResolvesCapturedPrecheckInteractions(t *testing.T) {
 	setSettings(t, ft.s, func(v *Settings) { v.Main = "conv1" })
 	origResolved, lateResolved := false, false
 	addPending := func(id string, flag *bool) {
-		ft.s.fleet.mu.Lock()
-		ft.s.ixMapLocked()[id] = &pending{ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxPermission, ExpiresAt: time.Now().Add(time.Hour)}, local: func(context.Context, proto.Resolution) error { *flag = true; return nil }}
-		ft.s.fleet.mu.Unlock()
+		pendCard(ft.s, cardbooktest.Card{Ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxPermission, ExpiresAt: time.Now().Add(time.Hour)}, Local: func(context.Context, proto.Resolution) error { *flag = true; return nil }})
 	}
 	addPending("orig-perm", &origResolved)
 	ft.d.setArchiveCall(row.MachineID, func(method string, _ json.RawMessage) (any, error) {

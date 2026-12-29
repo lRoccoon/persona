@@ -731,9 +731,12 @@ func (s *Service) toolLanguage(ctx context.Context) string {
 // externalSources constructs the stateless externalsources component (#7891).
 func (s *Service) externalSources() *externalsources.Component {
 	return assembly.NewExternalSources(s, s, assembly.ExternalSourcesPorts{
-		AuditFleetAutonomy:            s.auditFleetAutonomy,
-		CardWait:                      func() time.Duration { return settingCardWait },
-		Direction:                     s.externalSourceDirection,
+		AuditFleetAutonomy: s.auditFleetAutonomy,
+		CardWait:           func() time.Duration { return settingCardWait },
+		Direction: func(ctx context.Context, id string) (name string, exists, loaded bool) {
+			d, exists, loaded := s.directions().Snapshot(ctx, id)
+			return d.Name, exists, loaded
+		},
 		DispatchScheduleGuard:         s.dispatchScheduleGuard,
 		EnsureTodosLoaded:             s.ensureTodosLoaded,
 		InternalFleetAutonomyCallerOK: s.internalFleetAutonomyCallerOK,
@@ -799,21 +802,6 @@ func (s *Service) externalDirectionExists(ctx context.Context, id assistantwire.
 // broadcastWatchesChanged tells the apps that the watch rules changed.
 func (s *Service) broadcastWatchesChanged(ctx context.Context) {
 	s.broadcastEvent(ctx, assistantwire.ExternalWatchesChangedEvent{Type: assistantwire.EventExternalWatchesChanged})
-}
-
-// externalSourceDirection reads the direction book (directions.go) under its lock.
-func (s *Service) externalSourceDirection(ctx context.Context, id string) (name string, exists, loaded bool) {
-	book := &s.directions
-	book.mu.Lock()
-	defer book.mu.Unlock()
-	if !s.directionsLocked(ctx) {
-		return "", false, false
-	}
-	d := book.m[id]
-	if d == nil {
-		return "", false, true
-	}
-	return d.Name, true, true
 }
 
 // externalSourceLeaders are the saved settings' Leaders, read through the task-workspace projection that already

@@ -12,7 +12,7 @@ import { sessionRowKey } from "../lib/child-sessions";
 import { enabledNavItems, moduleOn, useModuleStates } from "../core/module-host";
 import { NAV_PAGES, extensionNavKey, sidebarActiveKey, sidebarRoute } from "../lib/persona-nav";
 import { handoffFrom, sidebarPageOf } from "../lib/handoff";
-import { arrangeSections, projectLegacyHealthOmitted, readSidebarEnabled, readSidebarOmitted, useSidebarEnabled, useSidebarOmitted, useSidebarPrefs } from "../lib/sidebar-pages";
+import { arrangeSections, projectLegacyHealthEnabled, projectLegacyHealthOmitted, readSidebarEnabled, readSidebarOmitted, useSidebarEnabled, useSidebarOmitted, useSidebarPrefs } from "../lib/sidebar-pages";
 import { useHiddenNavPages, useLocalEnabledNavPages, useNegotiatedSidebarVisibilityV2, useSyncedSidebarVisibility, useSyncedSidebarVisibilityV2 } from "../lib/sidebar-display";
 import { useStartPageCheck } from "../lib/start-page";
 import { useExtensionSlot } from "../lib/extension-slots";
@@ -262,8 +262,8 @@ export function useNavPages(readInboxBadge = true) {
 
   // as arranged in Settings › General › Sidebar pages: the list, and the pages that wait under More (docs/web/web.md "The sidebar's pages")
   // and in their groups (#9071): `pages` is every group's in order, for the rail, the drawer and ⌘K.
-  // Built-in pages start hidden by default until explicitly enabled in Settings › Appearance › Show in sidebar & More
-  // or Interface Layout (#44362), while `all` stays complete so ⌘K, direct routes, Start page, and Settings remain unaffected.
+  // Built-in and extension pages start hidden by default until explicitly enabled in Settings › Appearance › Sidebar
+  // pages or Interface Layout (#44362), while `all` stays complete so ⌘K, direct routes, Start page, and Settings remain unaffected.
   const local = useHiddenNavPages();
   const omitted = useSidebarOmitted();
   const syncedVisibility = useSyncedSidebarVisibility();
@@ -272,9 +272,11 @@ export function useNavPages(readInboxBadge = true) {
   const syncedVisibilityV2 = useSyncedSidebarVisibilityV2();
   const negotiatedVisibilityV2 = useNegotiatedSidebarVisibilityV2();
   const rawHiddenNavPages = syncedVisibility ? omitted : readSidebarOmitted([...local]);
-  const enabledBuiltInPages = negotiatedVisibilityV2 ? sharedEnabled : readSidebarEnabled([...localEnabled]);
+  const rawEnabledPages = negotiatedVisibilityV2 ? sharedEnabled : readSidebarEnabled([...localEnabled]);
   const prefs = useSidebarPrefs();
-  const hiddenNavPages = projectLegacyHealthOmitted(all.map((p) => p.k), prefs, rawHiddenNavPages) ?? rawHiddenNavPages;
+  const pageKeys = all.map((p) => p.k);
+  const hiddenNavPages = projectLegacyHealthOmitted(pageKeys, prefs, rawHiddenNavPages) ?? rawHiddenNavPages;
+  const enabledBuiltInPages = projectLegacyHealthEnabled(pageKeys, rawEnabledPages) ?? rawEnabledPages;
   const { sections, more, keys: order } = arrangeSections(all, prefs, hiddenNavPages, enabledBuiltInPages);
   const pages = sections.flatMap((s) => s.pages);
   // the start page this load opened on, if it is not there after all, gives way to the main chat (lib/start-page.ts);
@@ -282,7 +284,7 @@ export function useNavPages(readInboxBadge = true) {
   const starredKnown = stars !== undefined;
   useStartPageCheck((k) => all.some((p) => p.k === k) || (k === "health" && all.some((p) => p.k === "p:health/home")) || (split && k === "todos"), board !== null, starredKnown, slotManager, artifactsEnabled !== null);
 
-  return { phase, online, total, main, pages, sections, more, order, all, prefs, starredKnown, hiddenNavPages, enabledBuiltInPages, syncedVisibility, syncedVisibilityV2, sidePanels };
+  return { phase, online, total, main, pages, sections, more, order, all, prefs, starredKnown, hiddenNavPages, enabledBuiltInPages, rawHiddenNavPages, rawEnabledPages, syncedVisibility, syncedVisibilityV2, sidePanels };
 }
 
 /** The pages under "More" as menu rows (the phone's grid, the rail): a choice opens the page, then `onNavigate`

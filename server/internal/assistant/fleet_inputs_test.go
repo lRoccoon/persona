@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devices"
@@ -104,8 +105,8 @@ func TestLiveRoundsOverKeptListsAreFreshRounds(t *testing.T) {
 
 	card := proto.Interaction{ID: "ix-1", MachineID: "mac", SessionID: "mac-s2", Kind: proto.IxPermission, ToolName: "Bash",
 		Summary: "npm test", CreatedAt: time.Now()}
-	putPending(s, &pending{ix: card})
-	s.markTold(card)
+	pendCard(s, cardbooktest.Card{Ix: card})
+	s.fleet.cards.NoteTold(card)
 	round("a card")
 	if rounds[1].state.NeedsYou != 1 || rounds[1].rows[2].PendingInteractions != 1 || rounds[1].attention.NeedsYou != 1 {
 		t.Fatalf("with a card: %+v, %+v", rounds[1].state, rounds[1].attention)
@@ -114,9 +115,7 @@ func TestLiveRoundsOverKeptListsAreFreshRounds(t *testing.T) {
 		t.Fatal("a round whose lists fit took new arrays")
 	}
 
-	s.fleet.mu.Lock()
-	delete(s.fleet.interactions, card.ID)
-	s.fleet.mu.Unlock()
+	s.fleet.cards.TakeID(card.ID)
 	ended := liveRows("mac", 4, proto.StatusDone)
 	ended[1].LastText, ended[3].Status = "The retry waits for the write now.", proto.StatusWorking
 	d.setSessions("mac", ended)

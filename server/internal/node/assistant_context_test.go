@@ -4,9 +4,7 @@ package node
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"reflect"
 	"strings"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const snapA = `**这是主对话**：示例用户平时都在这里找你，接着之前聊过的事往下做。
@@ -109,16 +106,10 @@ func TestToolsChangedIsLogged(t *testing.T) {
 // context on its first turn, before assistant.send returns or sessions.changed arrives (#17557).
 func TestAssistantContextSendsCwd(t *testing.T) {
 	n := codexTestNode(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	n2hR, n2hW := io.Pipe()
-	h2nR, h2nW := io.Pipe()
-	peer := rpc.New("n", n2hW)
-	hub := rpc.New("h", h2nW)
-	n.peer = peer
-
+	ctx := t.Context()
 	var mu sync.Mutex
 	var calls []map[string]any
-	hub.OnRequest = func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	peer, closePeer := fakeRuntimePeer(t, func(method string, raw json.RawMessage) (any, error) {
 		if method == "assistant.context" {
 			var body map[string]any
 			_ = json.Unmarshal(raw, &body)
@@ -128,47 +119,44 @@ func TestAssistantContextSendsCwd(t *testing.T) {
 			return map[string]any{"text": "- 现在：测试时间"}, nil
 		}
 		return map[string]any{}, nil
-	}
-	go peer.Serve(ctx, h2nR)
-	go hub.Serve(ctx, n2hR)
-	t.Cleanup(func() {
-		cancel()
-		_ = n2hW.Close()
-		_ = h2nW.Close()
-		_ = n2hR.Close()
-		_ = h2nR.Close()
 	})
+	n.peer = peer
+	t.Cleanup(closePeer)
 
-	// 1. Existing session state supplies cwd to assistantContext(id).
+	// Existing session state supplies cwd to assistantContext(id).
 	const spaceDir = "/home/u/.persona/tracks/qa-plain"
 	n.state.put("sess-known", sessionState{Launcher: "claude", Cwd: spaceDir})
 	_ = n.assistantContext("sess-known")
 
-	// 2. New Codex/app-server start has an empty session id when asking for context, and still carries cwd.
-	_ = n.assistantContextForCwd("", spaceDir, "hello codex")
+	// A new session has no id yet. Only the source kind travels with the query.
+	sources := []proto.MessageSource{
+		{Kind: proto.SourceNotice}, {Kind: proto.SourceSupervision},
+		{Kind: proto.SourceConversation, OwnerQuoted: true},
+		{Kind: proto.SourceExtension, Origin: proto.MessageOriginChannelHuman, Title: "Feishu"},
+	}
+	for i := range sources {
+		n.assistantContextForCwd(withSupervisionDelivery(ctx, &sources[i]), "", spaceDir, "hello codex", "")
+	}
 
-	// 3. Real assistantSend supplies cwd on assistant.context during a send (even if state was not set yet).
-	in := &stdinBuf{}
-	p := viewErrorsClaude(t, n, in)
+	p := viewErrorsClaude(t, n, &stdinBuf{})
 	p.cwd = spaceDir
 	n.state.put(testThread, sessionState{Launcher: "claude", StartedAt: time.Now().UTC()})
-	if _, err := n.assistantSend(context.Background(), testThread, spaceDir, "claude", "hello space", nil, "", ""); err != nil {
+	if _, err := n.assistantSend(withRuntimeInterject(ctx, true), testThread, spaceDir, "claude", "hello space", nil, "", ""); err != nil {
 		t.Fatal(err)
 	}
-
 	mu.Lock()
 	defer mu.Unlock()
-	if len(calls) < 3 {
-		t.Fatalf("expected at least 3 assistant.context calls, got %d", len(calls))
+	if len(calls) < len(sources)+2 {
+		t.Fatalf("missing context calls: %v", calls)
 	}
-	if got, _ := calls[0]["cwd"].(string); got != spaceDir {
-		t.Fatalf("assistantContext(sess-known) cwd = %q, want %q (params=%v)", got, spaceDir, calls[0])
-	}
-	if got, _ := calls[1]["cwd"].(string); got != spaceDir {
-		t.Fatalf("assistantContextForCwd(empty id) cwd = %q, want %q (params=%v)", got, spaceDir, calls[1])
-	}
-	if got, _ := calls[2]["cwd"].(string); got != spaceDir {
-		t.Fatalf("assistantSend assistant.context cwd = %q, want %q (params=%v)", got, spaceDir, calls[2])
+	for i, call := range calls[:len(sources)+2] {
+		var kind any
+		if i > 0 && i <= len(sources) {
+			kind = sources[i-1].Kind
+		}
+		if call["cwd"] != spaceDir || call["message_source_kind"] != kind || i > 0 && call["query"] == nil {
+			t.Fatalf("context %d: want cwd %q and kind %v, got %v", i, spaceDir, kind, call)
+		}
 	}
 }
 

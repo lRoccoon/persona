@@ -3,7 +3,6 @@ package fleetstate
 import (
 	"slices"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -11,7 +10,7 @@ import (
 
 // CloneInteraction returns a value copy of ix whose mutable slice and pointer
 // fields are defensively cloned so pure query, mirror, and presentation callers
-// cannot mutate live active-card state held under fleet.mu.
+// cannot mutate live active-card state held by cardbook.
 func CloneInteraction(ix proto.Interaction) proto.Interaction {
 	if ix.ToolInput != nil {
 		ix.ToolInput = slices.Clone(ix.ToolInput)
@@ -35,8 +34,7 @@ func CloneInteraction(ix proto.Interaction) proto.Interaction {
 
 // ActiveCardView is a read-only point-in-time snapshot of one active fleet card.
 // Query, mirror, journal-retention and presentation paths read immutable copies
-// through this projection rather than holding mutable card pointers or locking
-// fleet.mu directly. Fields stay unexported so the package adds no exported-field
+// through this projection; the live card stays in cardbook. Fields stay unexported so the package adds no exported-field
 // record.
 type ActiveCardView struct {
 	ix               proto.Interaction
@@ -121,253 +119,6 @@ func (v ActiveCardView) RouteWork() string { return v.routeWork }
 func (v ActiveCardView) RouteWaking() bool { return v.routeWaking }
 func (v ActiveCardView) StillPending() bool {
 	return !v.claimed && (!v.hasPrepared || !v.preparedTerminal)
-}
-
-// WithCards executes fn while holding mu and releases it via defer.
-func WithCards(mu *sync.Mutex, fn func()) {
-	mu.Lock()
-	defer mu.Unlock()
-	fn()
-}
-
-// EnsureCardMap initializes *cards on first write and returns it. Caller holds mu.
-func EnsureCardMap[C comparable](cards *map[string]C) map[string]C {
-	if *cards == nil {
-		*cards = map[string]C{}
-	}
-	return *cards
-}
-
-// CardView snapshots one active card as a read-only ActiveCardView under mu.
-func CardView[C comparable](mu *sync.Mutex, cards *map[string]C, id string, project func(C) ActiveCardView) (ActiveCardView, bool) {
-	mu.Lock()
-	defer mu.Unlock()
-	c, ok := (*cards)[id]
-	var zero C
-	if !ok || c == zero {
-		return ActiveCardView{}, false
-	}
-	return project(c), true
-}
-
-// AllCardViews snapshots every active card as read-only ActiveCardView values under mu.
-func AllCardViews[C comparable](mu *sync.Mutex, cards *map[string]C, project func(C) ActiveCardView) []ActiveCardView {
-	mu.Lock()
-	defer mu.Unlock()
-	m := *cards
-	out := make([]ActiveCardView, 0, len(m))
-	var zero C
-	for _, c := range m {
-		if c == zero {
-			continue
-		}
-		out = append(out, project(c))
-	}
-	return out
-}
-
-// HasCard reports whether id currently holds an active card under mu.
-func HasCard[C comparable](mu *sync.Mutex, cards *map[string]C, id string) bool {
-	mu.Lock()
-	defer mu.Unlock()
-	c, ok := (*cards)[id]
-	var zero C
-	return ok && c != zero
-}
-
-// IsCurrentCard reports whether expected is still the active entry under id.
-func IsCurrentCard[C comparable](mu *sync.Mutex, cards *map[string]C, id string, expected C) bool {
-	var zero C
-	if expected == zero {
-		return false
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	return (*cards)[id] == expected
-}
-
-// CardSnapshotIfCurrent captures a cloned interaction iff expected is still active under id.
-func CardSnapshotIfCurrent[C comparable](mu *sync.Mutex, cards *map[string]C, id string, expected C, read func(C) proto.Interaction) (proto.Interaction, bool) {
-	var zero C
-	if expected == zero {
-		return proto.Interaction{}, false
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if (*cards)[id] != expected {
-		return proto.Interaction{}, false
-	}
-	return CloneInteraction(read(expected)), true
-}
-
-// TakeCardIf atomically removes expected under id iff it is still current and
-// allow (when non-nil) accepts it. onRemove runs under mu immediately after
-// deleting the map entry so card-owned timers and end-markers stay atomic with removal.
-func TakeCardIf[C comparable](mu *sync.Mutex, cards *map[string]C, id string, expected C, allow func(C) bool, onRemove func(string, C)) (C, bool) {
-	var zero C
-	if expected == zero {
-		return zero, false
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	m := *cards
-	cur := m[id]
-	if cur != expected {
-		return zero, false
-	}
-	if allow != nil && !allow(cur) {
-		return zero, false
-	}
-	delete(m, id)
-	if onRemove != nil {
-		onRemove(id, cur)
-	}
-	return cur, true
-}
-
-// TakeCardByID atomically removes and returns the active entry under id, if any.
-func TakeCardByID[C comparable](mu *sync.Mutex, cards *map[string]C, id string, onRemove func(string, C)) (C, bool) {
-	var zero C
-	mu.Lock()
-	defer mu.Unlock()
-	m := *cards
-	cur, ok := m[id]
-	if !ok || cur == zero {
-		return zero, false
-	}
-	delete(m, id)
-	if onRemove != nil {
-		onRemove(id, cur)
-	}
-	return cur, true
-}
-
-// TakeMatchingCards atomically removes and returns every active card accepted by match.
-func TakeMatchingCards[C comparable](mu *sync.Mutex, cards *map[string]C, match func(C) bool, onRemove func(string, C)) []C {
-	mu.Lock()
-	defer mu.Unlock()
-	m := *cards
-	var taken []C
-	for id, c := range m {
-		if match(c) {
-			delete(m, id)
-			if onRemove != nil {
-				onRemove(id, c)
-			}
-			taken = append(taken, c)
-		}
-	}
-	return taken
-}
-
-// HasMatchingCard reports whether any active entry satisfies match under mu.
-func HasMatchingCard[C comparable](mu *sync.Mutex, cards *map[string]C, match func(C) bool) bool {
-	mu.Lock()
-	defer mu.Unlock()
-	for _, c := range *cards {
-		if match(c) {
-			return true
-		}
-	}
-	return false
-}
-
-// FindMatchingCard returns the first active entry accepted by match under mu.
-func FindMatchingCard[C comparable](mu *sync.Mutex, cards *map[string]C, match func(C) bool) (C, bool) {
-	var zero C
-	mu.Lock()
-	defer mu.Unlock()
-	for _, c := range *cards {
-		if match(c) {
-			return c, true
-		}
-	}
-	return zero, false
-}
-
-// CollectMatchingCards visits active entries under mu and returns values for which collect returns true.
-func CollectMatchingCards[C comparable, R any](mu *sync.Mutex, cards *map[string]C, collect func(C) (R, bool)) []R {
-	mu.Lock()
-	defer mu.Unlock()
-	var out []R
-	for _, c := range *cards {
-		if v, ok := collect(c); ok {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-const (
-	unansweredOutcomeClaimed = iota
-	unansweredOutcomeWaitPersisting
-	unansweredOutcomePersistenceErr
-	unansweredOutcomeAlreadyClaimed
-	unansweredOutcomeNotCurrent
-	unansweredOutcomeRemainsPending
-	unansweredOutcomeOrphaned
-)
-
-// UnansweredClaimResult captures the atomic single-terminal arbitration result
-// when an interaction waiter's deadline expires or its caller disconnects.
-type UnansweredClaimResult struct {
-	outcome   int
-	hasAnswer bool
-	expiredIx proto.Interaction
-}
-
-func UnansweredClaimed(ix proto.Interaction) UnansweredClaimResult {
-	return UnansweredClaimResult{outcome: unansweredOutcomeClaimed, expiredIx: CloneInteraction(ix)}
-}
-func UnansweredWaitPersisting() UnansweredClaimResult {
-	return UnansweredClaimResult{outcome: unansweredOutcomeWaitPersisting}
-}
-func UnansweredPersistenceErr() UnansweredClaimResult {
-	return UnansweredClaimResult{outcome: unansweredOutcomePersistenceErr}
-}
-func UnansweredAlreadyClaimed(hasAnswer bool) UnansweredClaimResult {
-	return UnansweredClaimResult{outcome: unansweredOutcomeAlreadyClaimed, hasAnswer: hasAnswer}
-}
-func UnansweredNotCurrent() UnansweredClaimResult {
-	return UnansweredClaimResult{outcome: unansweredOutcomeNotCurrent}
-}
-func UnansweredRemainsPending() UnansweredClaimResult {
-	return UnansweredClaimResult{outcome: unansweredOutcomeRemainsPending}
-}
-func UnansweredOrphaned() UnansweredClaimResult {
-	return UnansweredClaimResult{outcome: unansweredOutcomeOrphaned}
-}
-
-func (r UnansweredClaimResult) Claimed() bool { return r.outcome == unansweredOutcomeClaimed }
-func (r UnansweredClaimResult) WaitPersisting() bool {
-	return r.outcome == unansweredOutcomeWaitPersisting
-}
-func (r UnansweredClaimResult) PersistenceErr() bool {
-	return r.outcome == unansweredOutcomePersistenceErr
-}
-func (r UnansweredClaimResult) AlreadyClaimed() bool {
-	return r.outcome == unansweredOutcomeAlreadyClaimed
-}
-func (r UnansweredClaimResult) NotCurrent() bool { return r.outcome == unansweredOutcomeNotCurrent }
-func (r UnansweredClaimResult) RemainsPending() bool {
-	return r.outcome == unansweredOutcomeRemainsPending
-}
-func (r UnansweredClaimResult) Orphaned() bool               { return r.outcome == unansweredOutcomeOrphaned }
-func (r UnansweredClaimResult) HasAnswer() bool              { return r.hasAnswer }
-func (r UnansweredClaimResult) ExpiredIx() proto.Interaction { return CloneInteraction(r.expiredIx) }
-
-// NotePreparedEnded records that a prepared card left the active map and prunes
-// entries older than keepFor. Caller holds the fleet mutex.
-func NotePreparedEnded(ended *map[string]time.Time, id string, now time.Time, keepFor time.Duration) {
-	if *ended == nil {
-		*ended = map[string]time.Time{}
-	}
-	for k, at := range *ended {
-		if now.Sub(at) >= keepFor {
-			delete(*ended, k)
-		}
-	}
-	(*ended)[id] = now
 }
 
 // BuildPendingCardsSnapshot projects one atomic slice of active card views plus

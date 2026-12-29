@@ -105,6 +105,10 @@ export interface ModelPanelProps {
   onHelp?: (provider: string) => void;
   /** "Configure models" instead of opening Settings › Model providers from here (a dialog that closes first). */
   onConfigure?: () => void;
+  /** Opens the add-provider wizard (`/settings?tab=models&add=1`) from the empty/uninstalled setup guidance. */
+  onAddProvider?: () => void;
+  /** Opens Claude Code installation guidance from the uninstalled-CLI empty state. */
+  onInstallClaude?: () => void;
   /** A dialog the caller opened about the pick on its way is above the panel: the panel sits under its backdrop and
    *  doesn't close on its clicks, focus or Escape (they are the dialog's). */
   held?: boolean;
@@ -151,7 +155,7 @@ interface Geometry {
 
 const rowsOf = (list: HTMLElement | null) => (list ? [...list.querySelectorAll<HTMLElement>("[data-panel-row], [data-panel-launcher]")] : []);
 
-export function ModelPanel({ effortFocus, anchor, onClose, providers, state, scope, onPick, onPickAccount = onPick, onApplyCurrent, onReload, onCheckQuota, onForget, quotas, currentExtra, currentExtraReset, header, follow, presets, onPreset, engines, onHelp, onConfigure, held, initialView, recommended, routeChannelLabel, banner, routeNote, onInspect, machineId, intent, onManageAccounts }: ModelPanelProps): ReactNode {
+export function ModelPanel({ effortFocus, anchor, onClose, providers, state, scope, onPick, onPickAccount = onPick, onApplyCurrent, onReload, onCheckQuota, onForget, quotas, currentExtra, currentExtraReset, header, follow, presets, onPreset, engines, onHelp, onConfigure, onAddProvider, onInstallClaude, held, initialView, recommended, routeChannelLabel, banner, routeNote, onInspect, machineId, intent, onManageAccounts }: ModelPanelProps): ReactNode {
   const store = usePanelStore(scope, machineId);
   const accountData = useAgyProfiles(machineId ?? "", providers.some(provider => isAgyAccount(provider.id)));
   const profiles = accountData.data?.profiles ?? [];
@@ -938,9 +942,43 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
       </Fragment>
     );
   };
+  const loading = modelFirst ? modelFirst.loading : sections.some((s) => s.loading);
+  const isProviderMissingCli = (p: PanelProvider | undefined): boolean => Boolean(p && p.errorCode === "claude_missing");
+  const isNoUsableProviders =
+    !loading &&
+    (shownProviders.length === 0 ||
+      shownProviders.every((p) => !p.loading && (p.models?.length ?? 0) === 0 && (Boolean(p.errorCode === "claude_missing") || Boolean(p.unavailable))));
+  const sideEmptyGuide = (p: PanelProvider | undefined): "claude_missing" | "no_channel" | null => {
+    if (p && !p.loading && (p.models?.length ?? 0) === 0 && isProviderMissingCli(p)) return "claude_missing";
+    if (!p && isNoUsableProviders) return "no_channel";
+    if (p && !p.loading && !p.error && !p.unavailable && !p.locked && p.models !== null && p.models.length === 0 && isNoUsableProviders) return "no_channel";
+    return null;
+  };
+  const activeSideGuide = !searching && columns && !modelFirst && side !== SAVED_SIDE ? sideEmptyGuide(sideSection?.provider) : null;
+  const panelEmptyGuide = !searching && isNoUsableProviders && !sections.some((s) => s.rows.length > 0)
+    ? (shownProviders.some(isProviderMissingCli) ? "claude_missing" : "no_channel")
+    : null;
+  const activeGuide = activeSideGuide ?? panelEmptyGuide;
+  const renderEmptyGuide = (kind: "claude_missing" | "no_channel") => (
+    <div data-panel-empty-guide={kind} className="flex flex-1 flex-col items-start justify-center gap-2.5 px-4 py-6 text-left">
+      <div className="flex items-center gap-2 text-meta font-semibold text-ink">
+        <Icon name={kind === "claude_missing" ? "terminal" : "key"} size={15} className="shrink-0 text-ink-2" />
+        <span>{t(kind === "claude_missing" ? "ui-modelpanel.empty_claude_missing_title" : "ui-modelpanel.empty_no_channel_title")}</span>
+      </div>
+      <p className="text-label leading-relaxed text-ink-2">
+        {t(kind === "claude_missing" ? "ui-modelpanel.empty_claude_missing_body" : "ui-modelpanel.empty_no_channel_body")}
+      </p>
+      {kind === "claude_missing" && onInstallClaude && (
+        <p className="text-submeta leading-relaxed text-ink-3">
+          {t("ui-modelpanel.install_claude_hint")}
+        </p>
+      )}
+    </div>
+  );
   // why the launcher chosen in the left column can't take a pick, its check's status or its list's error: said once,
   // above its models (the left column says it only in a tooltip)
   const sideNote = (p: PanelProvider, hideUnavailable = false) => {
+    if (sideEmptyGuide(p) === "claude_missing") return null;
     const unavailable = p.unavailable && p.unavailableUntil
       ? [p.unavailable, t("ui-modelpanel.quota_exhausted"), t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(p.unavailableUntil) })].join(" · ")
       : p.unavailable;
@@ -1065,8 +1103,8 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
     if (row.kind === "favorite") return "favorite";
     return row.customized || (row.kind === "model" && row.current && currentExtraReset) ? "customized" : "recommended";
   };
-  const loading = modelFirst ? modelFirst.loading : sections.some((s) => s.loading);
   const empty = modelFirst ? !modelFirst.rows.length && !modelFirst.loading && (searching || !modelFirst.quick.length) : searching ? !found.length && !matches.length && !loading : !sections.length;
+  const showLevelColumn = columns && (focused || Boolean(effortRow) || (!activeSideGuide && !panelEmptyGuide));
   const notes = [
     state.busy && {
       icon: "info" as const,
@@ -1090,7 +1128,7 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
   }[];
 
   const room = phone ? "calc(100vw - 16px)" : "calc(100vw - 48px)";
-  const desktopWidth = dualView && view === "models" ? "520px" : routingMode === "axes" ? "800px" : "640px";
+  const desktopWidth = dualView && view === "models" ? "520px" : routingMode === "axes" ? "800px" : showLevelColumn ? "640px" : "500px";
   // Never fall back to another launcher's recommendation. A queued model can also be
   // hidden in a collapsed family, so keep the exact catalog entry as a fallback.
   const provider = target && providers.find((p) => p.id === target.provider);
@@ -1238,9 +1276,13 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
                 ))}
                 {modelFirst ? (
                   <>
-                    {routeNote && <div className="mb-1.5 px-1">{routeNote}</div>}
+                    {!panelEmptyGuide && routeNote && <div className="mb-1.5 px-1">{routeNote}</div>}
                     {empty ? (
-                      <div className="w-0 min-w-full px-3 py-6 text-center text-meta text-ink-3">{t("ui-modelpanel.no_match")}</div>
+                      panelEmptyGuide ? (
+                        renderEmptyGuide(panelEmptyGuide)
+                      ) : (
+                        <div className="w-0 min-w-full px-3 py-6 text-center text-meta text-ink-3">{t("ui-modelpanel.no_match")}</div>
+                      )
                     ) : searching ? (
                       <>
                         {modelFirst.rows.map(renderRow)}
@@ -1285,6 +1327,9 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
                       ))}
                     </>
                   ) : sideSection ? (
+                    activeSideGuide ? (
+                      renderEmptyGuide(activeSideGuide)
+                    ) : (
                     <div role="group" aria-label={sideSection.provider!.name} data-panel-section="provider">
                       {accountStrip(sideSection.provider!)}
                       {sideNote(sideSection.provider!, Boolean(routeNote))}
@@ -1292,24 +1337,32 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
                       {catalogActions(sideSection)}
                       {renderBlocks(sideSection)}
                     </div>
+                    )
+                  ) : panelEmptyGuide ? (
+                    renderEmptyGuide(panelEmptyGuide)
                   ) : null
                 ) : empty ? (
-                  <div className="w-0 min-w-full px-3 py-6 text-center text-[13px] text-ink-3">{t("ui-modelpanel.no_match")}</div>
+                  panelEmptyGuide ? (
+                    renderEmptyGuide(panelEmptyGuide)
+                  ) : (
+                    <div className="w-0 min-w-full px-3 py-6 text-center text-[13px] text-ink-3">{t("ui-modelpanel.no_match")}</div>
+                  )
                 ) : (
                   <>
-                    {routeNote && <div className="mb-1.5 px-1">{routeNote}</div>}
-                    {!searching && quick.length > 0 && (
+                    {!panelEmptyGuide && routeNote && <div className="mb-1.5 px-1">{routeNote}</div>}
+                    {panelEmptyGuide && renderEmptyGuide(panelEmptyGuide)}
+                    {!panelEmptyGuide && !searching && quick.length > 0 && (
                       <div role="group" aria-label={t("ui-modelpanel.quick_picks")} data-panel-quick className="relative mb-1 border-b border-line pb-1">
                         {quick.map(renderRow)}
                       </div>
                     )}
-                    {!searching &&
+                    {!panelEmptyGuide && !searching &&
                       presetSections.map((s) => (
                         <div key={s.key} role="group" aria-label={t("ui-modelpanel.presets")} data-panel-section="presets">
                           {s.rows.map(renderRow)}
                         </div>
                       ))}
-                    {searching ? (
+                    {panelEmptyGuide ? null : searching ? (
                       <>
                         {matches.map((p) => (
                           <LauncherRow
@@ -1368,6 +1421,7 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
               </div>
             </div>}
             {columns && <LevelColumn
+              empty={Boolean(activeGuide)}
               row={effortFocus ? focusedLevel : effortRow}
               focused={focused} queued={focused && Boolean(state.pending)} note={effortFocus ? focusNote : undefined}
               showPrice={!effortFocus && showPrice}
@@ -1410,14 +1464,22 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
               )}
               <button
                 type="button"
+                data-testid={activeGuide ? "model-panel-configure-api-key" : undefined}
                 onClick={() => leave(() => {
-                  if (onConfigure) onConfigure();
+                  if (activeGuide && onAddProvider) onAddProvider();
+                  else if (onConfigure) onConfigure();
+                  else if (activeGuide) navigate("/settings?tab=models&add=1");
                   else navigate(settingsHref("models", null, phone, null, "providers"));
                 })}
-                className="flex shrink-0 items-center gap-1.5 text-[13px] whitespace-nowrap text-ink-2 transition-colors duration-150 hover:text-ink"
+                className={cx(
+                  "flex shrink-0 items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors duration-150",
+                  activeGuide
+                    ? "rounded-control bg-ink px-3 py-1.5 font-medium text-surface hover:opacity-90"
+                    : "text-ink-2 hover:text-ink",
+                )}
               >
                 <Icon name="plus" size={14} className="shrink-0" />
-                <span>{t("ui-modelpanel.configure")}</span>
+                <span>{t(activeGuide ? "ui-modelpanel.configure_api_key" : "ui-modelpanel.configure")}</span>
               </button>
             </div>
           </div>

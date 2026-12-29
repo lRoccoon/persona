@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 )
 
@@ -41,7 +42,7 @@ func TestDirectionSessionTitleIsItsNameAndRestoresTheOrdinaryTitle(t *testing.T)
 	e.s.pubMu.Lock()
 	before := e.s.seq
 	e.s.pubMu.Unlock()
-	if err := e.s.setDirectionName(ctx, "lead0001", "Release supervisor", directionByUser); err != nil {
+	if err := e.s.setDirectionName(ctx, "lead0001", "Release supervisor", directionowner.ByUser); err != nil {
 		t.Fatal(err)
 	}
 	e.s.pubMu.Lock()
@@ -50,7 +51,7 @@ func TestDirectionSessionTitleIsItsNameAndRestoresTheOrdinaryTitle(t *testing.T)
 	if after <= before || directionSessionTitle(t, e.f.lastSnapshot(), "lead0001") != "Release supervisor" {
 		t.Fatal("the name change did not publish its new session title immediately")
 	}
-	if err := e.s.setDirectionName(ctx, "lead0001", "", directionByUser); err != nil {
+	if err := e.s.setDirectionName(ctx, "lead0001", "", directionowner.ByUser); err != nil {
 		t.Fatal(err)
 	}
 	if got, _, _ := switchAllConversation(e.s, ctx, "", "lead0001"); got != "Handoff notes" || directionSessionTitle(t, e.s.snapshotWithCards(ctx), "lead0001") != "Handoff notes" {
@@ -71,12 +72,11 @@ func TestDirectionSessionTitleIsItsNameAndRestoresTheOrdinaryTitle(t *testing.T)
 
 func TestDirectionSessionTitleKeepsTheCanonicalOfflineProjectName(t *testing.T) {
 	e := directionTitleEnv(t)
-	b := &e.s.directions
-	b.mu.Lock()
-	d := b.m["lead0001"]
-	d.Name, d.NameBy, d.Project = "", "", "platform"
-	d.Told = &leaderTold{Name: "Platform project", Project: "platform"}
-	b.mu.Unlock()
+	editDirections(t, e.s, func(m map[string]*directionowner.Direction) {
+		d := m["lead0001"]
+		d.Name, d.NameBy, d.Project = "", "", "platform"
+		d.Told = &directionowner.LeaderTold{Name: "Platform project", Project: "platform"}
+	})
 	if got := directionSessionTitle(t, e.s.snapshot(t.Context()), "lead0001"); got != "Platform project" {
 		t.Fatalf("offline project fallback differs from the direction tree: %q", got)
 	}
@@ -96,7 +96,7 @@ func TestDirectionConversationRenameUsesAPlainName(t *testing.T) {
 	if got := directionSessionTitle(t, e.s.snapshotWithCards(ctx), "lead0001"); got != "Release supervisor" {
 		t.Fatalf("plain rename gained a date or kind: %q", got)
 	}
-	if err := e.s.setDirectionName(ctx, "lead0001", "Owner project", directionByUser); err != nil {
+	if err := e.s.setDirectionName(ctx, "lead0001", "Owner project", directionowner.ByUser); err != nil {
 		t.Fatal(err)
 	}
 	args := map[string]any{"id": "lead0001", "name": "New supervisor"}
@@ -142,8 +142,8 @@ func TestDirectionConversationRenameFromTheAppUpdatesTheName(t *testing.T) {
 		Params: map[string]any{"title": "App-chosen supervisor"}}); err != nil {
 		t.Fatal(err)
 	}
-	d := e.s.directionOf("lead0001")
-	if d.Name != "App-chosen supervisor" || d.NameBy != directionByUser {
+	d := e.s.directions().Of("lead0001")
+	if d.Name != "App-chosen supervisor" || d.NameBy != directionowner.ByUser {
 		t.Fatalf("App rename did not set the canonical user name: %+v", d)
 	}
 	if got := directionSessionTitle(t, e.f.lastSnapshot(), "lead0001"); got != d.Name {

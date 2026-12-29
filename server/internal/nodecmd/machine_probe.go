@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/machineops"
 	"github.com/nwverse/persona/server/internal/node/machineops/machinesexec"
 	machineprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -20,10 +21,13 @@ import (
 // methods with their own wire errors or empty requests need adapters.
 func bindMachineProbes(methods *node.Methods, home, dir string, logger *log.Logger) {
 	local := machineprobe.NewLocal(home, dir, logger)
+	cliInstaller := machineops.NewAgentCLIInstaller(home, logger)
 	// machines.exec: one owner-confirmed command, the manager and the hub having checked it first (#16741).
 	node.Bind(methods, "machines.exec", func(ctx context.Context, raw json.RawMessage) (wire.MachinesExecResult, error) {
 		return machinesexec.Run(ctx, raw, home, "")
 	})
+	node.Bind(methods, proto.MethodAgentCLIInstall, cliInstaller.Install)
+	node.Bind(methods, proto.MethodAgentCLIStatus, cliInstaller.Status)
 	node.Bind(methods, proto.MethodMachinePorts, local.Ports)
 	node.Bind(methods, proto.MethodMachineProcesses, local.Processes)
 	node.Bind(methods, proto.MethodMachineToolchain, local.Toolchain)

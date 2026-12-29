@@ -11,21 +11,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// routedRoute returns the durable route recorded for card id.
-func routedRoute(t *testing.T, e *routeEnv, id string) cardroute.Route {
+// routedRung is the conversation routed card id waits with.
+func routedRung(t *testing.T, e *routeEnv, id string) string {
 	t.Helper()
-	e.s.fleet.mu.Lock()
-	defer e.s.fleet.mu.Unlock()
-	p := e.s.fleet.interactions[id]
-	if p == nil || p.route == nil {
+	if v, _ := e.s.fleet.cards.View(id); !v.Routed() {
 		t.Fatalf("card %s has no durable route", id)
 	}
-	return *p.route
+	return cardbooktest.RungOf(&e.s.fleet.cards, id)
 }
 
 // raiseToConv1 raises ix and fails t unless its durable route names conv1 alone and it was not pushed to the owner.
@@ -33,8 +30,9 @@ func raiseToConv1(t *testing.T, e *routeEnv, ix proto.Interaction) <-chan proto.
 	t.Helper()
 	done := e.raise(ix)
 	e.noticeWith("conv1", "interaction_id="+ix.ID)
-	if route := routedRoute(t, e, ix.ID); route.Len() != 1 || route.At() != "conv1" || e.pushesOf(ix.ID) != 0 {
-		t.Fatalf("card %s: route rung = %q (len %d), want [conv1]; owner pushes = %d, want 0", ix.ID, route.At(), route.Len(), e.pushesOf(ix.ID))
+	_, leader := e.s.fleet.cards.AnswersFrom(ix.ID, "lead1", false)
+	if rung := routedRung(t, e, ix.ID); leader || rung != "conv1" || e.pushesOf(ix.ID) != 0 {
+		t.Fatalf("card %s: route rung = %q (leader may answer: %v), want conv1 alone; owner pushes = %d, want 0", ix.ID, rung, leader, e.pushesOf(ix.ID))
 	}
 	return done
 }
@@ -172,9 +170,8 @@ func TestTaskLadderRoutedRoutineCardAnswerable(t *testing.T) {
 
 	done := e.raise(ix)
 	e.noticeWith("lead1", "interaction_id="+ix.ID)
-	route := routedRoute(t, e, ix.ID)
-	if route.Len() == 0 || route.At() != "lead1" {
-		t.Fatalf("task ladder first rung = %q, want lead1", route.At())
+	if rung := routedRung(t, e, ix.ID); rung != "lead1" {
+		t.Fatalf("task ladder first rung = %q, want lead1", rung)
 	}
 	if e.pushesOf(ix.ID) != 0 {
 		t.Fatal("the ladder-routed card was also pushed to the owner")
@@ -459,8 +456,8 @@ func TestRoutedRoutineNonPermissionCardOwnerFlipRefused(t *testing.T) {
 			e.d.setSessions("server", list)
 			done := e.raise(ix)
 			e.noticeWith("lead1", "interaction_id="+ix.ID)
-			if route := routedRoute(t, e, ix.ID); route.Len() == 0 || route.At() != "lead1" {
-				t.Fatalf("ladder first rung = %q, want lead1", route.At())
+			if rung := routedRung(t, e, ix.ID); rung != "lead1" {
+				t.Fatalf("ladder first rung = %q, want lead1", rung)
 			}
 			if e.pushesOf(ix.ID) != 0 {
 				t.Fatal("the routine non-permission card was pushed to the owner at routing")
@@ -549,7 +546,7 @@ func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 		ix := selfPermission("ix_"+sid, sid)
 		ix.Cwd = cwd
 		done := e.raise(ix)
-		if _, held := e.s.routedTo(ix.ID, "conv1", true); held || answer("conv1", "server", sid, ix, true) == nil {
+		if _, held := e.s.fleet.cards.AnswersFrom(ix.ID, "conv1", true); held || answer("conv1", "server", sid, ix, true) == nil {
 			t.Errorf("the permission of %s, a conversation this manager started, went to a reviewer (routed %v)", sid, held)
 		}
 		unansweredCard(t, e.s, ix.ID, done)
@@ -576,8 +573,7 @@ func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 		ix := askPermission("ix_unlisted_"+what, "unlisted-agent-0001")
 		ix.Cwd = "/code/app"
 		edit(&ix)
-		p := &pending{ix: ix, done: make(chan proto.Resolution, 1), route: cardroute.Ask("", "", nil, []string{"conv1"}, time.Now())}
-		putPending(e.s, p)
+		p := pendCard(e.s, cardbooktest.Card{Ix: ix, Route: cardbooktest.HeldBy("", "", nil, []string{"conv1"}, time.Now())})
 		machine := map[bool]string{true: "other-box", false: ix.MachineID}[what == "other computer"] // the computer named mac-old
 		_, _, want := e.s.findAgent(t.Context(), machine, ix.SessionID)
 		switch {
@@ -593,7 +589,7 @@ func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 		if err := answer("conv1", machine, ix.SessionID, ix, what == "unattended"); want != nil && (err == nil || err.Error() != want.Error()) {
 			t.Errorf("the %s card's answer error = %v, want %v", what, err, want)
 		} else if want != nil {
-			unansweredCard(t, e.s, ix.ID, p.done)
+			unansweredCard(t, e.s, ix.ID, cardbooktest.AnswersTo(t, &e.s.fleet.cards, p))
 		}
 	}
 }

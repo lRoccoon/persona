@@ -474,17 +474,19 @@ struct CountBadge: View {
 struct SegmentedChoice<Value: Hashable>: View {
     var title: String
     var options: [(value: Value, label: String)]
+    var fills = true
     @Binding var selection: Value
 
-    init(_ title: String, _ options: [(value: Value, label: String)], selection: Binding<Value>) {
+    init(_ title: String, _ options: [(value: Value, label: String)], fills: Bool = true, selection: Binding<Value>) {
         self.title = title
         self.options = options
+        self.fills = fills
         _selection = selection
     }
 
     var body: some View {
         if AppStyle.current.usesBeautifulUI {
-            BUISegmented(options.map { .init($0.value, $0.label) }, selection: $selection, fills: true)
+            BUISegmented(options.map { .init($0.value, $0.label) }, selection: $selection, fills: fills)
         } else {
             Picker(title, selection: $selection) {
                 ForEach(options.indices, id: \.self) { i in Text(options[i].label).tag(options[i].value) }

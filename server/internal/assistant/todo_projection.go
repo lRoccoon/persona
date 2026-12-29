@@ -936,7 +936,7 @@ func projectionFacts(t listedTodo, sessions map[[2]string]proto.Session, loc *ti
 		PartOf: t.PartOf, After: slices.Clone(t.After), InboxItem: t.InboxItem, SplitFrom: t.SplitFrom, MergedInto: t.MergedInto, ExternalRun: cloneExternalRun(t.ExternalRun), StateRevision: t.StateRevision, Loc: loc, WaitingOn: t.WaitingOn, LifecycleState: t.LifecycleState, Freshness: t.Freshness, ExpiresAt: t.ExpiresAt, AskTodo: isAskTodo(t.ID)}
 	f.RepoGate = repoGateProjection(t.RepoGate)
 	if o := t.Orphaned; o != nil {
-		f.OrphanReason, f.OrphanSince = o.Reason, o.Since
+		f.OrphanReason, f.OrphanSince = o.Reason(), o.Since()
 	}
 	if t.StartWaiting {
 		f.StartWait = t.startWait

@@ -174,7 +174,7 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
                         #if os(iOS)
                         .overlay {
                             #if DEBUG
-                            if UserDefaults.standard.bool(forKey: "showSidebarCollapseOverlay") {
+                            if UserDefaults.standard.pref(.debugShowSidebarCollapseOverlay) {
                                 SidebarCollapsePreviewOverlay()
                             }
                             #endif
@@ -283,7 +283,7 @@ struct SplitNavigation<Sidebar: View, Empty: View, Destinations: ViewModifier>: 
                 t.disablesAnimations = true
                 withTransaction(t) {
                     #if DEBUG
-                    if UserDefaults.standard.bool(forKey: "openSidebar") {
+                    if UserDefaults.standard.pref(.debugOpenSidebar) {
                         columns = SplitColumns.shown
                         return
                     }
@@ -605,7 +605,7 @@ struct SidebarWidth: ViewModifier {
             content.navigationSplitViewColumnWidth(w).background(edge)
         case .phone:
             #if DEBUG
-            let previewNarrow = UserDefaults.standard.bool(forKey: "showSidebarCollapseOverlay")
+            let previewNarrow = UserDefaults.standard.pref(.debugShowSidebarCollapseOverlay)
             let w = previewNarrow ? (Theme.Split.phoneCollapseThreshold - Theme.Space.l) : (customWidth ?? Theme.Size.sidebarPhone)
             #else
             let w = customWidth ?? Theme.Size.sidebarPhone
@@ -642,7 +642,7 @@ struct SidebarTopFill: ViewModifier {
             content
                 .onPreferenceChange(SidebarEdge.self) { edge = $0 }
                 .background(alignment: .topLeading) {
-                    (color ?? (AppStyle.current.usesGlass ? Theme.systemSidebar : Theme.pageBackground))
+                    (color ?? Theme.sidebarBackdrop)
                         .frame(width: shown ? max(edge, 0) : 0)
                         .animation(Theme.Motion.layout, value: shown)
                         .ignoresSafeArea()
@@ -916,7 +916,7 @@ struct SplitListMemory: ViewModifier {
          state: SplitColumnState? = nil, keepOpenWhenEmpty: Bool = false) {
         _columns = columns
         self.key = key
-        _closed = StoredValue(wrappedValue: false, (key ?? "split.list") + ".closed")
+        _closed = StoredValue(.splitListClosed(listKey: key ?? "split.list"))
         self.overlays = overlays
         self.state = state
         self.keepOpenWhenEmpty = keepOpenWhenEmpty
@@ -926,7 +926,7 @@ struct SplitListMemory: ViewModifier {
     /// columns already say so as a slide out begins, so their change shows nothing as it ends).
     @MainActor static func keep(_ key: String?, shown: Bool, state: SplitColumnState) {
         guard let key, !state.dragging, state.split?.view.window != nil, state.fitsBeside == true else { return }
-        StoredValue(wrappedValue: false, key + ".closed").wrappedValue = !shown
+        StoredValue(.splitListClosed(listKey: key)).wrappedValue = !shown
         keptClosed[key] = !shown
     }
 
@@ -935,7 +935,7 @@ struct SplitListMemory: ViewModifier {
     static func startsClosed(_ key: String?) -> Bool {
         guard let key, UIDevice.current.userInterfaceIdiom == .pad || UIDevice.current.userInterfaceIdiom == .phone else { return false }
         if let kept = keptClosed[key] { return kept }
-        let kept = UserDefaults.standard.bool(forKey: key + ".closed")
+        let kept = UserDefaults.standard.pref(.splitListClosed(listKey: key))
         keptClosed[key] = kept
         return kept
     }
@@ -948,7 +948,7 @@ struct SplitListMemory: ViewModifier {
     static func savedWidth(_ key: String?) -> CGFloat? {
         guard let key, UIDevice.current.userInterfaceIdiom == .pad || UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         if let cached = keptWidth[key] { return cached > 0 ? cached : nil }
-        let stored = CGFloat(UserDefaults.standard.double(forKey: key + ".width"))
+        let stored = CGFloat(UserDefaults.standard.pref(.splitListWidth(listKey: key)))
         let model = SidebarDragResizeModel.current(containerWidth: 0)
         if stored >= model.minWidth, stored <= model.maxWidth {
             keptWidth[key] = stored
@@ -963,7 +963,7 @@ struct SplitListMemory: ViewModifier {
         let rounded = width.rounded()
         guard keptWidth[key] != rounded else { return }
         keptWidth[key] = rounded
-        UserDefaults.standard.set(Double(rounded), forKey: key + ".width")
+        UserDefaults.standard.setPref(Double(rounded), for: .splitListWidth(listKey: key))
     }
 
     private var shown: Bool { columns != .detailOnly }
@@ -1002,7 +1002,7 @@ struct SplitListMemory: ViewModifier {
             // Over the page: a list that was out goes away (a launch upright too); it comes from its button.
             // Settings keeps its category directory open until the user picks a category (`keepOpenWhenEmpty`).
             #if DEBUG
-            if UserDefaults.standard.bool(forKey: "openSidebar") { return }
+            if UserDefaults.standard.pref(.debugOpenSidebar) { return }
             #endif
             if shown, !keepOpenWhenEmpty { columns = .detailOnly }
         } else if was == false {

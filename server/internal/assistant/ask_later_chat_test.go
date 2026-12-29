@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -171,27 +173,48 @@ func TestChannelRunIsNotHeldByANoWaitQuestion(t *testing.T) {
 		Detachable: true, ExecutionCwd: "/home/u/.persona/assistant", ToolInput: json.RawMessage(`{"command":"lark-cli docs --help"}`)}
 	send := proto.Interaction{ID: "ix_send", MachineID: "server", SessionID: "s1", Kind: proto.IxPermission, ToolName: "message_send", CanClarify: true}
 	other := proto.Interaction{ID: "ix_other", MachineID: "server", SessionID: "s2", Kind: proto.IxQuestion, ToolName: "ask_user"}
+	unprepared := func(ix proto.Interaction) func(*Service) {
+		return func(s *Service) { pendCard(s, cardbooktest.Card{Ix: ix}) }
+	}
+	firstWait := func(ix proto.Interaction) func(*Service) {
+		return func(s *Service) {
+			pendCard(s, cardbooktest.Card{Ix: ix, Prepared: cardbook.NewPrepared(context.Background(), approvalops.Operation{}, false)})
+		}
+	}
+	keptWaiting := func(ix proto.Interaction) func(*Service) {
+		return func(s *Service) {
+			pendCard(s, cardbooktest.Card{Ix: ix, Prepared: cardbook.NewRetained(context.Background(), approvalops.Operation{}, nil, time.Now().Add(time.Hour))})
+		}
+	}
+	ending := func(ix proto.Interaction) func(*Service) { // its answer is being carried out
+		return func(s *Service) {
+			firstWait(ix)(s)
+			if got := s.fleet.cards.Decide(context.Background(), cardbooktest.Pending(t, &s.fleet.cards, ix.ID), proto.Resolution{Allow: proto.Bool(true)}, "", cardbooktest.Any, nil); got.Deciding() != cardbook.DecideWon {
+				t.Fatalf("the answer to %s did not win: %v", ix.ID, got.Err())
+			}
+		}
+	}
 	for _, c := range []struct {
 		name  string
 		cards []proto.Interaction
-		fleet *pending // the coordinator's state of the conversation's prepared card, if any
+		fleet func(*Service) // puts up the conversation's card in the coordinator's state, if any
 		held  bool
 	}{
 		{"asked without waiting", []proto.Interaction{later, other}, nil, false},
 		{"a waiting ask_user", []proto.Interaction{waiting}, nil, true},
 		{"an agent's resumable card", []proto.Interaction{hook}, nil, true},
 		{"both", []proto.Interaction{later, waiting}, nil, true},
-		{"a released detachable command card", []proto.Interaction{detached, other}, &pending{ix: detached, prepared: &approvaldurable.Prepared{Waiting: true}}, false},
-		{"a terminal detachable command card", []proto.Interaction{detached, other}, &pending{ix: detached, prepared: &approvaldurable.Prepared{Terminal: true}}, false},
-		{"a detachable command card in its initial wait", []proto.Interaction{detached}, &pending{ix: detached, prepared: &approvaldurable.Prepared{}}, true},
-		{"a detachable command card beside a waiting one", []proto.Interaction{detached, hook}, &pending{ix: detached, prepared: &approvaldurable.Prepared{Waiting: true}}, true},
+		{"a released detachable command card", []proto.Interaction{detached, other}, keptWaiting(detached), false},
+		{"a terminal detachable command card", []proto.Interaction{detached, other}, ending(detached), false},
+		{"a detachable command card in its initial wait", []proto.Interaction{detached}, firstWait(detached), true},
+		{"a detachable command card beside a waiting one", []proto.Interaction{detached, hook}, keptWaiting(detached), true},
 		{"a detachable command card absent from fleet state", []proto.Interaction{detached}, nil, true},
-		{"a detachable command card restored without prepared state", []proto.Interaction{detached}, &pending{ix: detached, prepared: nil}, true},
-		{"a message_send card kept waiting", []proto.Interaction{send, other}, &pending{ix: send, prepared: &approvaldurable.Prepared{Clarified: true, Waiting: true}}, false},
-		{"a terminal message_send card", []proto.Interaction{send}, &pending{ix: send, prepared: &approvaldurable.Prepared{Terminal: true}}, false},
-		{"a message_send card in its initial wait", []proto.Interaction{send}, &pending{ix: send, prepared: &approvaldurable.Prepared{}}, true},
+		{"a detachable command card restored without prepared state", []proto.Interaction{detached}, unprepared(detached), true},
+		{"a message_send card kept waiting", []proto.Interaction{send, other}, keptWaiting(send), false},
+		{"a terminal message_send card", []proto.Interaction{send}, ending(send), false},
+		{"a message_send card in its initial wait", []proto.Interaction{send}, firstWait(send), true},
 		{"a message_send card absent from fleet state", []proto.Interaction{send}, nil, true},
-		{"a message_send card restored without prepared state", []proto.Interaction{send}, &pending{ix: send, prepared: nil}, true},
+		{"a message_send card restored without prepared state", []proto.Interaction{send}, unprepared(send), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, h, sent, r, _ := endedRunHub(t)
@@ -201,9 +224,7 @@ func TestChannelRunIsNotHeldByANoWaitQuestion(t *testing.T) {
 			f.hubCards = c.cards
 			f.mu.Unlock()
 			if c.fleet != nil {
-				s.fleet.mu.Lock()
-				s.fleet.interactions = map[string]*pending{c.fleet.ix.ID: c.fleet}
-				s.fleet.mu.Unlock()
+				c.fleet(s)
 			}
 			if got := s.heldBy(context.Background(), "server", "s1") != nil; got != c.held {
 				t.Fatalf("held %v, want %v", got, c.held)

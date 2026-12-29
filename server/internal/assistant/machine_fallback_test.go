@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -106,10 +107,7 @@ func TestMachineFallbackMovesMainWhenOfflinePastThresholdAndDrainsUndelivered(t 
 func TestMachineFallbackMovesLeaderPreservesSupervisionAndDrainsRelay(t *testing.T) {
 	r, ctx := offlineMain(t), t.Context()
 	setSettings(t, r.s, func(cfg *Settings) { cfg.Leaders = []string{"leader-1"} })
-	r.s.directions.mu.Lock()
-	r.s.directions.loaded = true
-	r.s.directions.m = map[string]*direction{"leader-1": {MachineID: "old-server", By: directionByUser}}
-	r.s.directions.mu.Unlock()
+	setDirections(t, r.s, map[string]*directionowner.Direction{"leader-1": {MachineID: "old-server", By: directionowner.ByUser}})
 	quiesceRelaysBeforeRestore(t, r.s)
 	r.supervisionOK["backup-a"] = false
 	// Keep the cached revision in sync so the first failover wake can claim the head.

@@ -455,10 +455,7 @@ struct ModelChangeDivider: View {
 
     /// One of the hairlines either side; the quiet refused line (`RefusalNotice`) draws the same.
     static var rule: some View {
-        let beautiful = AppStyle.current.usesBeautifulUI
-        return Rectangle().fill(beautiful ? Theme.cardStroke : Color(uiColor: .separator))
-            .frame(height: beautiful ? Theme.Size.line : Theme.Size.hairline)
-            .frame(minWidth: Theme.Space.l, maxWidth: .infinity)
+        ThemedRule(minWidth: Theme.Space.l)
     }
 
     @ViewBuilder private func chip(wrapped: Bool) -> some View {

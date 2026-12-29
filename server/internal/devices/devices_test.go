@@ -49,7 +49,7 @@ type testNode struct {
 	// sessionsListHook can hold or fail the list response before the handler takes n.mu, forcing the manager to observe
 	// the call before its answer has landed.
 	sessionsListHook func() error
-	// fileStarted / fileCancelled hold one file call until its RPC context ends, for cancellation tests.
+	// fileStarted / fileCancelled hold one cancellable call until its RPC context ends, for cancellation tests.
 	fileStarted, fileCancelled chan struct{}
 	// lanes: it can frame its connection when asked, as a node does (rpc.Peer.EnableLanes).
 	lanes bool
@@ -79,7 +79,7 @@ func (n *testNode) dial(context.Context) (net.Conn, error) {
 		if n.unknown[method] {
 			return nil, errors.New("unknown method " + method)
 		}
-		if (method == "file.copy" || method == "file.zip" || method == nodeproto.StopIfIdle || method == nodeproto.RetireGuarded || method == nodeproto.SessionClose) && n.fileStarted != nil {
+		if (method == "launchers.check" || method == "file.copy" || method == "file.zip" || method == nodeproto.StopIfIdle || method == nodeproto.RetireGuarded || method == nodeproto.SessionClose) && n.fileStarted != nil {
 			close(n.fileStarted)
 			<-ctx.Done()
 			close(n.fileCancelled)

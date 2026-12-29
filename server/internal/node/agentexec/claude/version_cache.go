@@ -4,8 +4,15 @@ import (
 	"cmp"
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var globalVersionEpoch atomic.Uint64
+
+// InvalidateAllVersionCaches drops cached Claude Code versions across all VersionCache
+// instances in this process (for example, right after an allowlisted Claude Code install).
+func InvalidateAllVersionCaches() { globalVersionEpoch.Add(1) }
 
 const (
 	// versionFor is how long a version is used before it is read again.
@@ -22,6 +29,7 @@ const (
 type VersionCache struct {
 	mu      sync.Mutex // not held while a read runs
 	version string
+	epoch   uint64
 	until   time.Time    // version is current until then
 	retry   time.Time    // Get starts no read before this
 	reading *versionRead // the read under way; nil without one, or once Set has a newer version
@@ -45,6 +53,7 @@ func (c *VersionCache) Set(v string) string {
 }
 
 func (c *VersionCache) keepLocked(v string) {
+	c.epoch = globalVersionEpoch.Load()
 	if v == "" {
 		c.retry = time.Now().Add(versionRetry)
 		return
@@ -74,6 +83,10 @@ func (c *VersionCache) Fresh(ctx context.Context, read func(context.Context) str
 // get does not end the read with ctx, which bounds only the wait ("" when it ends first): read bounds itself.
 func (c *VersionCache) get(ctx context.Context, read func(context.Context) string, fresh bool) string {
 	c.mu.Lock()
+	curEpoch := globalVersionEpoch.Load()
+	if c.epoch != curEpoch {
+		c.until, c.retry = time.Time{}, time.Time{}
+	}
 	version, due := c.version, c.retry
 	if fresh {
 		due = c.until

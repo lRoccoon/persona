@@ -204,11 +204,7 @@ func (s *Service) delegate(ix proto.Interaction, forget func()) {
 
 // delegateSince is delegate for a decision that started at since: now, or before the manager restarted.
 func (s *Service) delegateSince(ix proto.Interaction, forget func(), since time.Time) {
-	s.fleet.mu.Lock()
-	if p := s.fleet.interactions[ix.ID]; p != nil {
-		p.ix.Delegating = true
-	}
-	s.fleet.mu.Unlock()
+	s.fleet.cards.Delegate(ix.ID)
 	shown := ix
 	shown.Delegating = true
 	s.show(shown)
@@ -321,11 +317,7 @@ func (s *Service) resumeDelegations(ctx context.Context, restored ...proto.Inter
 		if !ok {
 			continue
 		}
-		s.fleet.mu.Lock()
-		p := s.fleet.interactions[ix.ID]
-		still := p != nil && !p.claimed && !p.told && !p.ix.Delegating && p.ix.CreatedAt.Equal(ix.CreatedAt)
-		s.fleet.mu.Unlock()
-		if !still {
+		if !s.fleet.cards.Undecided(ix) {
 			s.delegateMark(ix, "delegate_end") // answered, told or routed meanwhile: the assistant is not on it
 			continue
 		}
@@ -354,14 +346,7 @@ func (s *Service) delegateCall(ctx context.Context, p DelegateParams) (DelegateR
 
 // escalate tells the user of ix, still pending, with the assistant's context when it gave some.
 func (s *Service) escalate(ix proto.Interaction) {
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	still := p != nil && !p.claimed && !p.told // told: a supervisor escalated it meanwhile (ask_route.go)
-	if still {
-		p.ix.Delegating, p.ix.Delegate = false, ix.Delegate
-	}
-	s.fleet.mu.Unlock()
-	if still {
+	if s.fleet.cards.Undelegate(ix) { // else a supervisor escalated it, or it was answered, meanwhile
 		s.tell(ix)
 	}
 }

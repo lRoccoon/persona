@@ -9,6 +9,8 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -40,10 +42,14 @@ func TestGraceEndedReconnectCarriesWithdrawnReason(t *testing.T) {
 	ft := newFleetTest(t)
 	ix := proto.Interaction{ID: "ix_grace_reason", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission,
 		Resumable: true, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour)}
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), graceEnded: true}
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[ix.ID] = p
-	ft.s.fleet.mu.Unlock()
+	// Its grace period ran out, and that end is still being written.
+	ending := make(chan struct{})
+	ft.s.fleet.cards.RegisterOutlasting(cardbook.NewDraft(ix, time.Now()), cardbook.NewGrace(time.Millisecond, func(*cardbook.Card, proto.Interaction) { close(ending) }))
+	select {
+	case <-ending:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the grace period did not end")
+	}
 	r, err := ft.s.waitInteraction(t.Context(), ix)
 	if err != nil || !r.Dismiss || r.Reason != proto.DismissedWithdrawn {
 		t.Fatalf("grace-ended reconnect = %+v, %v; want withdrawn reason", r, err)
@@ -128,9 +134,7 @@ func TestCodexScreenReplacementRecordsCleared(t *testing.T) {
 	if err := ft.st.InsertInteraction(t.Context(), old); err != nil {
 		t.Fatal(err)
 	}
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[old.ID] = &pending{ix: old, done: make(chan proto.Resolution, 1)}
-	ft.s.fleet.mu.Unlock()
+	pendCard(ft.s, cardbooktest.Card{Ix: old})
 	replacement := proto.Interaction{ID: "ix_codex_replacement", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission, OutwardWrite: true, CreatedAt: time.Now().UTC()}
 	raw, err := json.Marshal(map[string]any{"interactions": []proto.Interaction{replacement}})
 	if err != nil {
@@ -225,15 +229,11 @@ func TestRecoveredLivePreparedApprovalRecordsCleared(t *testing.T) {
 	preparedTestConversation(ft)
 	ix := detachedTestCard("ix_recovery_live_prepared_attribution")
 	done := startPreparedInteraction(t, ft, ix, approvalops.Operation{})
-	ft.s.fleet.mu.Lock()
-	p := ft.s.fleet.interactions[ix.ID]
-	if p != nil {
-		ix = p.ix
-	}
-	ft.s.fleet.mu.Unlock()
-	if p == nil {
+	live, ok := ft.s.fleet.cards.View(ix.ID)
+	if !ok {
 		t.Fatal("live prepared card was not registered")
 	}
+	ix = live.Ix()
 	if err := ft.s.approvals.Started(journalPort(ft.s), context.Background(), ix); err != nil {
 		t.Fatal(err)
 	}

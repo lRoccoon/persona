@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// PendingState is a pending Codex card as HandleQueuedResolve sees it under the fleet lock: the card's values, and
+// PendingState is a pending Codex card as HandleQueuedResolve sees it under the cards' lock: the card's values, and
 // pointers to the caller's queued-answer fields it reads and changes. The zero PendingState is no card; build one
 // with NewPendingState.
 type PendingState struct {

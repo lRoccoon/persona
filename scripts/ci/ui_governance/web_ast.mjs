@@ -1723,6 +1723,44 @@ function discover(source, imports, line, offers, config, facts = {}) {
   return { entries, filters, overlays, contributions };
 }
 
+const containsNode = (parent, node) => parent && parent.pos <= node.pos && node.end <= parent.end;
+
+// Follow only literal fields and slots whose destination is known. A default expression
+// belongs to its own binding even when the value being destructured is opaque.
+function destructuredOwner(pattern, initExpr, node) {
+  const nested = pattern.elements.find(item => containsNode(item, node));
+  if (nested && ts.isBindingElement(nested)) {
+    if (!ts.isIdentifier(nested.name)) return destructuredOwner(nested.name, nested.initializer, node);
+    return containsNode(nested.initializer, node) ? nested : undefined;
+  }
+  const init = unwrap(initExpr);
+  if (!init) return;
+  if (ts.isObjectBindingPattern(pattern) && ts.isObjectLiteralExpression(init)) {
+    const field = init.properties.find(item => containsNode(item, node));
+    if (!field || !(ts.isPropertyAssignment(field) || ts.isMethodDeclaration(field))) return;
+    const staticKey = key => ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key);
+    if (!staticKey(field.name) || init.properties.some(other => other !== field &&
+        (ts.isSpreadAssignment(other) || !staticKey(other.name) || other.name.text === field.name.text))) return;
+    const elem = pattern.elements.find(item => !item.dotDotDotToken && staticKey(item.propertyName ?? item.name) &&
+      (item.propertyName ?? item.name).text === field.name.text);
+    if (!elem) return;
+    if (ts.isIdentifier(elem.name)) return elem;
+    if (ts.isPropertyAssignment(field)) return destructuredOwner(elem.name, field.initializer, node);
+  }
+  if (ts.isArrayBindingPattern(pattern) && ts.isArrayLiteralExpression(init)) {
+    const idx = init.elements.findIndex(item => containsNode(item, node));
+    const elem = pattern.elements[idx];
+    if (!elem || ts.isOmittedExpression(elem) || init.elements.slice(0, idx + 1).some(ts.isSpreadElement) ||
+        pattern.elements.slice(0, idx + 1).some(item => item.dotDotDotToken)) return;
+    return ts.isIdentifier(elem.name) ? elem : destructuredOwner(elem.name, init.elements[idx], node);
+  }
+}
+
+function valueOwner(owner, node) {
+  return ts.isVariableDeclaration(owner) && !ts.isIdentifier(owner.name)
+    ? destructuredOwner(owner.name, owner.initializer, node) : owner;
+}
+
 // Split proofs are requested only for a lost filter and a possible new file. Bind one snapshot
 // blob at a time. The checker supplies lexical identity (including shadowing and shorthand
 // properties), while Python resolves module edges against that snapshot's Git objects.
@@ -1737,6 +1775,9 @@ function splitFacts(source, config, withCode) {
   const checker = program.getTypeChecker();
   const uses = [], stars = [], forwards = Object.create(null);
   const imports = new Map(), definitions = new Map(), exposed = new Map(), parents = new Map();
+  // Dynamic imports and namespace aliases contribute to reachability, but their
+  // declarations are local bindings when comparing statements.
+  const aliases = new Map(), code = new Map(), refs = new Map();
   const symbol = id => checker.getSymbolAtLocation(id);
   const has = (node, kind) => node.modifiers?.some(m => m.kind === kind);
 
@@ -1748,7 +1789,7 @@ function splitFacts(source, config, withCode) {
     }
   }
   function namespace(name, spec) {
-    bind(name, (id, key) => imports.set(symbol(id), [spec, ts.isIdentifier(name) ? null : key]));
+    bind(name, (id, key) => aliases.set(symbol(id), [spec, ts.isIdentifier(name) ? null : key]));
   }
   function member(node) {
     const p = node.parent;
@@ -1756,9 +1797,10 @@ function splitFacts(source, config, withCode) {
     if (ts.isElementAccessExpression(p) && p.expression === node && ts.isStringLiteralLike(p.argumentExpression))
       return p.argumentExpression.text;
   }
-  function dynamic(call) {
+  function dynamic(call, stmt) {
     const spec = call.arguments[0];
     if (!spec || !ts.isStringLiteralLike(spec)) return;
+    refs.get(stmt)?.set("import:" + spec.text, ["dynamic", spec.text, spec.text, null]);
     let value = call;
     while (ts.isParenthesizedExpression(value.parent)) value = value.parent;
     if (ts.isAwaitExpression(value.parent)) {
@@ -1773,73 +1815,101 @@ function splitFacts(source, config, withCode) {
     } else uses.push([spec.text, null]);
   }
   function expose(name, local) {
-    const edge = imports.get(local);
+    const edge = imports.get(local) ?? aliases.get(local);
     if (edge) {
       if (edge[1] !== null) forwards[name] = edge;
     } else if (definitions.has(local)) exposed.set(name, local);
   }
   for (const stmt of source.statements) {
     const spec = stmt.moduleSpecifier?.text;
+    if (withCode && !ts.isImportDeclaration(stmt) && !(ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier) &&
+        !(ts.isExportAssignment(stmt) && ts.isIdentifier(stmt.expression))) {
+      code.set(stmt, statementDigest(stmt, source));
+      refs.set(stmt, new Map());
+    }
     if (ts.isImportDeclaration(stmt)) {
       const clause = stmt.importClause;
       if (!clause) uses.push([spec, null]);
       if (!clause || clause.isTypeOnly) continue;
       if (clause.name) imports.set(symbol(clause.name), [spec, "default"]);
       const named = clause.namedBindings;
-      if (named && ts.isNamespaceImport(named)) namespace(named.name, spec);
+      if (named && ts.isNamespaceImport(named)) imports.set(symbol(named.name), [spec, null]);
       for (const item of named?.elements ?? []) {
         if (!item.isTypeOnly) imports.set(symbol(item.name), [spec, (item.propertyName ?? item.name).text]);
       }
     } else if (!has(stmt, ts.SyntaxKind.DeclareKeyword)) {
-      function define(id, owner) {
+      function define(id, owner, key = "0") {
         const local = id ? symbol(id) : owner;
-        definitions.set(local, owner);
+        definitions.set(local, { owner, stmt, key });
         if (has(stmt, ts.SyntaxKind.ExportKeyword))
           exposed.set(has(stmt, ts.SyntaxKind.DefaultKeyword) ? "default" : id.text, local);
       }
       if (ts.isVariableStatement(stmt)) {
-        for (const decl of stmt.declarationList.declarations) {
-          bind(decl.name, id => define(id, ts.isObjectBindingPattern(decl.name) && decl.name.elements.length > 1
-            ? id.parent : decl));
+        function defineBinding(name, key) {
+          if (ts.isIdentifier(name)) define(name, name.parent, key);
+          else name.elements.forEach((elem, i) => {
+            if (ts.isBindingElement(elem)) defineBinding(elem.name, key + "." + i);
+          });
         }
+        stmt.declarationList.declarations.forEach((decl, i) => defineBinding(decl.name, String(i)));
       } else if ((ts.isFunctionDeclaration(stmt) && stmt.body) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) {
         define(stmt.name, stmt);
       } else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals && !ts.isIdentifier(stmt.expression)) {
         exposed.set("default", stmt);
-        definitions.set(stmt, stmt);
+        definitions.set(stmt, { owner: stmt, stmt, key: "0" });
       }
     }
   }
 
-  function visit(node, owner) {
-    if (ts.isPartOfTypeNode(node) || ts.isInterfaceDeclaration(node) || has(node, ts.SyntaxKind.DeclareKeyword)) return;
-    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) dynamic(node);
+  // The digest covers declarations inside the statement. Record everything it reads
+  // outside that scope, including lexical globals that could be shadowed after a move.
+  function reference(stmt, name, local) {
+    const edge = imports.get(local);
+    if (edge) return ["import", name, ...edge];
+    if (!local) return ["global", name, null, null];
+    const def = definitions.get(local);
+    if (def) {
+      if (def.stmt === stmt) return;
+      if (code.has(def.stmt)) return ["local", name, code.get(def.stmt), def.key];
+    } else if (local.declarations?.every(decl => containsNode(stmt, decl))) return;
+    return ["ambient", name, null, null];
+  }
+  function visit(node, owner, stmt = owner) {
+    if (ts.isPartOfTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) ||
+        has(node, ts.SyntaxKind.DeclareKeyword)) return;
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) dynamic(node, stmt);
     if (ts.isIdentifier(node)) {
-      const shorthand = ts.isShorthandPropertyAssignment(node.parent);
+      const shorthand = ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node;
       const tag = ts.isJsxOpeningLikeElement(node.parent) && node.parent.tagName === node;
       if (!shorthand && !tag && (ts.isDeclarationName(node) || ts.isIdentifierName(node))) return;
       const local = shorthand ? checker.getShorthandAssignmentValueSymbol(node.parent) : symbol(node);
+      if (withCode) {
+        const ref = reference(stmt, node.text, local);
+        if (ref) refs.get(stmt).set(node.text, ref);
+      }
       if (!local) return;
-      const edge = imports.get(local);
+      const edge = imports.get(local) ?? aliases.get(local);
       if (edge) {
         const name = edge[1] ?? member(node);
         if (name !== undefined) uses.push([edge[0], name]);
         else if (ts.isVariableDeclaration(node.parent) && node.parent.initializer === node)
           namespace(node.parent.name, edge[0]);
       }
-      const dependency = definitions.get(local);
-      if (dependency && dependency !== owner) {
+      const dependency = definitions.get(local)?.owner;
+      const parent = withCode && dependency && valueOwner(owner, node);
+      if (parent && dependency !== parent) {
         if (!parents.has(dependency)) parents.set(dependency, new Set());
-        parents.get(dependency).add(owner);
+        parents.get(dependency).add(parent);
       }
     }
-    ts.forEachChild(node, child => visit(child, owner));
+    ts.forEachChild(node, child => visit(child, owner, stmt));
   }
   for (const stmt of source.statements) {
     if (ts.isImportDeclaration(stmt)) continue;
     if (ts.isExportDeclaration(stmt)) {
       if (stmt.isTypeOnly) continue;
       const spec = stmt.moduleSpecifier?.text;
+      if (stmt.moduleSpecifier) refs.get(stmt)?.set("export:" + spec, ["dynamic", spec, spec, null]);
       if (!stmt.exportClause) stars.push(spec);
       for (const item of stmt.exportClause?.elements ?? []) {
         if (item.isTypeOnly) continue;
@@ -1849,7 +1919,8 @@ function splitFacts(source, config, withCode) {
     } else if (ts.isExportAssignment(stmt) && ts.isIdentifier(stmt.expression)) {
       expose("default", symbol(stmt.expression));
     } else if (ts.isVariableStatement(stmt)) {
-      for (const decl of stmt.declarationList.declarations) visit(decl, decl);
+      if (!has(stmt, ts.SyntaxKind.DeclareKeyword))
+        for (const decl of stmt.declarationList.declarations) visit(decl, decl, stmt);
     } else visit(stmt, stmt);
   }
   const result = { uses, forwards, stars, locals: [...exposed.keys()] };
@@ -1861,13 +1932,12 @@ function splitFacts(source, config, withCode) {
     if (ts.isExpressionStatement(owner)) return null;
     const seen = new Set([owner]);
     for (const node of seen) for (const parent of parents.get(node) ?? []) seen.add(parent);
-    return [...exposed].filter(([, local]) => seen.has(definitions.get(local))).map(([name]) => name);
+    return [...exposed].filter(([, local]) => seen.has(definitions.get(local).owner)).map(([name]) => name);
   }
-  const code = new Map(), filters = [], occurrences = new Map();
-  for (const stmt of source.statements) {
-    if (ts.isImportDeclaration(stmt) || (ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier) ||
-        (ts.isExportAssignment(stmt) && ts.isIdentifier(stmt.expression))) continue;
-    code.set(stmt, statementDigest(stmt, source));
+  const filters = [], occurrences = new Map(), exported = Object.create(null);
+  for (const [name, local] of exposed) {
+    const def = definitions.get(local);
+    if (code.has(def.stmt)) exported[name] = [code.get(def.stmt), def.key];
   }
   function filter(node, value) {
     let owner = node;
@@ -1879,18 +1949,13 @@ function splitFacts(source, config, withCode) {
     // Identical statement tokens preserve traversal order within each declaration.
     const occurrence = occurrences.get(owner) ?? 0;
     occurrences.set(owner, occurrence + 1);
-    // Only the matching property of an object literal supplies a destructured function.
-    if (ts.isVariableDeclaration(owner) && ts.isObjectBindingPattern(owner.name) && owner.name.elements.length > 1) {
-      const init = unwrap(owner.initializer);
-      const field = ts.findAncestor(node, p => p.parent === init);
-      if (!field || !ts.isObjectLiteralExpression(init) || !ts.isPropertyAssignment(field)) return;
-      owner = owner.name.elements.find(item => (item.propertyName ?? item.name).text === field.name.text);
-      if (!owner) return;
-    }
+    owner = valueOwner(owner, node);
+    if (!owner) return;
     filters.push({ value, statement: code.get(stmt), binding, occurrence, names: reachable(owner) });
   }
   discover(source, bindings(source).imports, () => 0, new Set(), config, { filter });
-  return { ...result, code: [...code.values()], filters };
+  const references = [...refs.values()].map(items => [...items.keys()].sort().map(key => items.get(key)));
+  return { ...result, code: [...code.values()], refs: references, exported, filters };
 }
 
 // Compare whole statements with ordered tokens. Keep literal contents and line boundaries

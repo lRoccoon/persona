@@ -19,7 +19,7 @@ func (s *Service) directionTaskPrompt(ctx context.Context, t schedule.Task, due,
 }
 
 func (s *Service) directionUnassignedTodos(ctx context.Context, lead string) string {
-	d, _, loaded := s.directionSnapshot(ctx, lead)
+	d, _, loaded := s.directions().Snapshot(ctx, lead)
 	if !loaded || d.EndedAt != nil || d.Outside != nil || s.ensureTodosLoaded(ctx) != nil {
 		return ""
 	}

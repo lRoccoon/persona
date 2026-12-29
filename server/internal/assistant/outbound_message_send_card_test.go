@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -199,15 +200,15 @@ func TestMessageSendCardEditedTextFailsClosedOnInvalidOrOversizeInput(t *testing
 			`{"channel":"larkcli","target":"oc_example_group","text":"Draft.","idempotency_key":"invalid-edit"}`)
 		yes, no := true, false
 		rawOversize := strings.Repeat("界", 5334) // 16002 UTF-8 bytes > 16000
-		if editedAnswerAllowed(card, proto.Resolution{Allow: &yes, EditedText: "\xff\xfe", ApprovedTextSHA256: proto.DraftSHA256("\xff\xfe")}) {
+		if cardanswer.EditedAnswerAllowed(card, proto.Resolution{Allow: &yes, EditedText: "\xff\xfe", ApprovedTextSHA256: proto.DraftSHA256("\xff\xfe")}, outboundtext.MaxMessageBytes) {
 			t.Fatal("invalid UTF-8 EditedText must be rejected before consuming card")
 		}
 		for _, bad := range []proto.Resolution{
 			{Allow: &yes, EditedText: "   \n\t", ApprovedTextSHA256: proto.DraftSHA256("   \n\t")}, {Allow: &yes, Always: true, EditedText: "edited", ApprovedTextSHA256: proto.DraftSHA256("edited")},
 			{Allow: &yes, Message: "extra note", EditedText: "edited", ApprovedTextSHA256: proto.DraftSHA256("edited")}, {Allow: &no, EditedText: "edited", ApprovedTextSHA256: proto.DraftSHA256("edited")}, {Allow: &yes, EditedText: rawOversize, ApprovedTextSHA256: proto.DraftSHA256(rawOversize)},
 		} {
-			if _, err := h.Service.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, bad)}); !errors.Is(err, errInvalidEditedAnswer) {
-				t.Fatalf("Action(%+v) = %v, want errInvalidEditedAnswer", bad, err)
+			if _, err := h.Service.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, bad)}); !errors.Is(err, cardanswer.ErrInvalidEditedAnswer) {
+				t.Fatalf("Action(%+v) = %v, want cardanswer.ErrInvalidEditedAnswer", bad, err)
 			}
 		}
 		if len(c.got) != 0 || len(st.audit) != 0 {
@@ -430,8 +431,8 @@ func TestMessageSendCardDenyForwardsOwnerNoteAndHandlesDismissAndPending(t *test
 				yes := true
 				if _, err := h.Service.Action(context.Background(), Action{
 					Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes, Always: true, EditedText: "bad", ApprovedTextSHA256: proto.DraftSHA256("bad")}),
-				}); !errors.Is(err, errInvalidEditedAnswer) {
-					t.Fatalf("one-shot invalid edit = %v, want errInvalidEditedAnswer", err)
+				}); !errors.Is(err, cardanswer.ErrInvalidEditedAnswer) {
+					t.Fatalf("one-shot invalid edit = %v, want cardanswer.ErrInvalidEditedAnswer", err)
 				}
 				if _, err := h.Service.Action(context.Background(), Action{
 					Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, tc.res),
@@ -726,7 +727,7 @@ func TestMessageSendClarifyFlows(t *testing.T) {
 		}
 
 		// Owner clicks "Have a question".
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(h.Service), context.Background(), card.ID, "Did staging checks pass?", "owner-q-send-1", nil, nil); err != nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(h.Service), context.Background(), card.ID, "Did staging checks pass?", "owner-q-send-1", nil, nil); err != nil {
 			t.Fatalf("clarify failed: %v", err)
 		}
 		select {
@@ -776,7 +777,7 @@ func TestMessageSendClarifyFlows(t *testing.T) {
 		if !ok || !card.CanClarify {
 			t.Fatalf("missing clarifiable card: %+v", card)
 		}
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(h.Service), context.Background(), card.ID, "Wait, which release is this?", "owner-q-send-2", nil, nil); err != nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(h.Service), context.Background(), card.ID, "Wait, which release is this?", "owner-q-send-2", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -818,7 +819,7 @@ func TestMessageSendClarifyFlows(t *testing.T) {
 		if !ok || !card.CanClarify {
 			t.Fatalf("missing clarifiable card: %+v", card)
 		}
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(h.Service), context.Background(), card.ID, "Sending as bot?", "owner-q-send-3", nil, nil); err != nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(h.Service), context.Background(), card.ID, "Sending as bot?", "owner-q-send-3", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -836,8 +837,8 @@ func TestMessageSendClarifyFlows(t *testing.T) {
 		yes := true
 		if res, err := h.Service.Action(context.Background(), Action{
 			Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes}),
-		}); res.OK || !errors.Is(err, errNotPending) {
-			t.Fatalf("stale clarified answer = (%+v, %v), want OK=false and errNotPending", res, err)
+		}); res.OK || !errors.Is(err, cardanswer.ErrNotPending) {
+			t.Fatalf("stale clarified answer = (%+v, %v), want OK=false and cardanswer.ErrNotPending", res, err)
 		}
 		if len(c.got) != 0 || len(st.audit) != 0 {
 			t.Fatalf("stale clarified send escaped: %+v %+v", c.got, st.audit)

@@ -751,7 +751,7 @@ func (d updateDeps) AbortGuestIfUnattested(rec any) (string, bool) {
 func (d updateDeps) CloseUnattested(ctx context.Context, h any, id string) {
 	d.n.closeUnattestedRuntimeSession(ctx, h.(*runtimeConn), id)
 }
-func (d updateDeps) CallSessionModes(ctx context.Context, h any, params json.RawMessage) (string, error) {
+func (d updateDeps) CallSessionModes(ctx context.Context, h any, params json.RawMessage) (string, string, error) {
 	rc := h.(*runtimeConn)
 	data := rawMap(params)
 	sid, _ := data["session_id"].(string)
@@ -760,20 +760,21 @@ func (d updateDeps) CallSessionModes(ctx context.Context, h any, params json.Raw
 	if sb, ok := data["readonly_sandbox"].([]any); ok && len(sb) > 0 {
 		prevEnforce = true
 	}
-	_, enforce, _, err := d.n.readonlyCallGate(ctx, rc, sid, sessionState{}, 0, 0, prevEnforce, mode, true, true)
+	_, enforce, st, err := d.n.readonlyCallGate(ctx, rc, sid, sessionState{}, 0, 0, prevEnforce, mode, true, true)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if enforce && d.n.runtimes != nil && d.n.runtimes.ownerOf(sid) != nil && d.n.runtimes.ownerOf(sid) != rc {
-		return "", readonlyStartUnsupported()
+		return "", "", readonlyStartUnsupported()
 	}
 	cctx, cancel := context.WithTimeout(ctx, runtimeSendCallTimeout(rc))
 	defer cancel()
 	var res struct {
 		PermissionMode string `json:"permission_mode"`
 	}
+	enforcedMode := rc.enforcedReadonlyMode(st.Launcher)
 	err = rc.peer.Call(cctx, "session.modes", params, &res)
-	return res.PermissionMode, err
+	return res.PermissionMode, enforcedMode, err
 }
 func (d updateDeps) IsAgyAutoUnavailable(err error) bool {
 	return runtimeextras.IsAgyAutoModeUnavailableErr(err)

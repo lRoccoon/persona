@@ -9,8 +9,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
-	"github.com/nwverse/persona/server/internal/assistant/codexq"
 	"github.com/nwverse/persona/server/internal/assistant/convattention"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/convwork/convworkapply"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
@@ -140,7 +140,7 @@ func (s *Service) setSessionsFromNode(machine string, list []proto.Session, p lo
 			}
 			after(func() {
 				if approvalStart {
-					clarifyFlow.TurnStarted(clarifyPortFor(s), ref.MachineID, ref.SessionID)
+					s.fleet.cards.TurnStarted(ref.MachineID, ref.SessionID)
 				}
 				s.turnStartedObserved(context.Background(), ref, newTurn, row)
 			}) // after the items that came before it
@@ -277,7 +277,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time,
 	// A new assistant conversation is named after its first turn; a task from one may be done. After the items of the turn (a channel's answer is read from them). Advance approval clarification turn state synchronously inside inOrder so a delayed TurnEnded goroutine (for example blocked in A2AReady) cannot race out of order against a subsequent turn-start.
 	endCtx := context.WithValue(context.WithValue(ctx, supervisionEndKey{}, end), approvalEndHandledKey{}, true)
 	after(func() {
-		tells := clarifyFlow.TurnEndedSync(clarifyPortFor(s), ref.MachineID, ref.SessionID)
+		tells := s.fleet.cards.TurnEnded(ref.MachineID, ref.SessionID, s.approvalWindows())
 		go func() {
 			for _, ix := range tells {
 				s.show(ix)
@@ -426,28 +426,25 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 		}
 		next[sess.SessionID] = p
 	}
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	for _, p := range s.fleet.interactions {
-		if p.codex && p.answerDelivery.IsQueued() {
-			id := p.ix.SessionID
-			codexq.RecheckOnIdle(p.answerRecheck, &p.ix, machine, before[id].Status, next[id].Status)
+	// The cards' lock is held until the list is kept, so no answer is queued between the two and misses the stop.
+	s.fleet.cards.RecheckIdle(machine, func(id string) string { return before[id].Status }, func(id string) string { return next[id].Status }, func() {
+		s.fleet.mu.Lock()
+		defer s.fleet.mu.Unlock()
+		for i := range unsure {
+			p := next[unsure[i].SessionID]
+			p.Status, p.WorkingBeforeUnknown, p.ReconnectedBeforeUnknown = proto.StatusUnknown, false, false
+			next[unsure[i].SessionID] = p
 		}
-	}
-	for i := range unsure {
-		p := next[unsure[i].SessionID]
-		p.Status, p.WorkingBeforeUnknown, p.ReconnectedBeforeUnknown = proto.StatusUnknown, false, false
-		next[unsure[i].SessionID] = p
-	}
-	if s.fleet.prev == nil {
-		s.fleet.prev = map[string]map[string]turnPrev{}
-	}
-	if s.fleet.prevConn == nil {
-		s.fleet.prevConn = map[string]time.Time{}
-	}
-	s.fleet.prev[machine] = next
-	s.fleet.prevConn[machine] = conn
-	fleetinventory.NoteSessionListArrival(&s.fleet.mu, machine)
+		if s.fleet.prev == nil {
+			s.fleet.prev = map[string]map[string]turnPrev{}
+		}
+		if s.fleet.prevConn == nil {
+			s.fleet.prevConn = map[string]time.Time{}
+		}
+		s.fleet.prev[machine] = next
+		s.fleet.prevConn[machine] = conn
+		fleetinventory.NoteSessionListArrival(&s.fleet.mu, machine)
+	})
 }
 
 // sessionsChanged: what the apps get of the machine's sessions may have changed: the hub is told, the screen and plan cards follow.
@@ -512,8 +509,9 @@ func (s *Service) publishListAtArchiveMarkLocked(machine string, fixed ...uint64
 	}
 	pendingBatch, admitted := f.dirty.Consume(machine), false
 	defer f.dirty.RestoreIf(machine, pendingBatch, &admitted)
+	ixHash := fleetinventory.HashPendingInteractions(f.cards.ViewsOn(machine))
 	f.mu.Lock()
-	heldHash, ixHash := fleetinventory.HashHeldRows(f.heldRows[machine]), fleetinventory.HashPendingInteractions(machine, f.interactions, func(p *pending) (proto.Interaction, proto.Interaction) { return p.ix, p.displayInteraction() })
+	heldHash := fleetinventory.HashHeldRows(f.heldRows[machine])
 	f.mu.Unlock()
 	repRev, seenRev, todosGen := f.rep.rev.Load(), f.seenRev.Load(), s.todos.gen.Load()
 	generation := logicalhistory.PublicationGeneration(s.devs, machine)
@@ -694,17 +692,14 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	cutoffs := s.supersededCutoffs(opts...)
 	cutoffMachine := s.canonical(machine)
-	s.fleet.mu.Lock()
 	counts, toRead, freshCounts, waiting, asking := fleetinventory.CollectPendingCards(
-		machine, mainMachine, mainSession, cutoffMachine, cutoffs, s.fleet.interactions,
+		machine, mainMachine, mainSession, cutoffMachine, cutoffs, s.fleet.cards.ViewsOn(machine),
 		cardpolicy.DirectUserInteraction,
 		func(cutoff, createdAt, receivedAt time.Time) bool {
 			return fleetstate.StaleWait(cutoff, fleetstate.EffectiveWaitAt(createdAt, receivedAt))
 		},
-		func(p *pending) (proto.Interaction, proto.Interaction, time.Time) {
-			return p.ix, p.displayInteraction(), p.receivedAt
-		},
 	)
+	s.fleet.mu.Lock()
 	seen := make(map[string]time.Time, min(len(list), len(s.fleet.seen)))
 	for _, sess := range list {
 		if t, ok := s.fleet.seen[[2]string{machine, sess.SessionID}]; ok {
@@ -1090,4 +1085,51 @@ func (s *Service) supervisedSessionDigested(machine, session string) bool {
 
 func clearStoppedAgentFromAssistant(row *proto.Session) {
 	fleetstate.ClearStoppedAgentFromAssistant(row)
+}
+
+// cardSessions is the session list as the cards read it under their own lock (cardbook.Sessions): fleet.mu is taken
+// inside that lock, never the other way round.
+type cardSessions struct{ s *Service }
+
+func (c cardSessions) Read(fn func(cardbook.SessionStates)) {
+	c.s.fleet.mu.Lock()
+	defer c.s.fleet.mu.Unlock()
+	fn(cardSessionStates(c))
+}
+
+// cardSessionStates answers while fleet.mu is held.
+type cardSessionStates struct{ s *Service }
+
+func (c cardSessionStates) Published(machine, session string) (string, time.Time, bool) {
+	mark, ok := c.s.fleet.stateMarks.Get(machine, session)
+	return mark.State(), mark.At(), ok
+}
+
+func (c cardSessionStates) OnTurn(machine, session string) bool {
+	prev := c.s.fleet.prev[machine][session]
+	return prev.Status == proto.StatusWorking || prev.WorkingBeforeUnknown
+}
+
+func (c cardSessionStates) PlanState(machine, session string) (bool, string) {
+	return c.s.sessionPlanStateLocked(machine, session)
+}
+
+// cardWaits is what the schedules ask of the pending cards (schedule.CardWaits).
+type cardWaits struct{ s *Service }
+
+func (w cardWaits) WaitFacts(machine, session string) (cards []string, state string, at time.Time, published bool) {
+	return w.s.fleet.cards.WaitingOf(machine, session, cardSessions(w))
+}
+
+func (w cardWaits) ManagerCardsOf(machine, id string) (n int, only bool) {
+	for _, v := range w.s.fleet.cards.ViewsOn(machine) {
+		if v.SessionID() != id {
+			continue
+		}
+		if !managerOwnedQuestion(v.Ix()) {
+			return 0, false
+		}
+		n++
+	}
+	return n, true
 }

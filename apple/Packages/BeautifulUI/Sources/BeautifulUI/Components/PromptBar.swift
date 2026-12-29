@@ -504,7 +504,7 @@ public struct PromptBar: View {
         } label: {
             Group {
                 if model.isListening {
-                    LevelBars().foregroundStyle(theme.colors.accentInk)
+                    PromptBarLevelBars().foregroundStyle(theme.colors.accentInk)
                 } else {
                     BUIIcon(BUIGlyph("M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3"), size: 15)
                 }
@@ -816,18 +816,37 @@ private struct MenuRowStyle: ButtonStyle {
 }
 
 /// Dictation level meter: three 2.5 pt bars bouncing (`eq-bounce`, 900 ms, staggered 150 ms).
-private struct LevelBars: View {
+/// Pauses its timeline when off-screen, on an inactive tab, in an inactive scene, or under Reduce Motion.
+struct PromptBarLevelBars: View {
+    var paused: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var start = Date()
-    private static let bounce = BUIKeyframes([(0, 0.35), (0.5, 1), (1, 0.35)], curve: .easeInOut)
+    private nonisolated static let bounce = BUIKeyframes([(0, 0.35), (0.5, 1), (1, 0.35)], curve: .easeInOut)
+    private nonisolated static let pausedScales: [CGFloat] = [0.55, 1.0, 0.65]
+
+    nonisolated static func isPaused(eligible: Bool, reduceMotion: Bool, paused: Bool = false) -> Bool {
+        !eligible || reduceMotion || paused
+    }
+
+    nonisolated static func barScale(index: Int, elapsed: TimeInterval, paused: Bool) -> CGFloat {
+        if paused {
+            guard pausedScales.indices.contains(index) else { return 0.65 }
+            return pausedScales[index]
+        }
+        return Self.bounce.value(elapsed: elapsed, duration: 0.9, delay: Double(index) * 0.15, rest: 1)
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-            let t = context.date.timeIntervalSince(start)
-            HStack(spacing: 2.5) {
-                ForEach(0..<3, id: \.self) { i in
-                    Capsule()
-                        .frame(width: 2.5, height: 14)
-                        .scaleEffect(y: Self.bounce.value(elapsed: t, duration: 0.9, delay: Double(i) * 0.15, rest: 1))
+        BUIVisibleWork { eligible in
+            let isPaused = Self.isPaused(eligible: eligible, reduceMotion: reduceMotion, paused: paused)
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: isPaused)) { context in
+                let t = context.date.timeIntervalSince(start)
+                HStack(spacing: 2.5) {
+                    ForEach(0..<3, id: \.self) { i in
+                        Capsule()
+                            .frame(width: 2.5, height: 14)
+                            .scaleEffect(y: Self.barScale(index: i, elapsed: t, paused: isPaused))
+                    }
                 }
             }
         }

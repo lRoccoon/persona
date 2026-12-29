@@ -92,7 +92,7 @@ func (h quietServiceHost) IsZeroTurnPlaceholder(ctx context.Context, machine, ta
 	return h.s.logicalHistory().IsZeroTurnPlaceholderConversation(ctx, machine, targetID)
 }
 func (h quietServiceHost) DirectionOutside(ctx context.Context, targetID string) (bool, bool) {
-	d, known, loaded := h.s.directionSnapshot(ctx, targetID)
+	d, known, loaded := h.s.directions().Snapshot(ctx, targetID)
 	return known && d.Outside != nil, loaded
 }
 func (h quietServiceHost) SupervisorSeat(ctx context.Context, targetID string) (bool, bool, bool, string, json.RawMessage) {

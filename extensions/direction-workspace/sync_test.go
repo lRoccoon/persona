@@ -232,6 +232,93 @@ func TestSyncPreservesPrivateRecordsAndRefreshesProjection(t *testing.T) {
 	}
 }
 
+func TestSyncPersistsProjectionBriefRefreshWithoutCurrentChange(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "walk")
+	s := store(t.TempDir())
+	runInit(t, s, dir, `{"workspace_id":"walk","title":"Walk","project_id":"parks","project_name":"Parks"}`)
+	writeDirectionFiles(t, dir, map[string]string{
+		currentFile: "Current brief.\n",
+	})
+	if _, err := s.syncDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	// A curated publish brief differs from the live CURRENT.md.
+	command(t, s, "publish", "walk", `{"project_id":"parks","binding_revision":1,"brief":"Curated summary.","share_with_kb":true}`)
+	w := load(t, s, "walk")
+	if w.Projection == nil || w.Projection.Brief != "Curated summary." {
+		t.Fatalf("publish did not store the curated brief: %+v", w.Projection)
+	}
+
+	// CURRENT.md already matches w.Current; only the stale projection brief
+	// changes, but the refresh must still be persisted and reported.
+	res, err := s.syncDir(dir)
+	check(t, err)
+	if !res.Changed || !res.ProjectionRefreshed {
+		t.Fatalf("projection-only refresh not reported: %+v", res)
+	}
+	w = load(t, s, "walk")
+	if w.Projection == nil || w.Projection.Brief != "Current brief.\n" {
+		t.Fatalf("refreshed brief was not persisted: %+v", w.Projection)
+	}
+
+	// The refresh is idempotent and writes nothing on the next sync.
+	again, err := s.syncDir(dir)
+	check(t, err)
+	if again.Changed || again.ProjectionRefreshed {
+		t.Fatalf("refresh was not idempotent: %+v", again)
+	}
+}
+
+func TestInitValidatesStableWorkspaceIDFirst(t *testing.T) {
+	s := store(t.TempDir())
+	dir := filepath.Join(t.TempDir(), "walk")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Distinct stable and legacy workspace identifiers in one file.
+	put(t, filepath.Join(dir, directionFile), `{"stable_workspace_id":"stable-id","workspace_id":"legacy-id","title":"Walk"}`)
+	res := runInit(t, s, dir, `{"workspace_id":"stable-id","title":"Walk"}`)
+	if res.WorkspaceID != "stable-id" {
+		t.Fatal(res)
+	}
+
+	other := filepath.Join(t.TempDir(), "walk2")
+	if err := os.MkdirAll(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(other, directionFile), `{"stable_workspace_id":"stable-id","workspace_id":"legacy-id"}`)
+	if _, err := s.run([]string{"init", other}, strings.NewReader(`{"workspace_id":"legacy-id"}`)); err == nil {
+		t.Fatal("init accepted the legacy workspace_id while stable_workspace_id differs")
+	}
+}
+
+func TestSyncAncestorProjectsMappingWithNestedDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "team", "walk")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := store(t.TempDir())
+	runInit(t, s, dir, `{"workspace_id":"walk","title":"Walk"}`)
+	// The mapping lives above the direction directory; its folder value and
+	// the parsePilot lookup both use slash paths (filepath.ToSlash).
+	put(t, filepath.Join(root, "projects.json"), `[
+  {"stable_workspace_id":"walk","project_id":"parks","project_name":"Parks","folder":"team/walk"}
+]`)
+	writeDirectionFiles(t, dir, map[string]string{
+		currentFile: "Nested brief.\n",
+	})
+	res, err := s.syncDir(dir)
+	check(t, err)
+	if !res.Changed || res.WorkspaceID != "walk" {
+		t.Fatalf("nested sync result: %+v", res)
+	}
+	w := load(t, s, "walk")
+	if w.Project != "parks" || w.Name != "Parks" || w.Revision != 1 {
+		t.Fatalf("ancestor mapping was not applied: %+v", w.binding)
+	}
+}
+
 func TestWipIsNeverIngestedOrLeaked(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "walk")
 	s := store(t.TempDir())

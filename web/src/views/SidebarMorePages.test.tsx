@@ -10,10 +10,15 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
+const extSlotState = vi.hoisted(() => ({ places: [] as import("../lib/extension-ui").UIPlace[] }));
+vi.mock("../lib/extension-slots", async (original) => ({
+  ...(await original<typeof import("../lib/extension-slots")>()),
+  useExtensionSlot: (placement: string) => extSlotState.places.filter((p) => p.placement === placement),
+}));
 import { setSidebarCollapsed } from "../lib/layout";
 import { setLook } from "../lib/looks";
-import { resetLocalEnabledNavPages, restoreLocalEnabledNavPages } from "../lib/sidebar-display";
-import { getSidebarPrefs, resetSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
+import { resetLocalEnabledNavPages, restoreLocalEnabledNavPages, setLocalEnabledNavPage } from "../lib/sidebar-display";
+import { adoptSidebarEnabled, adoptSidebarOmitted, getSidebarPrefs, resetSidebarPrefs, setPageGroup, setPageShown } from "../lib/sidebar-pages";
 import { addPageGroup } from "../lib/sidebar-page-more";
 import { reset } from "../lib/store";
 import { SidebarPagesGroup } from "./settings-v2/AppearancePagesCard";
@@ -50,6 +55,9 @@ const ALL_BUILTINS = ["home", "inbox", "todos", "routines", "kb", "machines", "s
 
 beforeEach(() => {
   localStorage.clear();
+  extSlotState.places = [];
+  adoptSidebarEnabled([]);
+  adoptSidebarOmitted([]);
   resetLocalEnabledNavPages();
   setSidebarCollapsed(false);
   vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("{}", { headers: { "Content-Type": "application/json" } }))));
@@ -62,8 +70,11 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  extSlotState.places = [];
   reset();
   resetSidebarPrefs();
+  adoptSidebarEnabled([]);
+  adoptSidebarOmitted([]);
   resetLocalEnabledNavPages();
   vi.unstubAllGlobals();
 });
@@ -75,6 +86,50 @@ describe("更多 in the sidebar", () => {
     expect(host.querySelectorAll("[data-page-list] a").length).toBe(0);
     expect(moreButton()).toBeUndefined();
     expect(await headMenuRows()).toContain("设置");
+  });
+
+  it("hides extension pages (both main section and ∨ 更多) when sidebar_enabled is empty, and shows an opted-in extension page", async () => {
+    extSlotState.places = [
+      {
+        extension: "markets",
+        extension_name: "Markets",
+        id: "watchlist",
+        title: "Watchlist",
+        icon: "chart",
+        placement: "nav_page",
+      },
+      {
+        extension: "weekly-review",
+        extension_name: "Weekly Review",
+        id: "reviews",
+        title: "Weekly Reviews",
+        icon: "read",
+        placement: "nav_page",
+        group: { id: "weekly-review", title: "Weekly Review" },
+      },
+    ];
+    act(() => root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+
+    // Neither main section rows, extension group sections, nor ∨ 更多 are rendered when sidebar_enabled is empty.
+    expect(host.querySelectorAll("[data-page-list] a").length).toBe(0);
+    expect(host.querySelectorAll("[data-page-list] [data-page-group]").length).toBe(0);
+    expect(moreButton()).toBeUndefined();
+
+    // Opting in p:markets/watchlist displays it (under More by default, or in the main list when shown).
+    act(() => setLocalEnabledNavPage("p:markets/watchlist", true));
+    await flush();
+    const more = moreButton();
+    expect(more).toBeDefined();
+    act(() => more!.click());
+    await flush();
+    expect(moreRows()).toEqual(["Watchlist"]);
+    expect(host.textContent).not.toContain("Weekly Reviews");
+
+    act(() => setPageShown("p:markets/watchlist", true));
+    await flush();
+    expect([...host.querySelectorAll<HTMLAnchorElement>("[data-page-list] a")].map((a) => a.textContent?.trim())).toEqual(["Watchlist"]);
+    expect(moreButton()).toBeUndefined();
   });
 
   it("is not there while every enabled page is in the list", async () => {

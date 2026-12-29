@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,10 +26,6 @@ var (
 	errUnavailable = errors.New("Gitea could not be reached; try again later")
 	errNotFound    = errors.New("Gitea could not find that pull request or repository")
 	errRateLimited = errors.New("Gitea rate limit reached; try again later")
-
-	authHeaderSecretRe = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*(?:token|bearer)\s+)([^\s"'` + "`" + `,;)]+)`)
-	bearerSecretRe     = regexp.MustCompile(`(?i)\b(bearer\s+)([^\s"'` + "`" + `,;)]+)`)
-	urlCredentialsRe   = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s/@"']+(@)`)
 )
 
 type client struct {
@@ -64,33 +59,6 @@ func validToken(token string) bool {
 		}
 	}
 	return true
-}
-
-func redactSecrets(text, token string) string {
-	if text == "" {
-		return ""
-	}
-	if token != "" {
-		text = strings.ReplaceAll(text, token, "[REDACTED]")
-		if len(token) >= 12 {
-			text = strings.ReplaceAll(text, token[:12], "[REDACTED]")
-			text = strings.ReplaceAll(text, token[len(token)-12:], "[REDACTED]")
-		}
-	}
-	text = authHeaderSecretRe.ReplaceAllString(text, "${1}[REDACTED]")
-	text = bearerSecretRe.ReplaceAllString(text, "${1}[REDACTED]")
-	text = urlCredentialsRe.ReplaceAllString(text, "${1}[REDACTED]${2}")
-	return sanitizeSingleLine(text)
-}
-
-func sanitizeTransportError(ctx context.Context, err error, token string) error {
-	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
-		return fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
-	}
-	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
-		return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
-	}
-	return fmt.Errorf("%w: %s", errUnavailable, redactSecrets(err.Error(), token))
 }
 
 func (c *client) validateConfig() error {

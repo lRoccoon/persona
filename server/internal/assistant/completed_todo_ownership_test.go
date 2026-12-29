@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -147,7 +148,7 @@ func TestAgentsListNeedsYouSupersessionWiring(t *testing.T) {
 			ft := newFleetTestNoStore(t)
 			s := tc.set
 			ft.d.setSessions("mac", []proto.Session{{SessionID: s.id, Cwd: "/home/u/project", Status: s.status, UpdatedAt: s.updated}})
-			putPending(ft.s, &pending{told: true, ix: proto.Interaction{ID: "ix-" + s.id, MachineID: "mac", SessionID: s.id,
+			pendCard(ft.s, cardbooktest.Card{Told: true, Ix: proto.Interaction{ID: "ix-" + s.id, MachineID: "mac", SessionID: s.id,
 				Kind: s.cardKind, ToolName: "Bash", Summary: "npm test", CreatedAt: s.cardAt}})
 			putTodo(ft.s, s.todo)
 
@@ -180,7 +181,7 @@ func TestAgentsListNeedsYouSupersessionWiring(t *testing.T) {
 }
 
 // waitWorld decorates mac/s on a done todo with sess, triage work, cards and a settled close turn.
-func waitWorld(t *testing.T, todo Todo, sess proto.Session, settled time.Time, work *proto.WorkState, cards ...*pending) (*fleetTest, proto.Session, []proto.Interaction) {
+func waitWorld(t *testing.T, todo Todo, sess proto.Session, settled time.Time, work *proto.WorkState, cards ...cardbooktest.Card) (*fleetTest, proto.Session, []proto.Interaction) {
 	t.Helper()
 	ft := newFleetTestNoStore(t)
 	ft.s.fleet.rep.mu.Lock()
@@ -195,15 +196,15 @@ func waitWorld(t *testing.T, todo Todo, sess proto.Session, settled time.Time, w
 		ft.s.putWork(context.Background(), db.SessionWork{MachineID: "mac", SessionID: "s", SettledTurnAt: settled})
 	}
 	for _, c := range cards {
-		putPending(ft.s, c)
+		pendCard(ft.s, c)
 	}
 	r := listed(t, ft.s, "mac", "s")
 	visible, _ := ft.s.visiblePendingCards()
 	return ft, r, visible
 }
 
-func waitCard(kind string, at time.Time) *pending {
-	return &pending{told: true, receivedAt: at, ix: proto.Interaction{ID: kind, MachineID: "mac", SessionID: "s", Kind: kind, CreatedAt: at}}
+func waitCard(kind string, at time.Time) cardbooktest.Card {
+	return cardbooktest.Card{Told: true, ReceivedAt: at, Ix: proto.Interaction{ID: kind, MachineID: "mac", SessionID: "s", Kind: kind, CreatedAt: at}}
 }
 
 // TestAgentsListStaleTurnAsksAndReminder: a superseded turn drops old Asks/Work/cards/reminders; fresh turns, open tasks and orphans stay; reassigned/dismissed hide only the old card.
@@ -218,15 +219,15 @@ func TestAgentsListStaleTurnAsksAndReminder(t *testing.T) {
 	work := func(at time.Time) *proto.WorkState {
 		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, TurnAt: at}
 	}
-	qOld, qFresh := []*pending{waitCard(proto.IxQuestion, old)}, []*pending{waitCard(proto.IxQuestion, fresh)}
-	pOld, pFresh := []*pending{waitCard(proto.IxPermission, old)}, []*pending{waitCard(proto.IxPermission, fresh)}
-	both := []*pending{waitCard(proto.IxPermission, old), waitCard(proto.IxQuestion, fresh)}
+	qOld, qFresh := []cardbooktest.Card{waitCard(proto.IxQuestion, old)}, []cardbooktest.Card{waitCard(proto.IxQuestion, fresh)}
+	pOld, pFresh := []cardbooktest.Card{waitCard(proto.IxPermission, old)}, []cardbooktest.Card{waitCard(proto.IxPermission, fresh)}
+	both := []cardbooktest.Card{waitCard(proto.IxPermission, old), waitCard(proto.IxQuestion, fresh)}
 	for _, c := range []struct {
 		name, vis  string
 		todo       Todo
 		sess       proto.Session
 		work       *proto.WorkState
-		cards      []*pending
+		cards      []cardbooktest.Card
 		keep, wait bool
 	}{
 		{"asks", "", closed, asks, nil, nil, false, false},
@@ -273,7 +274,7 @@ func TestAgentsListStaleTurnAsksAndReminder(t *testing.T) {
 				} else {
 					putTodo(ft.s, closed)
 					ft.s.putWork(context.Background(), db.SessionWork{MachineID: "mac", SessionID: "s", SettledTurnAt: old})
-					putPending(ft.s, waitCard(proto.IxQuestion, old))
+					pendCard(ft.s, waitCard(proto.IxQuestion, old))
 				}
 				ft.sessions("mac", sess)
 				ft.s.markSeen(context.Background(), "mac", "s")

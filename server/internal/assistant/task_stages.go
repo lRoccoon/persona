@@ -15,7 +15,7 @@ func (s *Service) taskPlanApproval() {
 	s.tasks.planApprovalMu.Lock()
 	defer s.tasks.planApprovalMu.Unlock()
 	plans := map[SessionRef]bool{}
-	for _, ix := range fleetstate.UnclaimedRawCards(s.fleet.activeCardViews()) {
+	for _, ix := range fleetstate.UnclaimedRawCards(s.fleet.cards.Views()) {
 		if ix.Kind == proto.IxPlan {
 			plans[SessionRef{MachineID: ix.MachineID, SessionID: ix.SessionID}] = true
 		}

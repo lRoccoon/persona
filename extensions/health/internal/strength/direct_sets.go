@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -92,6 +93,21 @@ func (s *Strength) UndoSet(ctx context.Context, id SetID) (*Set, bool, error) {
 		return nil, false, ErrInvalidSet
 	}
 	return writer.UndoSet(ctx, id, s.clock.Now().UTC())
+}
+
+// UndoToolSet returns the legacy tool result and whether it tombstoned a set.
+func (s *Strength) UndoToolSet(ctx context.Context, id string) (ToolOutcome, bool, error) {
+	if s.store == nil {
+		return ToolOutcome{}, false, ErrUnavailable
+	}
+	if !validRecordID(id, 128) {
+		return ToolOutcome{}, false, ErrToolInvalidID
+	}
+	set, changed, err := s.UndoSet(ctx, SetID(strings.ToLower(id)))
+	if err != nil || set == nil {
+		return ToolOutcome{}, false, err
+	}
+	return ToolOutcome{Data: toolSetDTOFrom(*set)}, changed, nil
 }
 
 func validLogWeight(weight float64) bool {

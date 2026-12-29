@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -39,164 +41,74 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 			}
 			return s.bindInteractionTodo(context.Background(), ix)
 		})
-	s.fleet.mu.Lock()
-	m := s.ixMapLocked()
-	loadRec := codexq.RecordLoader(store, s.runCtx, historyTimeout)
-	recs := codexq.ResolveCollisions(machine, listed, func(id string) (string, bool) {
-		if pd := m[id]; pd != nil {
-			return pd.ix.MachineID, true
-		}
-		return "", false
-	}, loadRec)
-	existing := make([]codexq.ExistingCard, 0, len(m))
-	for id, pd := range m {
-		existing = append(existing, codexq.NewExistingCard(id, pd.displayInteraction(), pd.codex, pd.answerIntent, pd.answerDelivery, pd.nativeSourceUnknown, pd.nativeTerminalOnly))
-	}
-	diff := codexq.ReconcileExisting(machine, p.NativeEvidence, p.Facts, existing, listed, sameDurableApprovalOccurrence)
-	var changed, gone, screens []*pending
-	diff.EachSkipChange(func(id string, canSkip bool) {
-		m[id].nativeCanSkip = canSkip
-		changed = append(changed, m[id])
-	})
-	completed := map[*pending]codexq.Outcome{}
-	diff.EachCompleted(func(id string, out codexq.Outcome) { completed[m[id]] = out })
-	diff.EachListing(func(id string, unlisted bool) { m[id].nativeUnlisted = unlisted })
-	diff.EachChanged(func(id string, sourceUnknown, terminalOnly, setTerminal bool) {
-		pd := m[id]
-		if setTerminal {
-			pd.nativeTerminalOnly = terminalOnly
-		}
-		pd.nativeSourceUnknown = sourceUnknown
-		changed = append(changed, pd)
-	})
-	var rechecks []chan<- struct{} // woken after the cards of a session that is over ended: their workers send nothing
-	diff.EachRecheck(func(id string) { rechecks = append(rechecks, m[id].answerRecheck) })
-	for _, id := range diff.Gone() {
-		gone = append(gone, m[id])
-		delete(m, id)
-	}
-	var added []proto.Interaction
-	for _, ix := range listed {
-		if codexq.ShouldSkipListed(ix, m[ix.ID] != nil, s.fleet.codexAnswered[ix.ID], func() bool { return hasOwnedNativeCall(m, ix) }) {
-			continue
-		}
-		intent, skip, err := codexq.RestoreListedIntent(s.runCtx(), store, recs[ix.ID], ix, sameDurableApprovalOccurrence, historyTimeout)
-		if err != nil {
-			s.logf("check skipped Codex call: %v", err)
-		}
-		if skip {
-			continue
-		}
-		pd := s.newCodexPending(machine, ix, intent)
-		for id, old := range m {
-			if screencard.CoversScreen(pd.ix, pd.codex) && old.ix.Kind == proto.IxScreen && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
-				delete(m, id)
-				screens = append(screens, old)
+	got := s.fleet.cards.SyncListed(cardbook.NodeList{
+		Machine: machine, Evidence: p.NativeEvidence, Facts: p.Facts, Cards: listed,
+		Record: codexq.RecordLoader(store, s.runCtx, historyTimeout),
+		Intent: func(rec *db.InteractionRecord, ix proto.Interaction) (*db.CodexQuestionIntent, bool) {
+			intent, skip, err := codexq.RestoreListedIntent(s.runCtx(), store, rec, ix, askround.SameDurableOccurrence, historyTimeout)
+			if err != nil {
+				s.logf("check skipped Codex call: %v", err)
 			}
-		}
-		m[ix.ID], pd.nativeHeard = pd, codexq.FirstHeard(time.Now(), recs[ix.ID], ix, sameDurableApprovalOccurrence)
-		added = append(added, pd.displayInteraction())
-	}
-	quiet, announced, ended := codexq.TrackAnnounced(time.Now(), codexAnnouncedFor, codexAskedAgain, s.fleet.codexAnnounced, s.fleet.codexEnded, s.fleet.codexAnswered, diff, added, recs, sameDurableApprovalOccurrence)
-	s.fleet.codexAnnounced, s.fleet.codexEnded = announced, ended
-	s.fleet.mu.Unlock()
-	for p, out := range completed {
-		s.settleNativeQuestion(p, out)
+			return intent, skip
+		},
+		Answer: s.answerNodeCard, KeepFor: codexAnnouncedFor, AskAgain: codexAskedAgain,
+	}, time.Now())
+	for card, out := range got.Settled {
+		s.settleNativeQuestion(card, out)
 	}
 	s.endDepartedCodexQuestions(machine)
-	codexq.Recheck(rechecks...)
-	for _, pd := range changed {
-		s.showCodexAnswer(pd)
+	codexq.Recheck(got.Rechecks...) // after the cards of a session that is over ended: their workers send nothing
+	for _, card := range got.Changed {
+		s.showCodexAnswer(card)
 	}
-	for _, old := range screens {
-		s.recordEndBy(old.ix.ID, "cancelled", db.EndedByCleared, nil)
-		s.finished(old)
+	for _, card := range got.Screens {
+		ix := s.fleet.cards.Interaction(card)
+		s.recordEndBy(ix.ID, "cancelled", db.EndedByCleared, nil)
+		s.finished(card)
 	}
-	for _, old := range gone {
-		if err := s.recordEndOccurrenceStrictBy(old.ix, "cancelled", diff.GoneReason(old.ix.ID), nil); err != nil {
+	for _, card := range got.Gone {
+		ix := s.fleet.cards.Interaction(card)
+		if err := s.recordEndOccurrenceStrictBy(ix, "cancelled", got.GoneReason(ix.ID), nil); err != nil {
 			s.logf("record Codex occurrence outcome: %v", err)
 		}
-		s.finished(old)
+		s.finished(card)
 	}
-	codexq.PublishAdded(added, quiet, s.fleet.codexTurn.Take, s.pendingIx, s.record, func(ix proto.Interaction) { s.tellApps(ix) }, s.show, func(ix proto.Interaction) { go s.larkModule().AskBack(ix) }, s.announce)
+	codexq.PublishAdded(got.Added, got.Quiet, s.fleet.codexTurn.Take, s.pendingIx, s.record, func(ix proto.Interaction) { s.tellApps(ix) }, s.show, func(ix proto.Interaction) { go s.larkModule().AskBack(ix) }, s.announce)
 }
 
 // endDepartedCodexQuestions ends machine's native Codex questions whose session is over (codexq.Departed), every machine's for "". One whose answer is at the node stays for that attempt's result, and is asked about again after it.
 func (s *Service) endDepartedCodexQuestions(machine string) {
 	release := s.fleet.codexTurn.Take() // no first save of a card is being written; the evidence is read after it
-	over := codexq.Weigh(machine, s.fleet.activeCardViews(), s.agentArchives.snapshot.ArchivedAt, func(ix proto.Interaction) bool {
+	over := codexq.Weigh(machine, s.fleet.cards.Views(), s.agentArchives.snapshot.ArchivedAt, func(ix proto.Interaction) bool {
 		row, listed := s.logicalHistory().NodeSessionNoDB(ix.MachineID, ix.SessionID)
 		return listed && screencard.Ended(row)
 	})
-	taken := s.fleet.takeMatchingCards(func(p *pending) bool {
-		return over.Ends(&p.ix, p.nativeUnlisted, p.nativeHeard) && s.endNativeLocked(p, codexq.SessionOver())
-	})
+	ended := s.fleet.cards.EndDeparted(over, nativeCardStore{s})
 	release()
-	for _, p := range taken {
-		s.finished(p)
+	for _, card := range ended {
+		s.finished(card)
 	}
 }
 
-func hasOwnedNativeCall(m map[string]*pending, ix proto.Interaction) bool {
-	for _, e := range m {
-		if e.answerIntent != nil && codexq.SameNativeCall(e.ix, ix) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Service) newCodexPending(machine string, ix proto.Interaction, intent *db.CodexQuestionIntent) *pending {
-	pd := s.codexPending(machine, ix)
-	if intent != nil {
-		pd.answerIntent, pd.answerDelivery = intent, proto.QueueAnswer(intent.At).AfterAttempt(proto.AnswerUnconfirmed)
-	}
-	pd.nativeSourceUnknown, pd.ix.QuestionSourceUnavailable = ix.QuestionSourceUnavailable, false
-	if ix.IsNativeCodexQuestion() {
-		pd.nativeTerminalOnly, pd.ix.TerminalOnly = ix.TerminalOnly, false
-	}
+// answerNodeCard sends the answer to a card a node listed for a Codex terminal, or for a command that waits for a line,
+// whose refusals are said in the answering app's language.
+func (s *Service) answerNodeCard(ctx context.Context, card *cardbook.Card, ix proto.Interaction, r proto.Resolution) error {
+	err := codexq.AnswerLocal(ctx, ix, r, codexAnswerTimeout, codexAskedAgain, codexCard{s, card, ix, ix.MachineID})
 	if proto.IsCommandInputCard(ix) {
-		return s.commandInputPending(machine, ix)
+		return commandInputError(err)
 	}
-	return pd
-}
-
-func (s *Service) codexPending(machine string, ix proto.Interaction) *pending {
-	ix.AlwaysHonored, ix.ToolTitle, ix.ToolNameTitle, ix.NoHandBack = nil, "", "", false
-	p := &pending{ix: ix, codex: true, nativeCanSkip: ix.CanCancel}
-	p.local = func(answerCtx context.Context, r proto.Resolution) error {
-		return codexq.AnswerLocal(answerCtx, ix, r, codexAnswerTimeout, codexAskedAgain, codexCard{s, p, ix, machine})
-	}
-	return p
+	return err
 }
 
 func (c codexCard) OnDismiss(ctx context.Context) {
-	c.s.fleet.mu.Lock()
-	delete(c.s.fleet.codexAnnounced, c.ix.ID)
-	delete(c.s.fleet.codexEnded, c.ix.ID)
-	c.s.fleet.mu.Unlock()
+	c.s.fleet.cards.ForgetAnnounced(c.ix.ID)
 	c.s.cardBurstTracker().ResetPattern(c.s.cardBurstScope(ctx, c.ix), c.ix)
 }
 
-func (c codexCard) MarkEnded(ended time.Time) {
-	c.s.fleet.mu.Lock()
-	if cur := c.s.ixMapLocked()[c.ix.ID]; cur == nil || sameDurableApprovalOccurrence(cur.ix, c.ix) {
-		if c.s.fleet.codexEnded == nil {
-			c.s.fleet.codexEnded = make(map[string]time.Time)
-		}
-		c.s.fleet.codexEnded[c.ix.ID] = ended
-	}
-	c.s.fleet.mu.Unlock()
-}
+func (c codexCard) MarkEnded(ended time.Time) { c.s.fleet.cards.NoteEnded(c.p, ended) }
 
 func (c codexCard) Reopen() {
-	c.s.fleet.mu.Lock()
-	reopened := c.s.ixMapLocked()[c.ix.ID] == nil
-	if reopened {
-		c.s.ixMapLocked()[c.ix.ID] = c.p
-	}
-	c.s.fleet.mu.Unlock()
-	if reopened {
+	if c.s.fleet.cards.Reopen(c.p) {
 		c.s.show(c.ix)
 	}
 }

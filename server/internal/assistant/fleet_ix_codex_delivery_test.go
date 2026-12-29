@@ -14,6 +14,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
 	"github.com/nwverse/persona/server/internal/assistant/codexq/codexqtest"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -111,17 +113,29 @@ func TestTerminalCodexAnswerQueue(t *testing.T) {
 	}
 }
 
+// keptIntents keeps every queued answer, as a database would.
+type keptIntents struct{ cardbook.NativeStore }
+
+func (keptIntents) SaveIntent(context.Context, proto.Interaction, *db.CodexQuestionIntent) error {
+	return nil
+}
+
 func TestQueuedCodexAnswerRechecksFirstReconnectStop(t *testing.T) {
 	s := &Service{}
 	ix := codexqtest.QueuedQuestion("cxq_reconnect")
 	ix.MachineID, ix.ToolUseID, ix.NativeQuestionIndices = "mac", "call", []int{0}
-	p := &pending{ix: ix, codex: true, answerDelivery: proto.QueueAnswer(time.Now()), answerRecheck: make(chan struct{}, 1)}
-	putPending(s, p)
+	p := cardbooktest.PendNode(&s.fleet.cards, ix, nil)
+	queued := s.fleet.cards.Answer(t.Context(), ix.ID, proto.Resolution{Answers: map[string]string{"Color?": "Green"}},
+		cardbook.NewAnswerer("", func(proto.Interaction) bool { return true }), cardSessions{s}, keptIntents{})
+	if queued.Outcome() != cardbook.AnswerQueued || !queued.Deliver() {
+		t.Fatalf("the answer was not queued: outcome %d, %v", queued.Outcome(), queued.Err())
+	}
+	_, recheck, _ := s.fleet.cards.QueueOf(p).Signals()
 	before := map[string]turnPrev{ix.SessionID: {Status: proto.StatusWorking}}
 	stopped := []proto.Session{{SessionID: ix.SessionID, Agent: ix.Agent, Status: proto.StatusDone}}
 	s.fleetKeep(ix.MachineID, stopped, time.Now(), stopped, before, true)
-	if kept := s.fleetPrevious(ix.MachineID)[ix.SessionID]; kept.Status != proto.StatusUnknown || len(p.answerRecheck) != 1 {
-		t.Fatalf("reconnect: kept %q, rechecks %d; want unknown and one recheck", kept.Status, len(p.answerRecheck))
+	if kept := s.fleetPrevious(ix.MachineID)[ix.SessionID]; kept.Status != proto.StatusUnknown || len(recheck) != 1 {
+		t.Fatalf("reconnect: kept %q, rechecks %d; want unknown and one recheck", kept.Status, len(recheck))
 	}
 }
 
@@ -189,8 +203,12 @@ func TestAttributedAnswerDelivery(t *testing.T) {
 					ix.Kind, ix.Questions = proto.IxPermission, nil
 					r = proto.Resolution{Allow: new(true)}
 				}
-				p := &pending{ix: ix, codex: queued || native, resolved: make(chan struct{})}
-				putPending(ft.s, p)
+				var p *cardbook.Card
+				if queued || native {
+					p = cardbooktest.PendNode(&ft.s.fleet.cards, ix, ft.s.answerNodeCard)
+				} else {
+					p = pendCard(ft.s, cardbooktest.Card{Ix: ix})
+				}
 				ft.watchAttribution(ix.ID, tc.first, tc.want)
 				if strings.HasPrefix(tc.name, "owner") {
 					if err := ft.s.resolveApprovedAt(t.Context(), ix.ID, r, nil, nil); err != nil {

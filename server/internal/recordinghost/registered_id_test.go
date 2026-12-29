@@ -35,7 +35,7 @@ func TestServiceServesTheRegisteredID(t *testing.T) {
 
 	// The same lifecycle revokes through the generic seam.
 	svc.RevokeRun(id, 0)
-	if _, _, ok := svc.RunCredential(id, 1); ok {
+	if _, _, ok := svc.runCredential(id, 1); ok {
 		t.Fatal("credential survived RevokeRun")
 	}
 

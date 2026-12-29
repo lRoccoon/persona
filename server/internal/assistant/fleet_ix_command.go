@@ -44,18 +44,6 @@ func commandInputCard(l i18n.Lang, ix proto.Interaction) proto.Interaction {
 	return ix
 }
 
-// commandInputPending is the manager's side of a command-input card: a Codex card's (codexPending), with the node's
-// refusals said in the answering app's language.
-func (s *Service) commandInputPending(machine string, ix proto.Interaction) *pending {
-	p := s.codexPending(machine, ix)
-	p.ix.ToolTitle = ix.ToolTitle // codexPending keeps a node's title out; this one is the manager's own
-	answer := p.local
-	p.local = func(ctx context.Context, r proto.Resolution) error {
-		return commandInputError(answer(ctx, r))
-	}
-	return p
-}
-
 // commandInputRefusal is a node's refusal of a command-input answer with the manager's words. Its code stays on the
 // wire (the apps act on it: nothing was typed, so answer again, or the line may be in, so look first) and Text reads
 // in the answering app's language, as the i18n message it carries.

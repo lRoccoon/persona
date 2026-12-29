@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension/host"
-	"github.com/nwverse/persona/server/internal/extmgr/moduleslot"
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
@@ -49,15 +48,14 @@ type UploadClassifier interface {
 	ClassifyUpload(ctx context.Context, id string, body []byte) (int, error)
 }
 
-// uploadSlot is the module's item route. Only PUT /{id} is an upload: the
-// writes below an item (its title, its audio) are the extension's alone.
-var uploadSlot = moduleslot.Contract{Prefix: "recordings"}
-
+// uploadItemID is the recording r uploads, "" for any other request. Only
+// PUT /{id} is an upload: the writes below an item (its title, its audio) are
+// the extension's alone.
 func uploadItemID(r *http.Request) string {
 	if r.Method != http.MethodPut {
 		return ""
 	}
-	id := uploadSlot.ItemID(r.URL.EscapedPath())
+	id := PackageContract("").ItemID(r.URL.EscapedPath())
 	if decoded, err := url.PathUnescape(id); err == nil {
 		return decoded
 	}

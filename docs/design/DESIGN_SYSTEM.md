@@ -92,7 +92,7 @@ miniatures update immediately, including with Reduce Motion.
 
 ## 1. Purpose, scope and sources of truth
 
-This is the project-level design specification. It describes what the code uses today. Apple (iOS first, then watchOS, macOS, visionOS) is the reference implementation. Web and Android are checked against it. Where the code and an older doc disagree, the code wins and the disagreement is listed in section 8.
+This is the project-level design specification. It describes what the code uses today. Apple (iOS first, then watchOS, macOS, visionOS) is the reference implementation. Mobile clients (iOS, Android and HarmonyOS) unify on iOS for interactions, layouts, opt-in experiments (such as Chats first) and visual feel, keeping only documented platform-mandated differences; Web, Android and HarmonyOS are checked against it. Where the code and an older doc disagree, the code wins and the disagreement is listed in section 8.
 
 Scope: tokens, components, interaction patterns, content, dark mode, Dynamic Type and the accessibility baseline. The desktop app reuses the web UI rather than creating another design system; its local setup follows OS defaults (`docs/desktop/desktop.md`). Out of scope: the retired native Mac layout and server-rendered copy beyond the voice rules in section 5. The compliance review against Apple's Human Interface Guidelines is in `docs/design/HIG_AUDIT.md`.
 
@@ -102,19 +102,20 @@ they do not introduce a new visual style.
 
 ### 1.1 Where each thing lives
 
-| Concern | Apple | Web | Android |
-| --- | --- | --- | --- |
-| Tokens | `apple/Shared/Design/Theme.swift`, `apple/Shared/Design/ColorSpec.swift`, `apple/Shared/Design/StyleSpec.swift`, `apple/Shared/Design/Palette.swift`, `apple/Shared/StatusPalette.swift` | `web/src/styles.css`, `web/src/ui/look.ts` | `android/core/designsystem/src/main/kotlin/persona/core/designsystem/Tokens.kt` (generated), hand-written siblings in the same folder |
-| Components | `apple/Persona/DesignSystem/` | `web/src/ui/atoms.tsx`, `web/src/ui/` | the same Android folder |
-| Cross-platform token source | none: `spec/tokens` records the Swift values, and `scripts/assets/test_gen_tokens.py` fails when they drift | none: `web/src/styles.css` is hand-written, and nothing reads the generated CSS | `Tokens.kt` is generated from `spec/tokens` (`spec/tokens/README.md`) by `scripts/assets/gen_tokens.py`; Android CI and the pre-commit hook fail when it is stale |
-| Written rules | `docs/apple/ios.md`, `docs/apple/icons.md`, `docs/apple/shell.md`, `docs/apple/sidebar.md` | `docs/web/web.md` | `docs/android/android-design.md` |
+| Concern | Apple | Web | Android | HarmonyOS |
+| --- | --- | --- | --- | --- |
+| Tokens | `apple/Shared/Design/Theme.swift`, `apple/Shared/Design/ColorSpec.swift`, `apple/Shared/Design/StyleSpec.swift`, `apple/Shared/Design/Palette.swift`, `apple/Shared/StatusPalette.swift` | `web/src/styles.css`, `web/src/ui/look.ts` | `android/core/designsystem/src/main/kotlin/persona/core/designsystem/Tokens.kt` (generated), hand-written siblings in the same folder | `harmony/entry/src/main/ets/design/Tokens.ets`, `Colors.ets`, `PhoneStyle.ets`, `Motion.ets`, `LookTheme.ets`, `entry/src/main/resources/` |
+| Components | `apple/Persona/DesignSystem/` | `web/src/ui/atoms.tsx`, `web/src/ui/` | the same Android folder | `harmony/entry/src/main/ets/design/Controls.ets`, `IconActions.ets`, `harmony/entry/src/main/ets/components/` |
+| Cross-platform token source | none: `spec/tokens` records the Swift values, and `scripts/assets/test_gen_tokens.py` fails when they drift | none: `web/src/styles.css` is hand-written, and nothing reads the generated CSS | `Tokens.kt` is generated from `spec/tokens` (`spec/tokens/README.md`) by `scripts/assets/gen_tokens.py`; Android CI and the pre-commit hook fail when it is stale | none: ArkUI tokens and resources track the iOS semantic roles and scale rules (`docs/harmony/harmony.md`) |
+| Written rules | `docs/apple/ios.md`, `docs/apple/icons.md`, `docs/apple/shell.md`, `docs/apple/sidebar.md` | `docs/web/web.md` | `docs/android/android-design.md` | `docs/harmony/harmony.md`, `harmony/CLAUDE.md` |
 
 Relationship to other docs:
 
 - `docs/design/AGENT_CHECKLIST.md` ("Design system (iOS)") is the short rule list that agents follow. This document is the longer reference behind it.
 - `docs/apple/ios.md` ("Design language") holds the Apple values. Where it differs from this document, this document reflects the code (see DS-01, DS-02, DS-03).
 - `docs/apple/icons.md` covers the icon vocabulary and sizing.
-- `docs/android/android-design.md` covers Android styles, glass levels and page-writing rules.
+- `docs/android/android-design.md` covers Android styles, glass levels and page-writing rules, aligned to iOS.
+- `docs/harmony/harmony.md` covers HarmonyOS native ArkUI structure, fold postures and verification, aligned to iOS.
 - `docs/web/web.md` covers web layout and conventions.
 - `docs/SUPER_RULES.md` holds the highest-priority rules, including the product audience foundation and the interaction rules cited in section 4. Changes there need administrator approval.
 - `docs/design/DECISIONS.md` is the history of these rules: what was decided, when, and what it replaced. It holds no rules; where it and this document differ, this document wins.
@@ -1726,7 +1727,11 @@ Android's `JMenu` takes a choice list in groups: an action can open a group with
   supports taps, including moving a shortcut one place or returning it. Only Done commits. Cancel, an interruption or
   changing the owner discards the edit. Keep a full touch target for each shortcut even at the smallest width.
   `Theme.PhoneChats` owns the inset, tile and strip metrics, hold threshold and history travel. Reduce Transparency
-  uses an opaque page and Reduce Motion removes settling and reordering animations.
+  uses an opaque page and Reduce Motion removes settling and reordering animations. Across mobile clients (iOS, Android
+  and HarmonyOS), this trial unifies on the iOS reference implementation (`#42803`, `#43491`, tracked in
+  `spec/cross-client-tracking.yaml` as `mobile-chats-first`): Android and HarmonyOS follow the same opt-in device-only
+  trial semantics, history drawer behavior, four-shortcut More bar contract and reversible rollback, keeping only
+  documented platform-mandated differences.
 - **Phone tab bar (web, opt-in, #16761)**: Settings › Appearance › **Phone navigation** › **Tab bar** puts four
   places along the bottom of a narrow web page: the main chat, Agents, **External** (the chats Lark /agent and other
   extensions opened, `/history/external`) and Settings (`web/src/views/shell/navigation/PhoneTabBar.tsx`, `web/src/lib/phone-nav.ts`).

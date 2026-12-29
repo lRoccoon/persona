@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/task/orphans/orphantest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -114,14 +116,14 @@ func TestAgentTransferPendingCardsBeforeAfterAndRestart(t *testing.T) {
 			waitFor(t, "main's queued card", func() bool { return s.queuedFor("conv1") == 1 })
 			transferPlannedTask(t, s, e.f, todoNow(s, e.todo.ID), "lead1")
 			transferPlannedTask(t, s, e.f, todoNow(s, e.todo.ID), "lead1")
-			if _, ok := s.routedTo("before", "lead1", false); !ok {
+			if _, ok := s.fleet.cards.AnswersFrom("before", "lead1", false); !ok {
 				t.Fatal("card pending before transfer kept its old route")
 			}
 			if _, _, err := s.updateSupervision(t.Context(), e.todo.ID, func(v *Supervision) bool { v.State = reviewNeedsUser; return true }); err != nil {
 				t.Fatal(err)
 			}
 			raise(card("after"))
-			waitFor(t, "new card's route", func() bool { _, ok := s.routedTo("after", "lead1", false); return ok })
+			waitFor(t, "new card's route", func() bool { _, ok := s.fleet.cards.AnswersFrom("after", "lead1", false); return ok })
 			// Let any gather finish while both supervisors are still busy, then restart with the durable queue.
 			e.settle()
 			cancel()
@@ -132,7 +134,7 @@ func TestAgentTransferPendingCardsBeforeAfterAndRestart(t *testing.T) {
 			noDirectionsTimers(s2)
 			s2.FleetUp(t.Context())
 			for _, id := range []string{"before", "after"} {
-				if _, ok := s2.routedTo(id, "lead1", false); !ok {
+				if _, ok := s2.fleet.cards.AnswersFrom(id, "lead1", false); !ok {
 					t.Fatalf("restored %s did not keep the transferred supervisor", id)
 				}
 			}
@@ -175,27 +177,28 @@ func TestAgentTransferMovesDeliveredPendingCardsOnceAndKeepsOwnerEscalation(t *t
 			e.raise(ix)
 			e.noticeWith("lead1", "interaction_id=delivered")
 			e.settle()
-			e.s.fleet.mu.Lock()
-			deadline := e.s.fleet.interactions[ix.ID].route.RoutedAt()
-			e.s.fleet.mu.Unlock()
+			// At its first conversation a card is held since its way to the owner began; its deadline counts from there.
+			began, _, _ := e.s.fleet.cards.RungOf(ix.ID, "lead1")
+			way := cardbook.NewStay(ix.ID, ix.CreatedAt, began, false)
+			if !e.s.fleet.cards.StaysWith("lead1", way) {
+				t.Fatal("the card does not wait with its first supervisor")
+			}
 			transferPlannedTask(t, e.s, e.f, todoNow(e.s, e.todo.ID), "conv1")
 			e.noticeWith("conv1", "interaction_id=delivered")
 			transferPlannedTask(t, e.s, e.f, todoNow(e.s, e.todo.ID), "conv1")
 			e.settle()
-			if _, ok := e.s.routedTo(ix.ID, "conv1", false); !ok {
+			if _, ok := e.s.fleet.cards.AnswersFrom(ix.ID, "conv1", false); !ok {
 				t.Fatal("pending delivered card kept its former supervisor")
 			}
 			if n := strings.Count(strings.Join(e.f.noticesTo("conv1"), "\n"), "interaction_id=delivered"); n != 1 {
 				t.Fatalf("transferred card delivered %d times", n)
 			}
-			e.s.fleet.mu.Lock()
-			if !e.s.fleet.interactions[ix.ID].route.RoutedAt().Equal(deadline) {
+			if !e.s.fleet.cards.StaysWith("conv1", way) {
 				t.Error("transfer extended absolute approval deadline")
 			}
-			e.s.fleet.mu.Unlock()
 			e.s.ringAsks(e.todo.ID, []string{ix.ID}, nil, escalation{})
 			transferPlannedTask(t, e.s, e.f, todoNow(e.s, e.todo.ID), "lead1")
-			if _, ok := e.s.routedTo(ix.ID, "lead1", false); ok {
+			if _, ok := e.s.fleet.cards.AnswersFrom(ix.ID, "lead1", false); ok {
 				t.Fatal("owner-held card was taken back")
 			}
 			e.settle()
@@ -299,9 +302,7 @@ func TestAgentTransferDeliversIssueSignalsOnlyOnceAcrossRestart(t *testing.T) {
 					state = ""
 				case sigOrphaned:
 					state = ""
-					s.orphans.mu.Lock()
-					s.orphans.now = map[string]TodoOrphan{task.ID: {Reason: orphanOffline, key: g.Key}}
-					s.orphans.mu.Unlock()
+					orphantest.Look(&s.orphans).SetObservation(task.ID, orphanOffline, time.Time{}, time.Time{}, g.Key)
 				case sigReview:
 					state = reviewPending
 				}
@@ -324,9 +325,7 @@ func TestAgentTransferDeliversIssueSignalsOnlyOnceAcrossRestart(t *testing.T) {
 					t.Fatal(err)
 				}
 				if kind == sigOrphaned {
-					again.orphans.mu.Lock()
-					again.orphans.now = map[string]TodoOrphan{task.ID: {Reason: orphanOffline, key: g.Key}}
-					again.orphans.mu.Unlock()
+					orphantest.Look(&again.orphans).SetObservation(task.ID, orphanOffline, time.Time{}, time.Time{}, g.Key)
 				}
 				again.signal(g)
 				settleService(t, again)

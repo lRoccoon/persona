@@ -2,12 +2,12 @@ package toolfold
 
 import "strings"
 
-// CodePrimaryDirect keeps the interaction, supervision, collaboration and
-// structured-content tools directly callable in the primary Code Mode surface.
+// CodePrimaryDirect keeps knowledge lookup, interaction, supervision, collaboration
+// and structured-content tools directly callable in primary Code Mode.
 // This is a loading policy over the session's already authorized catalog.
 func CodePrimaryDirect(name string) bool {
 	switch name {
-	case "code_exec", "persona_tools_search", "persona_tool_call",
+	case "kb_search", "kb_get", "code_exec", "persona_tools_search", "persona_tool_call",
 		"ask_user", "ask_user_withdraw", "ask_escalate", "interaction_answer", "notify_user",
 		"supervision_finish", "task_review", "task_decided", "report_to_supervisor", "leader_progress", "wait_until",
 		"conversation_send", "agent_send", "agent_send_advanced", "a2a_send", "task_plan", "task_plan_withdraw",

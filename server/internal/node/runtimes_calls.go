@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -570,10 +571,8 @@ func (n *Node) readonlyCallGate(ctx context.Context, h *runtimeConn, id string, 
 		state, _ = n.state.get(id)
 	}
 	if enforce {
-		if err = n.verifyRuntimeEnforcedReadonlyCall(h, roIDs, state, expectGen, expectCapGen); err != nil {
-			return roIDs, enforce, state, err
-		}
-		if runtimeextras.ModeWriteBlocked(mode, modesCall) {
+		err = n.verifyRuntimeEnforcedReadonlyCall(h, roIDs, state, expectGen, expectCapGen)
+		if err == nil && mode != "" && !modelpool.ReadonlyModeAllowed(mode, h.enforcedReadonlyMode(state.Launcher), modesCall) {
 			err = runtimeModesUnsupported(ctx)
 		}
 	} else if modesCall && runtimeextras.DirectModesReadonlyPrecheckBlocked(n.usesGuestModesPolicy(h, id), boundDispatch, mode) {
@@ -901,12 +900,14 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 						return err
 					}
 				}
-				rowPerm, savedMode := "", ""
-				if !enforceRO && p.PermissionMode == "" && h.agent() == agyAgent && !n.runtimeAssistant(p.SessionID) {
+				rowPerm, savedMode, enforcedMode := "", "", ""
+				if enforceRO {
+					enforcedMode = h.enforcedReadonlyMode(roState.Launcher)
+				} else if p.PermissionMode == "" && h.agent() == agyAgent && !n.runtimeAssistant(p.SessionID) {
 					rowPerm, savedMode = n.runtimePermissionMode(h, p.SessionID), n.agyRuntimeMode(p.SessionID)
 				}
 				wireText := n.attachOriginalImageNotes(p.Text, p.Images)
-				input, err := runtimeextras.RuntimeSendBase(wireText, p.Model, p.PermissionMode, p.Images, opts.ClientMsgID, syntheticSegment, h.agent() == agyAgent, caps.Model, enforceRO, n.runtimeAssistant(p.SessionID), rowPerm, savedMode, func() error { return runtimeModesUnsupported(ctx) })
+				input, err := runtimeextras.RuntimeSendBase(wireText, p.Model, p.PermissionMode, p.Images, opts.ClientMsgID, syntheticSegment, h.agent() == agyAgent, caps.Model, enforcedMode, n.runtimeAssistant(p.SessionID), rowPerm, savedMode, func() error { return runtimeModesUnsupported(ctx) })
 				if err != nil {
 					return err
 				}
@@ -923,9 +924,6 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 				if err := n.applyAgySession(runtimeextras.WithAgyMigrateAuthMode(ctx, params), h, p.SessionID, launcher, &input, enforceRO, !n.runtimeAssistant(p.SessionID)); err != nil {
 					return err
-				}
-				if enforceRO && h.agent() != agyAgent {
-					input.EnforceReadonly = true
 				}
 				if h.agent() == cursorAgent && n.state != nil {
 					row, hasRow := h.row(p.SessionID)
@@ -1287,6 +1285,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if gateErr != nil {
 			return nil, gateErr, true
 		}
+		enforcedMode := h.enforcedReadonlyMode(st.Launcher)
 		out, err := call("session.modes", modeParams)
 		if useGuestPolicy && err != nil {
 			n.abortUnattestedGuest(ctx, h, pendingGuest, "")
@@ -1320,16 +1319,14 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			}
 		}
 		if err == nil && !useGuestPolicy {
-			refuseRO, clearRO := runtimeextras.DirectModesReadonlyReplyAction(enforceRO, n.isReadonlyProtected(h, p.SessionID), p.PermissionMode, resMode)
+			refuseRO, clearRO := runtimeextras.DirectModesReadonlyReplyAction(enforceRO, n.isReadonlyProtected(h, p.SessionID), p.PermissionMode, resMode, enforcedMode)
 			if clearRO {
 				h.clearPendingPlanMode(p.SessionID)
 				n.setRuntimeModeAck(p.SessionID, h, "")
+				effectiveMode = ""
 			}
 			if refuseRO {
 				return nil, runtimeModesUnsupported(ctx), true
-			}
-			if clearRO {
-				effectiveMode = ""
 			}
 		}
 		if err == nil && (h.agent() == agyAgent || h.agent() == cursorAgent) && p.PermissionMode != "" {

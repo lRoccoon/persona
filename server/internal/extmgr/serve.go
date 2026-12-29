@@ -169,9 +169,6 @@ func (h *Manager) shutdown() {
 	if h.opts.Runtime != nil {
 		h.opts.Runtime.Close()
 	}
-	if h.opts.RecordingRuntime != nil {
-		h.opts.RecordingRuntime.CloseCandidateCapture()
-	}
 	h.stopCollab() // the group turns in flight (collab_host.go)
 	if h.schedules != nil {
 		h.schedules.waitRuns() // join the schedule loop and all dispatched runs through their fenced finishes

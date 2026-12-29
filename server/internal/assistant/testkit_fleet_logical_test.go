@@ -1361,9 +1361,15 @@ func resourceMirrorKey(id string) string { return sharedresources.MirrorSettingK
 func stringOf(v any) string { s, _ := v.(string); return s }
 
 func (ft *fleetTest) watchAttribution(id string, first error, want int) {
-	ft.s.fleet.mu.Lock()
-	p := ft.s.fleet.interactions[id]
-	ft.s.fleet.mu.Unlock()
+	card, _ := ft.s.fleet.cards.PinNamed(id)
+	view, ok := ft.s.fleet.cards.View(id)
+	if !ok {
+		ft.t.Fatalf("card %s is not pending", id)
+	}
+	waiting, err := ft.s.fleet.cards.Await(card)
+	if err != nil {
+		ft.t.Fatal(err)
+	}
 	attempts := 0
 	ft.f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
 		var m map[string]any
@@ -1374,14 +1380,14 @@ func (ft *fleetTest) watchAttribution(id string, first error, want int) {
 			return nil, nil
 		}
 		attempts++
-		if p.codex {
+		if view.Codex() {
 			if _, ok := ft.s.pendingIx(id); ok {
 				ft.t.Error("attributed before settlement")
 			}
 		} else {
 			released := false
 			select {
-			case <-p.resolved:
+			case <-waiting.Resolved():
 				released = true
 			default:
 			}

@@ -615,7 +615,7 @@ func (s *Service) autopullActiveDirections(ctx context.Context, cfg Settings) ([
 		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor || inactiveSet[id] {
 			continue
 		}
-		d, _, loaded := s.directionSnapshot(ctx, id)
+		d, _, loaded := s.directions().Snapshot(ctx, id)
 		if !loaded {
 			return nil, false
 		}
@@ -808,7 +808,7 @@ func (s *Service) autopullPendingCards(recovery ...autopull.Recovery) autopull.P
 	for _, ix := range s.pendingQuestions() {
 		snap.AddInteraction(ix)
 	}
-	for _, v := range s.fleet.activeCardViews() {
+	for _, v := range s.fleet.cards.Views() {
 		if !v.Claimed() || v.HasPrepared() {
 			snap.AddInteraction(v.Ix())
 		}

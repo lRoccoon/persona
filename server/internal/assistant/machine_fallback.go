@@ -188,7 +188,7 @@ func (s *Service) machineFallbackConversations(ctx context.Context) [][2]string 
 	}
 	add(cfg.mainRouteMachine(), cfg.Main)
 	for _, leader := range s.supervisors(ctx).ActiveIDs(ctx) {
-		if d := s.directionOf(leader); d != nil && d.Outside != nil {
+		if d := s.directions().Of(leader); d != nil && d.Outside != nil {
 			continue
 		}
 		add(s.directionMachine(ctx, cfg, leader), leader)

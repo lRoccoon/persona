@@ -73,6 +73,9 @@ func (policy scope) evaluateCDChain(segments [][]string, line, cwd string, exter
 				if !allowed {
 					return Verdict{Code: "deny_gate_not_readonly", Subject: w[0]}, true
 				}
+				if policy.externalArgsTouchProtected(w, physCwd) {
+					return Verdict{Code: "deny_protected_path", Subject: w[0]}, true
+				}
 				continue
 			}
 		}

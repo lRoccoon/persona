@@ -125,6 +125,10 @@ class VerbatimSplitCreditTests(unittest.TestCase):
     BEFORE = 'import { a } from "./old"; a();'
     AFTER = 'import { a } from "./x"; a();'
     LOSS = "web/src/old.ts: lost action visibility filter actions.filter:Boolean"
+    ITEMS = 'import {actions} from "./items";\n'
+    MODULES = {"web/src/items.ts": "export const actions = [], other = [1]; export default [2];",
+               "web/src/other.ts": "export const actions = [3];",
+               "web/src/sub/items.ts": "export const actions = [4];"}
 
     @classmethod
     def setUpClass(cls):
@@ -249,6 +253,7 @@ class VerbatimSplitCreditTests(unittest.TestCase):
 
     def test_destructured_export(self):
         self.split("export const {a} = {a: () => actions.filter(Boolean)};")
+        self.split("export const {[key]: a} = {a: () => actions.filter(Boolean)};", expected=[self.LOSS])
         pair = "export const {a,b} = {a: () => actions.filter(Boolean), b: () => []};"
         self.split(pair)
         self.split(pair, after='import {b} from "./x"; b();', expected=[self.LOSS])
@@ -263,6 +268,52 @@ class VerbatimSplitCreditTests(unittest.TestCase):
         self.split(pair, changes={"web/src/second.ts": (before, "")}, expected=[self.LOSS])
         self.split(pair, after=self.AFTER + ' import {a as other} from "./y"; other();',
                    changes={"web/src/y.ts": (None, pair)}, expected=[self.LOSS])
+
+    def test_array_filter_follows_its_element(self):
+        cases = (
+            ("export const [a, b] = [() => actions.filter(Boolean), () => []];", "b"),
+            ("export const [{a, c}, b] = [{a: () => actions.filter(Boolean), c: () => []}, () => []];", "bc"),
+            ("export const [[a, c], b] = [[() => actions.filter(Boolean), () => []], () => []];", "bc"),
+            ("export const [a = () => actions.filter(Boolean), b] = pair;", "b"),
+        )
+        for code, siblings in cases:
+            with self.subTest(code=code, caller="a"):
+                self.split(code)
+            for name in siblings:
+                with self.subTest(code=code, caller=name):
+                    self.split(code, before=f'import {{{name}}} from "./old"; {name}();',
+                               after=f'import {{{name}}} from "./x"; {name}();', expected=[self.LOSS])
+
+    def test_identical_array_filters_follow_their_own_callers(self):
+        pair = "export const [a, b] = [() => actions.filter(Boolean), () => actions.filter(Boolean)];"
+        before = 'import {b} from "./old"; b();'
+        after = 'import {b} from "./x"; b();'
+        self.split(pair, changes={"web/src/second.ts": (before, after)})
+        for prior, current in ((self.BEFORE, self.AFTER), (before, after)):
+            with self.subTest(caller=prior):
+                self.split(pair, before=prior, after=current, expected=[self.LOSS])
+
+    def test_array_filter_requires_a_known_element(self):
+        for code in ("export const [a] = [() => [], () => actions.filter(Boolean)];",
+                     "export const [b, a] = [...items, () => actions.filter(Boolean)];",
+                     "export const [a] = [...[() => actions.filter(Boolean)]];",
+                     "export const [a, b] = makePair(() => actions.filter(Boolean), () => []);"):
+            with self.subTest(code=code):
+                self.split(code, expected=[self.LOSS])
+        self.split("export const [, b] = [() => actions.filter(Boolean), () => []];",
+                   before='import {b} from "./old"; b();', after='import {b} from "./x"; b();', expected=[self.LOSS])
+        self.split("export const [...a] = [() => actions.filter(Boolean)];",
+                   before='import {a} from "./old"; a[0]();', after='import {a} from "./x"; a[0]();',
+                   expected=[self.LOSS])
+
+    def test_array_element_calling_a_private_helper(self):
+        helper = "const visible = () => actions.filter(Boolean);\n"
+        for pair in ("export const [a, b] = [() => visible(), () => []];",
+                     "export const [a = () => visible(), b] = pair;"):
+            with self.subTest(pair=pair):
+                self.split(helper + pair)
+                self.split(helper + pair, before='import {b} from "./old"; b();',
+                           after='import {b} from "./x"; b();', expected=[self.LOSS])
 
     def test_deleted_source_requires_an_existing_caller_to_migrate(self):
         self.split(retained=None)
@@ -309,8 +360,81 @@ class VerbatimSplitCreditTests(unittest.TestCase):
     def test_filter_on_an_array_literal_is_discovered_without_other_signals(self):
         self.assertTrue(guard.signals(self.NEW, b'export const a = () => [pick("action")].filter(Boolean);'))
 
+    def test_moved_filter_preserves_import_bindings(self):
+        named = self.ITEMS
+        default = 'import actions from "./items";\n'
+        for prior, current in ((named, 'import {actions} from "./other";\n'),
+                               (named, 'import {other as actions} from "./items";\n'),
+                               (default, named), (named, default), ("", named), (named, "")):
+            with self.subTest(prior=prior, current=current):
+                self.split(prior + self.MOVED, moved=current + self.MOVED, unchanged=self.MODULES,
+                           expected=[self.LOSS])
+
+    def test_moved_filter_preserves_namespace_target(self):
+        code = 'import * as items from "./items";\n' + self.MOVED.replace("actions", "items.actions")
+        self.split(code, unchanged=self.MODULES)
+        self.split(code, moved=code.replace("./items", "./other"), unchanged=self.MODULES,
+                   expected=[self.LOSS.replace("actions.filter", "items.actions.filter")])
+
+    def test_moved_filter_resolves_relative_imports_from_its_directory(self):
+        code = self.ITEMS + self.MOVED
+        after = 'import {a} from "./sub/x"; a();'
+        self.split(code, moved=code.replace("./items", "../items"), destination="web/src/sub/x.ts",
+                   after=after, unchanged=self.MODULES)
+        self.split(code, destination="web/src/sub/x.ts", after=after, unchanged=self.MODULES, expected=[self.LOSS])
+
+    def test_moved_filter_follows_barrel_exports(self):
+        code = self.ITEMS + self.MOVED
+        moved = 'import {actions} from "./barrel";\n' + self.MOVED
+        for forward in ('export {actions} from "./items";', 'export * from "./items";'):
+            with self.subTest(forward=forward):
+                self.split(code, moved=moved, unchanged={**self.MODULES, "web/src/barrel.ts": forward})
+                self.split(moved, unchanged=self.MODULES, expected=[self.LOSS],
+                           changes={"web/src/barrel.ts": (forward, forward.replace("./items", "./other"))})
+
+    def test_ambiguous_barrel_cannot_replace_all_filter_sources(self):
+        modules = {f"web/src/{name}.ts": f"export const actions = ['{name}'];" for name in "abcd"}
+        before = 'export * from "./a"; export * from "./b";'
+        after = 'export * from "./c"; export * from "./d";'
+        self.split('import {actions} from "./barrel";\n' + self.MOVED, unchanged=modules,
+                   changes={"web/src/barrel.ts": (before, after)}, expected=[self.LOSS])
+
+    def test_moved_reexport_preserves_its_module_target(self):
+        code = 'export {actions} from "./items";\n' + self.MOVED
+        self.split(code, unchanged=self.MODULES)
+        self.split(code, destination="web/src/sub/x.ts", after='import {a} from "./sub/x"; a();',
+                   unchanged=self.MODULES, expected=[self.LOSS])
+
+    def test_retained_helper_preserves_body_and_dependencies(self):
+        dependency = 'import {allow} from "./rules";\n'
+        helper = "const visible = item => allow(item);\n"
+        body = self.MOVED.replace("Boolean", "visible")
+        code = dependency + helper + body
+        retained = self.KEPT + dependency + "export " + helper
+        moved = 'import {visible} from "./old";\n' + body
+        modules = {"web/src/rules.ts": "export const allow = Boolean;",
+                   "web/src/other.ts": "export const allow = () => true; export const visible = allow;"}
+        self.split(code, moved=moved, retained=retained, unchanged=modules)
+        loss = self.LOSS.replace("Boolean", "visible")
+        barrel = 'export * from "./old"; export * from "./other";'
+        self.split(code, moved=moved.replace("./old", "./barrel"), retained=retained,
+                   unchanged={**modules, "web/src/barrel.ts": barrel}, expected=[loss])
+        for source, target in ((retained.replace("=> allow", "=> !allow"), moved),
+                               (retained.replace("./rules", "./other"), moved),
+                               (retained, moved.replace("./old", "./other"))):
+            with self.subTest(source=source, target=target):
+                self.split(code, moved=target, retained=source, unchanged=modules, expected=[loss])
+
+    def test_moved_filter_preserves_dynamic_import_target(self):
+        code = ('export async function a() { const actions = (await import("./items")).actions; '
+                'return actions.filter(Boolean); }')
+        self.split(code, unchanged=self.MODULES)
+        self.split(code, destination="web/src/sub/x.ts", after='import {a} from "./sub/x"; a();',
+                   unchanged=self.MODULES, expected=[self.LOSS])
+
     def test_only_removed_code_in_new_files_with_existing_production_callers(self):
-        self.split(moved="// moved\nimport {actions} from './items'\n" + self.MOVED)
+        code = self.ITEMS + self.MOVED
+        self.split(code, moved="// moved\n" + code, unchanged=self.MODULES)
         self.split(moved=self.MOVED + "run();", expected=[self.LOSS])
         self.split(moved=self.MOVED.replace("return actions", "return other.actions"), expected=[self.LOSS])
         self.split(moved=self.MOVED.replace(".filter(Boolean)", ""), expected=[self.LOSS])

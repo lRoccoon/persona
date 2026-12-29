@@ -24,10 +24,10 @@ func sameOptBool(a, b *bool) bool {
 }
 
 func sameSettingsValues(a, b Settings) bool {
-	return sameOptBool(a.WatchStallGuard, b.WatchStallGuard) &&
-		sameOptInt(a.WatchMaxWaitMinutes, b.WatchMaxWaitMinutes) &&
-		sameOptInt(a.WatchStallAfterMinutes, b.WatchStallAfterMinutes) &&
-		sameOptInt(a.WatchStallEscalateMinutes, b.WatchStallEscalateMinutes)
+	return sameOptBool(a.v.WatchStallGuard, b.v.WatchStallGuard) &&
+		sameOptInt(a.v.WatchMaxWaitMinutes, b.v.WatchMaxWaitMinutes) &&
+		sameOptInt(a.v.WatchStallAfterMinutes, b.v.WatchStallAfterMinutes) &&
+		sameOptInt(a.v.WatchStallEscalateMinutes, b.v.WatchStallEscalateMinutes)
 }
 
 func specValidateWrite(maxWait, stallAfter, escalate *int) string {
@@ -98,22 +98,22 @@ func TestRapidSettingsResolutionMatchesSpec(t *testing.T) {
 
 		off, on := false, true
 		check(Settings{}, db.ParkWatchCondition{})
-		check(Settings{WatchMaxWaitMinutes: intPtr(0), WatchStallAfterMinutes: intPtr(0)}, db.ParkWatchCondition{})
-		check(Settings{WatchStallGuard: &off}, db.ParkWatchCondition{MaxWaitS: -1, StallAfterS: -1})
-		check(Settings{WatchStallGuard: &on}, db.ParkWatchCondition{MaxWaitS: 3600, StallAfterS: 60})
-		check(Settings{
+		check(Settings{stored{WatchMaxWaitMinutes: intPtr(0), WatchStallAfterMinutes: intPtr(0)}}, db.ParkWatchCondition{})
+		check(Settings{stored{WatchStallGuard: &off}}, db.ParkWatchCondition{MaxWaitS: -1, StallAfterS: -1})
+		check(Settings{stored{WatchStallGuard: &on}}, db.ParkWatchCondition{MaxWaitS: 3600, StallAfterS: 60})
+		check(Settings{stored{
 			WatchMaxWaitMinutes:       intPtr(-1),
 			WatchStallAfterMinutes:    intPtr(1441),
 			WatchStallEscalateMinutes: intPtr(0),
-		}, db.ParkWatchCondition{})
-		check(Settings{
+		}}, db.ParkWatchCondition{})
+		check(Settings{stored{
 			WatchMaxWaitMinutes:       intPtr(120),
 			WatchStallAfterMinutes:    intPtr(30),
 			WatchStallEscalateMinutes: intPtr(15),
-		}, db.ParkWatchCondition{MaxWaitS: 3600, StallAfterS: 60})
+		}}, db.ParkWatchCondition{MaxWaitS: 3600, StallAfterS: 60})
 		check(Settings{}, db.ParkWatchCondition{MaxWaitS: -1, StallAfterS: 1800})
-		if MaxWaitMinutes(Settings{WatchMaxWaitMinutes: intPtr(0)}) != 0 ||
-			StallAfterMinutes(Settings{WatchStallAfterMinutes: intPtr(0)}) != 0 {
+		if MaxWaitMinutes(Settings{stored{WatchMaxWaitMinutes: intPtr(0)}}) != 0 ||
+			StallAfterMinutes(Settings{stored{WatchStallAfterMinutes: intPtr(0)}}) != 0 {
 			t.Fatal("explicit zero settings must disable the detectors")
 		}
 		if maxWait, stallAfter := Bounds(Settings{}, db.ParkWatchCondition{MaxWaitS: -1, StallAfterS: -1}); maxWait != 0 || stallAfter != 0 {
@@ -133,19 +133,15 @@ func TestRapidValidateWriteMatchesSpecAndRanges(t *testing.T) {
 		ran++
 		check := func(maxWait, stallAfter, escalate *int) {
 			t.Helper()
-			got := ValidateWrite(maxWait, stallAfter, escalate)
+			got := settingsFromPointers(maxWait, stallAfter, escalate).Invalid()
 			want := specValidateWrite(maxWait, stallAfter, escalate)
 			if got != want {
-				t.Fatalf("ValidateWrite(%v,%v,%v)=%q want %q", maxWait, stallAfter, escalate, got, want)
+				t.Fatalf("Invalid(%v,%v,%v)=%q want %q", maxWait, stallAfter, escalate, got, want)
 			}
 			if got != "" {
 				return
 			}
-			cfg := Settings{
-				WatchMaxWaitMinutes:       maxWait,
-				WatchStallAfterMinutes:    stallAfter,
-				WatchStallEscalateMinutes: escalate,
-			}
+			cfg := settingsFromPointers(maxWait, stallAfter, escalate)
 			for name, ptr := range map[string]*int{
 				"watch_max_wait_minutes":       maxWait,
 				"watch_stall_after_minutes":    stallAfter,
@@ -178,7 +174,7 @@ func TestRapidValidateWriteMatchesSpecAndRanges(t *testing.T) {
 		check(nil, intPtr(2000), intPtr(200))
 
 		cfg := rapidSettings(t, "cfg")
-		check(cfg.WatchMaxWaitMinutes, cfg.WatchStallAfterMinutes, cfg.WatchStallEscalateMinutes)
+		check(cfg.v.WatchMaxWaitMinutes, cfg.v.WatchStallAfterMinutes, cfg.v.WatchStallEscalateMinutes)
 	})
 	if ran == 0 {
 		t.Fatal("property did not run")
@@ -198,17 +194,17 @@ func TestRapidApplyPatchMatchesSpec(t *testing.T) {
 				t.Fatalf("ApplyPatch mutated the patch: %+v -> %+v", beforePatch, patch)
 			}
 			want := beforeDst
-			if patch.WatchStallGuard != nil {
-				want.WatchStallGuard = patch.WatchStallGuard
+			if patch.v.WatchStallGuard != nil {
+				want.v.WatchStallGuard = patch.v.WatchStallGuard
 			}
-			if patch.WatchMaxWaitMinutes != nil {
-				want.WatchMaxWaitMinutes = patch.WatchMaxWaitMinutes
+			if patch.v.WatchMaxWaitMinutes != nil {
+				want.v.WatchMaxWaitMinutes = patch.v.WatchMaxWaitMinutes
 			}
-			if patch.WatchStallAfterMinutes != nil {
-				want.WatchStallAfterMinutes = patch.WatchStallAfterMinutes
+			if patch.v.WatchStallAfterMinutes != nil {
+				want.v.WatchStallAfterMinutes = patch.v.WatchStallAfterMinutes
 			}
-			if patch.WatchStallEscalateMinutes != nil {
-				want.WatchStallEscalateMinutes = patch.WatchStallEscalateMinutes
+			if patch.v.WatchStallEscalateMinutes != nil {
+				want.v.WatchStallEscalateMinutes = patch.v.WatchStallEscalateMinutes
 			}
 			if !sameSettingsValues(dst, want) {
 				t.Fatalf("ApplyPatch result %+v want %+v", dst, want)
@@ -234,14 +230,14 @@ func TestRapidApplyPatchMatchesSpec(t *testing.T) {
 			t.Fatalf("nil patch changed destination: %+v -> %+v", beforeNil, dst)
 		}
 		check(rapidSettings(t, "empty_dst"), Settings{})
-		check(rapidSettings(t, "partial_dst"), Settings{WatchStallAfterMinutes: intPtr(30)})
+		check(rapidSettings(t, "partial_dst"), Settings{stored{WatchStallAfterMinutes: intPtr(30)}})
 		off := false
-		check(rapidSettings(t, "full_dst"), Settings{
+		check(rapidSettings(t, "full_dst"), Settings{stored{
 			WatchStallGuard:           &off,
 			WatchMaxWaitMinutes:       intPtr(0),
 			WatchStallAfterMinutes:    intPtr(0),
 			WatchStallEscalateMinutes: intPtr(120),
-		})
+		}})
 		check(rapidSettings(t, "random_dst"), rapidSettings(t, "patch"))
 	})
 	if ran == 0 {
@@ -319,7 +315,7 @@ func TestRapidIntHelperNamesAndRanges(t *testing.T) {
 	ran := 0
 	rapid.Check(t, func(t *rapid.T) {
 		ran++
-		checkName := func(name string, cfg Settings) {
+		checkKeys := func(name string) {
 			t.Helper()
 			bad, unchanged, change, saved := IntKeys(name)
 			const prefix = "assistant-settings_tool."
@@ -333,6 +329,9 @@ func TestRapidIntHelperNamesAndRanges(t *testing.T) {
 			if got, want := CatalogKey(name), "assistant."+name; got != want {
 				t.Fatalf("CatalogKey(%q)=%q want %q", name, got, want)
 			}
+		}
+		checkRegistered := func(name string, cfg Settings) {
+			t.Helper()
 			lo, hi := IntRange(name)
 			switch name {
 			case "watch_max_wait_minutes":
@@ -349,22 +348,44 @@ func TestRapidIntHelperNamesAndRanges(t *testing.T) {
 				if got, want := IntValue(cfg, name), specStallAfterMinutes(cfg); got != want {
 					t.Fatalf("IntValue(%q)=%d want %d", name, got, want)
 				}
-			default:
+			case "watch_stall_escalate_minutes":
 				if lo != EscalateMinMinutes || hi != EscalateMaxMinutes {
 					t.Fatalf("IntRange(%q)=(%d,%d) want escalation range", name, lo, hi)
 				}
 				if got, want := IntValue(cfg, name), specEscalateMinutes(cfg); got != want {
 					t.Fatalf("IntValue(%q)=%d want %d", name, got, want)
 				}
+			default:
+				t.Fatalf("checkRegistered called with unregistered name %q", name)
 			}
+		}
+		checkUnknown := func(name string, cfg Settings) {
+			t.Helper()
+			requirePanicContains(t, "no watch-stall number "+name, func() { IntRange(name) })
+			requirePanicContains(t, "no watch-stall number "+name, func() { IntValue(cfg, name) })
+		}
+		registered := func(name string) bool {
+			for _, known := range IntNames {
+				if name == known {
+					return true
+				}
+			}
+			return false
 		}
 
 		cfg := rapidSettings(t, "cfg")
 		for _, name := range IntNames {
-			checkName(name, cfg)
+			checkKeys(name)
+			checkRegistered(name, cfg)
 		}
-		checkName("unknown_setting", cfg)
-		checkName(rapidText(t, "name", 24), cfg)
+		for _, name := range []string{"unknown_setting", rapidText(t, "name", 24)} {
+			checkKeys(name)
+			if registered(name) {
+				checkRegistered(name, cfg)
+				continue
+			}
+			checkUnknown(name, cfg)
+		}
 	})
 	if ran == 0 {
 		t.Fatal("property did not run")
@@ -376,12 +397,12 @@ func TestIntNamesAndProjectionSnapshot(t *testing.T) {
 		t.Fatalf("IntNames = %v, want %v", IntNames, want)
 	}
 	off := false
-	cfg := Settings{
+	cfg := Settings{stored{
 		WatchStallGuard:           &off,
 		WatchMaxWaitMinutes:       intPtr(0),
 		WatchStallAfterMinutes:    intPtr(1440),
 		WatchStallEscalateMinutes: intPtr(120),
-	}
+	}}
 	if got, want := Projection(cfg), (View{
 		WatchStallGuard: false, WatchMaxWaitMinutes: 0,
 		WatchStallAfterMinutes: 1440, WatchStallEscalateMinute: 120,

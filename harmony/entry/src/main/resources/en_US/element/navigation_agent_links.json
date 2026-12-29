@@ -8,7 +8,7 @@
     { "name": "navigation_pages_section", "value": "Sidebar Pages" },
     { "name": "navigation_sidebar_scope", "value": "Sidebar changes sync across devices. Hiding a shortcut keeps the page available through links and notifications." },
     { "name": "navigation_hidden_entries", "value": "Hidden sidebar entries" },
-    { "name": "navigation_no_shown_entries", "value": "No built-in sidebar entries shown" },
+    { "name": "navigation_no_shown_entries", "value": "No sidebar entries shown" },
     { "name": "navigation_no_hidden_entries", "value": "No hidden entries" },
     { "name": "navigation_restore_entry", "value": "Restore" },
     { "name": "navigation_hide_entry", "value": "Hide" },

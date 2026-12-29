@@ -9815,9 +9815,10 @@ if MOCK_TASKS:
     # MOCK_TASKS_CONTINUED=1 (#11854): one to-do two later plans continued (task_plan's continues). Each released the Agent
     # before it and cleared the older plan's todo_id, as the hub does; the third Agent runs. Each plan's hand-off card shows
     # the Agent that plan started: the newest the running one, never the first. =starting: the newest plan's Agent is
-    # not linked yet, so its card says it is starting.
+    # not linked yet, so its card says it is starting. =cancelled: cancelled with only the first plan's Agent ever linked:
+    # the second plan draws nothing, the newest one says it closed.
     _continued = os.environ.get("MOCK_TASKS_CONTINUED", "")
-    if _continued in ("1", "starting"):
+    if _continued in ("1", "starting", "cancelled"):
         _todo = _task_todo("todo_task_continued", "订单接口提速", "把 /orders 的 P95 降到 300 ms 以内。", "macbook", RECIPE,
                            "/Users/me/code/shop-api", 60 * 15, "plan_continued_a")
         _todo["agents"] = [
@@ -9829,11 +9830,14 @@ if MOCK_TASKS:
         if _continued == "starting":
             _todo["agents"] = _todo["agents"][1:]
             _todo["agents"][0]["released_at"] = ago(minutes=0.5)
+        elif _continued == "cancelled":
+            _todo["agents"] = _todo["agents"][2:]
+            _todo.update(done_at=ago(minutes=2), cancelled_at=ago(minutes=2))
         TODOS_INIT.append(_todo)
         TODOS.append(copy.deepcopy(_todo))
         _ct = lambda **kw: dict(_ptask("订单接口提速", False, "shop-api 在服务器上。"), machine="server", cwd="/home/me/code/shop-api", **kw)
         TASK_PLANS.update({
-            "plan_continued_a": _plan("plan_continued_a", "started", 60 * 15, [_ct()]),
+            "plan_continued_a": _plan("plan_continued_a", "started", 60 * 15, [_ct(reserved_todo_id="todo_task_continued")]),
             "plan_continued_b": _plan("plan_continued_b", "started", 60 * 5, [_ct(continues="todo_task_continued")]),
             "plan_continued_c": _plan("plan_continued_c", "started", 5, [_ct(continues="todo_task_continued", todo_id="todo_task_continued")]),
         })
@@ -31757,7 +31761,7 @@ def features():
             + (["inbox_sources", "inbox_sources_graph"] if SUBSCRIPTION_INBOX and SUBSCRIPTION_INBOX != "old" else []))
 
 
-MOCK_HELP.append("MOCK_TASKS_CONTINUED=1|starting  (with MOCK_TASKS=1) One to-do two later plans continued: two released Agents and a running one, each plan's hand-off card its own Agent (#11854); starting: the newest Agent not linked yet")
+MOCK_HELP.append("MOCK_TASKS_CONTINUED=1|starting|cancelled  (with MOCK_TASKS=1) One to-do two later plans continued: two released Agents and a running one, each plan's hand-off card its own Agent (#11854); starting: the newest Agent not linked yet; cancelled: closed with only the first Agent ever linked")
 MOCK_HELP.append("MOCK_BG_MONITOR=1 The widget chat's Background tasks also list a running Monitor whose output file is not known yet (#10852); GET /mock/monitor_event names it, as its first event would; a watch command beside them has printed nothing yet (an empty output file, #28980)")
 MOCK_HELP.append("MOCK_SIDEBAR_GROUPS=1  (with MOCK_EXTENSIONS=1 MOCK_EXTENSION_COLUMNS=1) Today, Lark and Calendar name the sidebar group 工作台, Assets 资产 and Home devices 家里 (#9071)")
 MOCK_HELP.append("MOCK_NAVIGATION=off  A hub (or default manager) from before the start page (#9071): GET / PUT /api/v1/navigation answer 404, so the web keeps the choice in the browser")

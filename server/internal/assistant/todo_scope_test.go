@@ -533,7 +533,7 @@ func TestLeaderReportEventsRespectHealthSpaceVerdict(t *testing.T) {
 	e.review(untoldHealth, reviewNeedsUser, "Repeat the lab test?")
 
 	// Health-space leader progress report must also be dropped.
-	if _, err := e.s.leaderProgressReport(context.Background(), "h0", leaderProgress{Reached: scopeTold, At: time.Now().UTC()}); err != nil {
+	if _, err := e.s.leaderProgressReport(context.Background(), "h0", assistantwire.LeaderProgressSnapshot{Reached: scopeTold, At: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 

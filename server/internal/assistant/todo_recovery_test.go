@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -213,11 +214,9 @@ func TestRestartRecoveryPostgresEligibility(t *testing.T) {
 					return true
 				})
 			case "pending card":
-				s.fleet.mu.Lock()
-				s.fleet.interactions = map[string]*pending{"card": {ix: proto.Interaction{
+				pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
 					ID: "card", MachineID: "mac", SessionID: "s-recovery", Kind: proto.IxQuestion,
-				}}}
-				s.fleet.mu.Unlock()
+				}})
 			case "concluded":
 				s.storeTaskCheck(ctx, task.ID, &TodoCheck{Verdict: verdictDone, At: now})
 			case "closed":

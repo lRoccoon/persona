@@ -1,9 +1,6 @@
 package host
 
-import (
-	"context"
-	"net/http"
-)
+import "context"
 
 // Caller is the authenticated principal of one relayed request.
 type Caller struct {
@@ -23,10 +20,6 @@ func (c Caller) OwnerDevice() (string, bool) {
 
 // Identity is the role and, for an extension's call, the extension to relay the request as.
 func (c Caller) Identity() (role, extension string) { return c.role, c.extension }
-
-// Admission admits one request to the selected writer. It returns the admitted request and the release to call when it
-// ends, or false after it answered the refusal itself.
-type Admission func(*http.Request) (admitted *http.Request, release func(), ok bool)
 
 type proxyCredentialKey struct{}
 

@@ -359,25 +359,25 @@ nonisolated enum MeetingAttendanceDefaults {
     static let feature = "meeting_attendance"
     /// The last the phone heard from the hub, for a start without the app in front (Siri, the Control, the Action
     /// button): whether it offers attending, and its default role. Rarely changes, so a user default.
-    static let offeredKey = "recording.meeting.offered"
-    static let roleKey = "recording.meeting.defaultRole"
+    static let offeredKey = PrefKey.meetingOffered.name
+    static let roleKey = PrefKey.meetingDefaultRole.name
     /// The session picked last (`SessionKey.path`, `main` for the main chat): the next meeting starts with it again while
     /// it can still attend.
-    static let sessionKey = "recording.meeting.attendee"
+    static let sessionKey = PrefKey.meetingAttendee.name
     /// Its name then, for a start before the hub has listed it.
-    static let sessionTitleKey = "recording.meeting.attendeeTitle"
+    static let sessionTitleKey = PrefKey.meetingAttendeeTitle.name
     static let main = "main"
 
     /// The role a meeting starts with when nothing is picked: the hub's default while it offers attending, else off.
     static func cachedRole(_ store: UserDefaults = .standard) -> MeetingAttendance {
-        guard store.bool(forKey: offeredKey) else { return .off }
-        return store.string(forKey: roleKey).flatMap(MeetingAttendance.init(rawValue:)) ?? .off
+        guard store.pref(.meetingOffered) else { return .off }
+        return store.pref(.meetingDefaultRole)
     }
 
     /// Keeps what the hub said: whether it lists the feature, and `meeting_attendance_default` when known.
     static func remember(offered: Bool, role: MeetingAttendance?, _ store: UserDefaults = .standard) {
-        if store.object(forKey: offeredKey) == nil || store.bool(forKey: offeredKey) != offered { store.set(offered, forKey: offeredKey) }
-        if let role, store.string(forKey: roleKey) != role.rawValue { store.set(role.rawValue, forKey: roleKey) }
+        store.setPref(offered, for: .meetingOffered)
+        if let role { store.setPref(role, for: .meetingDefaultRole) }
     }
 
     /// Listed by a hub whose manager has the meeting conversation (#3862, docs/assistant/meeting-minutes.md「Flags and
@@ -395,52 +395,46 @@ nonisolated enum MeetingAttendanceDefaults {
     /// `meeting_attendance`: only then the upload carries echo lines, else it leaves them out.
     static let echoFeature = "meeting_echo"
     /// Whether the last hub's `hello` listed it, for an upload while the socket is down.
-    static let echoKey = "recording.meeting.echo"
+    static let echoKey = PrefKey.meetingEcho.name
 
     /// The last hub heard listed `meeting_echo`.
-    static func hubEcho(_ store: UserDefaults = .standard) -> Bool { store.bool(forKey: echoKey) }
+    static func hubEcho(_ store: UserDefaults = .standard) -> Bool { store.pref(.meetingEcho) }
 
     /// …and hub transcription (phase 5: the upload's `transcription` and `timeline`, the audio socket, gap uploads); only
     /// ever with `meeting_conversation` and `meeting_live_view`.
     static let transcriptionFeature = "meeting_transcription"
 
     /// Whether the hub listed them, for a start without the app in front, as `offeredKey`.
-    static let conversationKey = "recording.meeting.conversation"
-    static let photosKey = "recording.meeting.photos"
-    static let liveViewKey = "recording.meeting.liveView"
-    static let highlightsKey = "recording.meeting.highlights"
-    static let notesKey = "recording.meeting.notes"
-    static let transcriptionKey = "recording.meeting.transcription"
+    static let conversationKey = PrefKey.meetingConversation.name
+    static let photosKey = PrefKey.meetingPhotos.name
+    static let liveViewKey = PrefKey.meetingLiveView.name
+    static let highlightsKey = PrefKey.meetingHighlights.name
+    static let notesKey = PrefKey.meetingNotes.name
+    static let transcriptionKey = PrefKey.meetingTranscription.name
     /// The hub's `meeting_transcription_default` and `meeting_transcription_ready` as last read (`GET /api/v1/assistant`),
     /// for a one-tap start before the settings are in.
-    static let transcriptionDefaultKey = "recording.meeting.transcriptionDefault"
-    static let transcriptionReadyKey = "recording.meeting.transcriptionReady"
+    static let transcriptionDefaultKey = PrefKey.meetingTranscriptionDefault.name
+    static let transcriptionReadyKey = PrefKey.meetingTranscriptionReady.name
     /// The iPhone's own **Hub transcription on Wi-Fi only** (off by default, kept on this phone, never on the hub):
     /// with it on and no Wi-Fi, no audio leaves the phone; that time goes up as gaps once on Wi-Fi.
-    static let wifiOnlyKey = "recording.meeting.transcriptionWiFiOnly"
+    static let wifiOnlyKey = PrefKey.meetingTranscriptionWiFiOnly.name
 
     /// Keeps whether the hub lists them (a start without the app in front reads them).
     static func remember(conversation: Bool, photos: Bool, liveView: Bool = false, highlights: Bool = false,
                          transcription: Bool = false, notes: Bool = false,
                          _ store: UserDefaults = .standard) {
-        if store.object(forKey: notesKey) == nil || store.bool(forKey: notesKey) != notes { store.set(notes, forKey: notesKey) }
-        if store.object(forKey: conversationKey) == nil || store.bool(forKey: conversationKey) != conversation { store.set(conversation, forKey: conversationKey) }
-        if store.object(forKey: photosKey) == nil || store.bool(forKey: photosKey) != photos { store.set(photos, forKey: photosKey) }
-        if store.object(forKey: liveViewKey) == nil || store.bool(forKey: liveViewKey) != liveView { store.set(liveView, forKey: liveViewKey) }
-        if store.object(forKey: highlightsKey) == nil || store.bool(forKey: highlightsKey) != highlights { store.set(highlights, forKey: highlightsKey) }
-        if store.object(forKey: transcriptionKey) == nil || store.bool(forKey: transcriptionKey) != transcription {
-            store.set(transcription, forKey: transcriptionKey)
-        }
+        store.setPref(notes, for: .meetingNotes)
+        store.setPref(conversation, for: .meetingConversation)
+        store.setPref(photos, for: .meetingPhotos)
+        store.setPref(liveView, for: .meetingLiveView)
+        store.setPref(highlights, for: .meetingHighlights)
+        store.setPref(transcription, for: .meetingTranscription)
     }
 
     /// Keeps the hub's transcription settings as read (each only when known).
     static func remember(transcriptionDefault: MeetingTranscriptionMode?, ready: Bool?, _ store: UserDefaults = .standard) {
-        if let transcriptionDefault, store.string(forKey: transcriptionDefaultKey) != transcriptionDefault.rawValue {
-            store.set(transcriptionDefault.rawValue, forKey: transcriptionDefaultKey)
-        }
-        if let ready, store.object(forKey: transcriptionReadyKey) == nil || store.bool(forKey: transcriptionReadyKey) != ready {
-            store.set(ready, forKey: transcriptionReadyKey)
-        }
+        if let transcriptionDefault { store.setPref(transcriptionDefault, for: .meetingTranscriptionDefault) }
+        if let ready { store.setPref(ready, for: .meetingTranscriptionReady) }
     }
 
     /// The mode a meeting started with nothing picked asks for (pure, for the tests; docs/assistant/meeting-minutes.md
@@ -467,7 +461,7 @@ nonisolated enum MeetingAttendanceDefaults {
                  liveView: liveView, highlights: liveView && features.contains(highlightsFeature),
                  transcription: liveView && features.contains(transcriptionFeature), store)
         let echo = offered && features.contains(echoFeature)
-        if store.object(forKey: echoKey) == nil || store.bool(forKey: echoKey) != echo { store.set(echo, forKey: echoKey) }
+        store.setPref(echo, for: .meetingEcho)
     }
 }
 

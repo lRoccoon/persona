@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
@@ -43,16 +44,10 @@ func (h externalDispatch) Active(ctx context.Context, prior externalDelivery) bo
 	return ok && (prior.Method == "" || prior.Method == "relay" || d.Outside != nil)
 }
 
-func (s *Service) externalDirection(ctx context.Context, target externalTarget) (direction, bool) {
-	b := &s.directions
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if s.directionsLocked(ctx) {
-		if d := b.m[string(target.ID)]; d != nil && d.EndedAt == nil {
-			return *d, true
-		}
-	}
-	return direction{}, false
+// externalDirection is target's record while it is a current direction.
+func (s *Service) externalDirection(ctx context.Context, target externalTarget) (directionowner.Direction, bool) {
+	d, known, _ := s.directions().Snapshot(ctx, string(target.ID))
+	return d, known && d.EndedAt == nil
 }
 
 func (h externalDispatch) SendOwner(ctx context.Context, work w.ExternalInboxWork, dest *externalDelivery, route w.ExternalDeliveryRoute, save func() error) error {

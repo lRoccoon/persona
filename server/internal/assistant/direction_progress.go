@@ -9,6 +9,7 @@ import (
 	"maps"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -25,59 +26,28 @@ import (
 // what was reached, what is being done and where it is stuck, what the owner has to do, with evidence links; it goes
 // to the extensions as leader.report kind progress and the last one stays on the direction.
 
-const directionNameMost = 40
-
-type leaderProgress = assistantwire.LeaderProgressSnapshot
-
-var errNoDirection = errors.New("no such direction: GET /api/v1/assistant/leaders lists them")
-
 // setDirectionName names direction id (a leader now or before) as by chose; "" clears it (the fallbacks show again).
 func (s *Service) setDirectionName(ctx context.Context, id, name, by string) error {
-	name = clip(oneLine(name), directionNameMost)
-	if name == "" {
-		by = ""
-	}
-	b := &s.directions
-	b.mu.Lock()
-	if !s.directionsLocked(ctx) {
-		b.mu.Unlock()
-		return errors.New("the directions could not be read")
-	}
-	d := b.m[id]
-	if d == nil {
-		b.mu.Unlock()
-		return errNoDirection
-	}
-	oldName, oldBy := d.Name, d.NameBy
-	if name == oldName && by == oldBy {
-		b.mu.Unlock()
-		return nil
-	}
-	d.Name, d.NameBy = name, by
-	if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
-		d.Name, d.NameBy = oldName, oldBy
-		b.mu.Unlock()
+	changed, renamed, err := s.directions().Rename(ctx, id, name, by)
+	if err != nil {
 		return err
 	}
-	b.mu.Unlock()
-	if name != oldName {
+	if renamed {
 		s.todoRevisionChanged()
 	}
-	s.publish(ctx) // session titles update now; the existing direction/name events follow
+	if changed {
+		s.publish(ctx) // session titles update now; the existing direction/name events follow
+	}
 	return nil
 }
 
 func (s *Service) toolDirectionName(ctx context.Context, self string, args json.RawMessage) (string, error) {
 	return convpins.ToolDirectionName(ctx, self, args, s.isMain,
 		func(ctx context.Context, id, name string) error {
-			return s.setDirectionName(ctx, id, name, directionByAssistant)
+			return s.setDirectionName(ctx, id, name, directionowner.ByAssistant)
 		},
-		func(name string) string { return clip(oneLine(name), directionNameMost) },
+		directionowner.CleanName,
 	)
-}
-
-func normalizeLeaderProgress(a directionProgressInput, at time.Time) (leaderProgress, error) {
-	return supervisequeue.NormalizeProgress(a, at)
 }
 
 func (s *Service) toolLeaderProgress(ctx context.Context, self string, args json.RawMessage) (string, error) {
@@ -85,61 +55,20 @@ func (s *Service) toolLeaderProgress(ctx context.Context, self string, args json
 		func(ctx context.Context, id string) bool {
 			return convpins.CanReportProgress(ctx, id, func(ctx context.Context, id string) bool { return s.supervisionRoleOf(ctx, id).IsLeader() }, s.ordinarySideEligible)
 		},
-		normalizeLeaderProgress, s.leaderProgressReport,
+		supervisequeue.NormalizeProgress, s.leaderProgressReport,
 	)
 }
 
 // leaderProgressReport keeps p as leader lead's latest and tells the extensions that subscribe (false: this hub tells
 // none).
-func (s *Service) leaderProgressReport(ctx context.Context, lead string, p leaderProgress) (bool, error) {
+func (s *Service) leaderProgressReport(ctx context.Context, lead string, p assistantwire.LeaderProgressSnapshot) (bool, error) {
 	seat, _ := s.activeSupervisor(ctx, lead)
 	if seat.IsSpace() {
-		b := &s.lreports
-		b.mu.Lock()
-		if !s.leaderReportsLocked(ctx) {
-			b.mu.Unlock()
-			return false, errors.New("cannot read supervisor progress")
-		}
-		if b.told.Progress == nil {
-			b.told.Progress = map[string]leaderProgress{}
-		}
-		b.told.Progress[seat.Space+"/"+lead] = p
-		if err := s.saveLeaderReportsLocked(ctx); err != nil {
-			b.loaded = false
-			b.mu.Unlock()
+		if err := s.directions().SaveSpaceProgress(ctx, seat.Space+"/"+lead, p); err != nil {
 			return false, err
 		}
-		b.mu.Unlock()
-	} else {
-		cfg := s.settings(ctx)
-		leadMachine := s.directionMachine(ctx, cfg, lead)
-		b := &s.directions
-		b.mu.Lock()
-		if !s.directionsLocked(ctx) {
-			b.mu.Unlock()
-			return false, errors.New("the directions could not be read")
-		}
-		d := b.m[lead]
-		created := d == nil
-		if created { // a leader the sync has not recorded yet, or an ordinary conversation reporting progress
-			d = &direction{MachineID: leadMachine, By: directionByAssistant, At: p.At, ConversationOnly: !seat.IsDirection()}
-			b.m[lead] = d
-		} else if d.Outside == nil && d.MachineID == "" && leadMachine != "" {
-			d.MachineID = leadMachine
-		}
-		previous := d.Progress
-		cp := p
-		d.Progress = &cp
-		if err := s.saveDirectionsCheckedLocked(ctx); err != nil {
-			if created {
-				delete(b.m, lead)
-			} else {
-				d.Progress = previous
-			}
-			b.mu.Unlock()
-			return false, err
-		}
-		b.mu.Unlock()
+	} else if err := s.directions().SaveProgress(ctx, lead, s.directionMachine(ctx, s.settings(ctx), lead), p, !seat.IsDirection()); err != nil {
+		return false, err
 	}
 	s.refreshDirectionTree(false)
 	if !s.todoEventsOn() {
@@ -154,19 +83,11 @@ func (s *Service) directionNameRoutes() {
 	convpins.DirectionNameRoute(
 		s.handle,
 		func(ctx context.Context, id, name string) error {
-			return s.setDirectionName(ctx, id, name, directionByUser)
+			return s.setDirectionName(ctx, id, name, directionowner.ByUser)
 		},
-		func(name string) string { return clip(oneLine(name), directionNameMost) },
-		func(err error) bool { return errors.Is(err, errNoDirection) },
+		directionowner.CleanName,
+		func(err error) bool { return errors.Is(err, directionowner.ErrNoDirection) },
 	)
-}
-
-// directionOf is a copy of direction id's record, nil when it has none or the records cannot be read.
-func (s *Service) directionOf(id string) *direction {
-	if d, ok, loaded := s.directionSnapshot(context.Background(), id); loaded && ok {
-		return &d
-	}
-	return nil
 }
 
 // directionSessionNames uses the same canonical resolver as the tree without opening
@@ -191,35 +112,22 @@ func (s *Service) directionNames(ctx context.Context, cfg Settings, titles map[s
 	if !includeEnded && len(leaders) == 0 {
 		return nil
 	}
-	b := &s.directions
-	b.mu.Lock()
-	loaded := s.directionsLocked(ctx)
+	all, loaded := s.directions().All(ctx)
 	if !loaded {
 		rejectTodoListCache(ctx)
+		if !includeEnded {
+			return nil
+		}
 	}
-	if !loaded && !includeEnded {
-		b.mu.Unlock()
-		return nil
-	}
-	records := make(map[string]direction, len(leaders))
+	records := make(map[string]directionowner.Direction, len(leaders))
 	for _, id := range leaders {
-		if id == "" || id == cfg.Main {
-			continue
-		}
-		if d := b.m[id]; loaded && d != nil {
-			records[id] = *d
-		} else {
-			records[id] = direction{} // the title is the only available fallback
-		}
+		records[id] = all[id] // none: the title is the only available fallback
 	}
-	if includeEnded && loaded {
-		for id, d := range b.m {
-			if id != "" && id != cfg.Main && d != nil {
-				records[id] = *d
-			}
-		}
+	if includeEnded {
+		maps.Copy(records, all)
 	}
-	b.mu.Unlock()
+	delete(records, "")
+	delete(records, cfg.Main)
 
 	// A list validator needs only projects that supply a direction's fallback name.
 	opened := s.knowledge.Current()
@@ -233,7 +141,7 @@ func (s *Service) directionNames(ctx context.Context, cfg Settings, titles map[s
 				projects[d.Project] = project.Name
 			}
 		}
-		names[id] = nameOf(&d, titles[id].Title(), projects, available)
+		names[id] = d.ShownName(titles[id].Title(), projects, available)
 	}
 	return names
 }
@@ -242,15 +150,15 @@ func (s *Service) directionNames(ctx context.Context, cfg Settings, titles map[s
 // leader with no name at all is called by its id.
 func (s *Service) leaderNames(ctx context.Context, ids []string) map[string]string {
 	titles, _ := s.titles.Snapshot()
-	ds := make(map[string]*direction, len(ids))
+	ds := make(map[string]*directionowner.Direction, len(ids))
 	slugs := make([]string, 0, len(ids))
 	for _, id := range ids {
 		var project string
-		if d := s.directionOf(id); d != nil {
+		if d := s.directions().Of(id); d != nil {
 			ds[id], project = d, d.Project
 		}
 		if project == "" {
-			project = s.directions.projects.Project(ctx, s.store(), id)
+			project = s.convProjects.Project(ctx, s.store(), id)
 		}
 		if project != "" {
 			slugs = append(slugs, project)
@@ -261,15 +169,10 @@ func (s *Service) leaderNames(ctx context.Context, ids []string) map[string]stri
 	for _, id := range ids {
 		var name string
 		if d := ds[id]; d != nil {
-			if d.Project == "" {
-				cp := *d
-				cp.Project = s.directions.projects.Project(ctx, s.store(), id)
-				name = nameOf(&cp, titles[id].Title(), pn, ok)
-			} else {
-				name = nameOf(d, titles[id].Title(), pn, ok)
-			}
+			d.Project = cmp.Or(d.Project, s.convProjects.Project(ctx, s.store(), id))
+			name = d.ShownName(titles[id].Title(), pn, ok)
 		} else {
-			name = directionName(nil, titles[id].Title(), pn[s.directions.projects.Project(ctx, s.store(), id)])
+			name = convpins.DirectionName("", titles[id].Title(), pn[s.convProjects.Project(ctx, s.store(), id)])
 		}
 		if seat, _ := s.activeSupervisor(ctx, id); seat.IsSpace() {
 			name = cmp.Or(name, seat.Name, id) + " [space:" + seat.Space + "]"
@@ -331,17 +234,9 @@ func (s *Service) supervisorSummaries(ctx context.Context, now time.Time, spaces
 	for _, id := range ids {
 		todos[id] = nil
 	}
-	progress := map[string]leaderProgress{}
 	l, loc := s.lang(ctx), s.location(ctx)
 	var out []prompts.BriefLeader
-	stuck := map[string]time.Time{}
-	b := &s.lreports
-	b.mu.Lock()
-	if s.leaderReportsLocked(ctx) {
-		maps.Copy(stuck, b.told.Stuck)
-		maps.Copy(progress, b.told.Progress)
-	}
-	b.mu.Unlock()
+	stuck, progress := s.directions().Reported(ctx)
 
 	s.todos.mu.RLock()
 	for _, t := range s.todos.todos {
@@ -386,7 +281,7 @@ func (s *Service) supervisorSummaries(ctx context.Context, now time.Time, spaces
 			bl.ParkedWait = boardWait(l, boardWaited(now, parkOldest))
 		}
 		p := progress[seat.Space+"/"+id]
-		if d := s.directionOf(id); (seat.IsDirection() || !hasSeat) && d != nil && d.Progress != nil {
+		if d := s.directions().Of(id); (seat.IsDirection() || !hasSeat) && d != nil && d.Progress != nil {
 			p = *d.Progress
 		}
 		if !hasSeat && bl.Open == 0 && p.At.IsZero() {

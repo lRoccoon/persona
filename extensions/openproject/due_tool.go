@@ -12,7 +12,13 @@ import (
 	"unicode/utf8"
 )
 
-const maxDueArgsBytes = 4096
+const (
+	// maxDueArgsBytes leaves ample room for a schema-valid project title of
+	// 200 four-byte Unicode characters (800 bytes raw UTF-8, up to 1200 bytes
+	// when JSON-escaped) plus the other bounded arguments.
+	maxDueArgsBytes    = 4096
+	maxDueProjectChars = 200
+)
 
 func dueTool() tool {
 	return tool{
@@ -22,7 +28,7 @@ func dueTool() tool {
 			"type":                 "object",
 			"additionalProperties": false,
 			"properties": map[string]any{
-				"project": map[string]any{"type": "string", "minLength": 1, "maxLength": 200, "description": "Optional exact project HAL href, numeric project ID or case-insensitive project title."},
+				"project": map[string]any{"type": "string", "minLength": 1, "maxLength": maxDueProjectChars, "description": "Optional exact project HAL href, numeric project ID or case-insensitive project title."},
 				"bucket":  map[string]any{"type": "string", "enum": []string{"all", "overdue", "today", "upcoming"}, "default": "all", "description": "Which due bucket to list."},
 				"days":    map[string]any{"type": "integer", "minimum": 1, "maximum": maxDueDays, "default": defaultDueDays, "description": "Upcoming window in UTC days."},
 				"pages":   map[string]any{"type": "integer", "minimum": 1, "maximum": maxDueScanPages, "default": defaultDueScanPages, "description": "Maximum work package pages to scan."},
@@ -199,7 +205,7 @@ func validDueProjectValue(v string) error {
 	if v == "" || strings.TrimSpace(v) == "" {
 		return errors.New("project must be nonempty")
 	}
-	if utf8.RuneCountInString(v) > 200 || len(v) > 512 {
+	if utf8.RuneCountInString(v) > maxDueProjectChars {
 		return errors.New("project is too long")
 	}
 	for _, r := range v {

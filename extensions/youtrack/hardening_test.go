@@ -18,17 +18,115 @@ func TestReviewCreateStateMostCreateViewBackLongDescAndDraftID(t *testing.T) {
 	f := newFakeYouTrack(t)
 	a := f.app()
 
-	t.Run("review-create rejects description exceeding wire.StateMost", func(t *testing.T) {
+	t.Run("review-create trims optional fields and confirm-create succeeds", func(t *testing.T) {
+		before := len(f.creates)
+		summary := strings.Repeat("题", maxSummaryChars)
+		desc := strings.Repeat("详", 4800)
+		full := pageState{Mode: "review-create", ProjectID: "0-7", ProjectName: strings.Repeat("😀", 500), DraftID: "draft-trim", Skip: 200, FocusFilter: "recent", Summary: summary, Description: desc}
+		if len(ext.EncodeState(full)) <= wire.StateMost {
+			t.Fatalf("test setup full state is not over limit: %d", len(ext.EncodeState(full)))
+		}
+		core := pageState{Mode: "review-create", ProjectID: "0-7", DraftID: "draft-trim", Summary: summary, Description: desc}
+		if len(ext.EncodeState(core)) > wire.StateMost {
+			t.Fatalf("test setup core state is over limit: %d", len(ext.EncodeState(core)))
+		}
+		res, err := a.action(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{
+			Locale: "zh-Hans", UIVersion: 6, Action: "review-create",
+			State:  ext.EncodeState(pageState{Mode: "create", ProjectID: "0-7", ProjectName: strings.Repeat("😀", 500), DraftID: "draft-trim", Skip: 200, FocusFilter: "recent"}),
+			Values: map[string]string{"project_id": "0-7", "summary": summary, "description": desc},
+		}})
+		if err != nil || res == nil || res.View == nil {
+			t.Fatalf("review-create failed: %v %+v", err, res)
+		}
+		if err := wire.CheckView(res.View); err != nil {
+			t.Fatalf("review-create returned an invalid View: %v", err)
+		}
+		var st pageState
+		if err := json.Unmarshal([]byte(res.View.State), &st); err != nil {
+			t.Fatalf("decode review state: %v", err)
+		}
+		if st.Mode != "review-create" || st.ProjectID != "0-7" || st.DraftID != "draft-trim" || st.Summary != summary || st.Description != desc || st.ProjectName != "" {
+			t.Fatalf("trimmed review state = %+v (project name len=%d)", st, len([]rune(st.ProjectName)))
+		}
+		if len(res.View.State) > wire.StateMost {
+			t.Fatalf("trimmed review state exceeds limit: %d", len(res.View.State))
+		}
+		confirm, err := a.action(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{
+			Locale: "zh-Hans", UIVersion: 6, Action: "confirm-create", State: res.View.State,
+		}})
+		if err != nil || confirm == nil || !confirm.Pop {
+			t.Fatalf("confirm-create after trimming failed: %v %+v", err, confirm)
+		}
+		if len(f.creates) != before+1 {
+			t.Fatalf("creates = %d, want %d", len(f.creates), before+1)
+		}
+		if f.creates[before]["summary"] != summary || f.creates[before]["description"] != desc {
+			t.Fatalf("confirm-create sent changed draft: %+v", f.creates[before])
+		}
+	})
+
+	t.Run("review view fallback mounts only the safe back button", func(t *testing.T) {
+		v, err := a.page(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, pageState{
+			Mode: "review-create", ProjectID: "0-7", ProjectName: "Reading", DraftID: "draft-big",
+			Summary: strings.Repeat("题", maxSummaryChars), Description: strings.Repeat("详", maxDescriptionChars),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wire.CheckView(v); err != nil {
+			t.Fatal(err)
+		}
+		if v.State != "{}" {
+			t.Fatalf("oversized review view state = %q, want safe root {}", v.State)
+		}
+		var buttons []wire.Component
+		for _, item := range v.Sections[0].Items {
+			if item.Type != wire.ComponentButton {
+				continue
+			}
+			buttons = append(buttons, item)
+			if item.Action != nil && (item.Action.ID == "confirm-create" || item.Action.ID == "create") {
+				t.Fatalf("oversized review view mounted invalid button %q", item.Action.ID)
+			}
+		}
+		if len(buttons) != 1 || buttons[0].Action == nil || buttons[0].Action.ID != "back" {
+			t.Fatalf("oversized review view buttons = %+v, want only back", buttons)
+		}
+	})
+
+	t.Run("review-create rejects core draft exceeding wire.StateMost", func(t *testing.T) {
 		res, err := a.action(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{
 			Locale: "zh-Hans", UIVersion: 6, Action: "review-create",
 			State:  ext.EncodeState(pageState{Mode: "create", ProjectID: "0-7", ProjectName: "Reading", DraftID: "draft-big"}),
 			Values: map[string]string{"project_id": "0-7", "summary": "Big draft", "description": strings.Repeat("文", 6000)},
 		}})
-		if err == nil {
-			if res == nil || res.View == nil || wire.CheckView(res.View) != nil {
-				t.Fatalf("review-create returned an oversized View without error: %v", wire.CheckView(res.View))
+		if err == nil || !strings.Contains(err.Error(), "issue draft exceeds page state limit") {
+			t.Fatalf("oversized review-create err = %v res = %+v, want explicit page state limit error", err, res)
+		}
+	})
+
+	t.Run("create form keeps raw draft fields when state falls back to safe root", func(t *testing.T) {
+		desc := strings.Repeat("文", maxDescriptionChars)
+		v, err := a.page(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}}, pageState{
+			Mode: "create", ProjectID: "0-7", ProjectName: "Reading", DraftID: "draft-big", Summary: "Big draft", Description: desc,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wire.CheckView(v); err != nil {
+			t.Fatal(err)
+		}
+		if v.State != "{}" {
+			t.Fatalf("oversized create state = %q, want safe root {}", v.State)
+		}
+		fields := map[string]string{}
+		for _, item := range v.Sections[0].Items {
+			if item.Type == wire.ComponentField {
+				fields[item.Name] = item.Value
 			}
-			t.Fatal("expected error for >16KB review state")
+		}
+		if fields["project_id"] != "0-7" || fields["summary"] != "Big draft" || !strings.HasPrefix(fields["description"], "文") {
+			t.Fatalf("create form dropped raw draft fields: project=%q summary=%q descLen=%d", fields["project_id"], fields["summary"], len([]rune(fields["description"])))
 		}
 	})
 

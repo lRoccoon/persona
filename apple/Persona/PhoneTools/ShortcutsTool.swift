@@ -85,16 +85,32 @@ enum ShortcutsTool {
     /// The allowed shortcuts, kept on this phone (they name the user's own shortcuts; they change rarely).
     enum Allowlist {
         static let key = "phoneShortcuts.allowed"
+        static let cacheName = "phone-shortcuts-allowed"
+
+        static func load(defaults: UserDefaults = .standard, folder: URL? = nil) -> [Allowed] {
+            StateCacheMigration.loadOrMigrate(
+                cacheName: cacheName,
+                as: [Allowed].self,
+                legacyKeys: [key],
+                defaults: defaults,
+                folder: folder,
+                legacyDecoder: JSON.plainDecoder
+            ) ?? []
+        }
+
+        static func save(_ list: [Allowed], defaults: UserDefaults = .standard, folder: URL? = nil) {
+            StateCacheMigration.save(
+                list,
+                cacheName: cacheName,
+                legacyKeys: [key],
+                defaults: defaults,
+                folder: folder
+            )
+        }
 
         static var all: [Allowed] {
-            get {
-                guard let data = UserDefaults.standard.data(forKey: key),
-                      let list = try? JSONDecoder().decode([Allowed].self, from: data) else { return [] }
-                return list
-            }
-            set {
-                UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: key)
-            }
+            get { load() }
+            set { save(newValue) }
         }
 
         /// The allowed shortcut `name` names: exact first, then ignoring case and surrounding spaces.

@@ -174,8 +174,10 @@ func TestSidebarEnabledOptInLifecycle(t *testing.T) {
 	}{
 		{`{"op":"enable_page","page":"knowledge"}`, []any{"kb"}},
 		{`{"op":"enable_page","page":"settings"}`, []any{"kb", "settings"}},
-		{`{"op":"enable_page","page":"kb"}`, []any{"kb", "settings"}},
-		{`{"op":"disable_page","page":"knowledge"}`, []any{"settings"}},
+		{`{"op":"enable_page","page":"p:markets/watchlist"}`, []any{"kb", "settings", "p:markets/watchlist"}},
+		{`{"op":"enable_page","page":"kb"}`, []any{"kb", "settings", "p:markets/watchlist"}},
+		{`{"op":"disable_page","page":"knowledge"}`, []any{"settings", "p:markets/watchlist"}},
+		{`{"op":"disable_page","page":"p:markets/watchlist"}`, []any{"settings"}},
 		{`{"op":"disable_page","page":"settings"}`, []any{}},
 	} {
 		code, got := navigationCall(t, service, "PATCH", step.body, roleFull)

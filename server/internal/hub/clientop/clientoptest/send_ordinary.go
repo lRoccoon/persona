@@ -19,6 +19,35 @@ import (
 // uncertain outcome: a caller's cancellation or deadline is never evidence that the node skipped it.
 func CheckOrdinaryChannelSendUncertain(t *testing.T, connect func(*testing.T, rpc.Handler) func(context.Context, assistantwire.DeviceCall) (json.RawMessage, error)) {
 	t.Helper()
+	t.Run("plan continuation retains its mode and is delivered once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var writes atomic.Int32
+			call := connect(t, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+				if method != devicewire.MethodCall {
+					return map[string]any{}, nil
+				}
+				var forwarded devicewire.NodeCall
+				var input map[string]any
+				if json.Unmarshal(params, &forwarded) != nil || forwarded.Method != "session.send" ||
+					json.Unmarshal(forwarded.Params, &input) != nil || input["permission_mode"] != "plan" ||
+					input["client_msg_id"] != "turn-resume:read-only" || input["session_id"] != "plan-locked" {
+					return nil, errors.New("lost the plan continuation or its delivery identity")
+				}
+				writes.Add(1)
+				return map[string]any{"ok": true}, nil
+			})
+			req := assistantwire.DeviceCall{Device: "m1", Method: assistantwire.DeviceSessionSendOnce,
+				Params: json.RawMessage(`{"client_msg_id":"turn-resume:read-only","session_id":"plan-locked","text":"Resume","permission_mode":"plan"}`)}
+			for range 2 {
+				if _, err := call(t.Context(), req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if writes.Load() != 1 {
+				t.Fatalf("plan continuation sends = %d, want 1", writes.Load())
+			}
+		})
+	})
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

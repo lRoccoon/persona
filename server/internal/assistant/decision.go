@@ -209,12 +209,12 @@ func (s *Service) decisionBackground(ctx context.Context, t Todo) (*assistantwir
 	from := &assistantwire.TodoDecisionOrigin{Conversation: wireids.ConversationID(t.Origin), At: t.CreatedAt, ByAssistant: true}
 	here := s.settings(ctx)
 	leader := "" // a direction leader is known by its direction's name (the owner's, else its project's), not its chat's title
-	if d := s.directionOf(t.Origin); d != nil {
+	if d := s.directions().Of(t.Origin); d != nil {
 		pn, ok := map[string]string(nil), false
 		if d.Name == "" && d.Project != "" {
 			pn, ok = s.projectNames(ctx, d.Project)
 		}
-		leader = strings.TrimSpace(nameOf(d, "", pn, ok))
+		leader = strings.TrimSpace(d.ShownName("", pn, ok))
 	}
 	if t.Origin != "" && t.Origin == here.Main {
 		from.Main = true

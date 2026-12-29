@@ -135,11 +135,7 @@ struct RootView: View {
 
     // Keep the shell choice in a computed child view. Body has a direct, small witness, avoiding the opaque conditional
     // tree's View.Body resolution in the iOS 27 TestFlight crash after applying the template.
-    @ViewBuilder private var content: some View {
-        #if DEBUG || PERF_SIGNPOST
-        let _ = PerfTrace.body("RootView")
-        #endif
-        let readingTypeSize = model.textSize.applied(to: systemTypeSize)
+    private var rootPages: some View {
         Group {
             if let ref = model.pairingEngineMachine {
                 PairingEngineView(ref: ref)
@@ -182,6 +178,10 @@ struct RootView: View {
         .extensionSystemPresentation()
         // A new style, Theme Color or persona rebuilds the whole tree (tokens are static); the open tab and chat are remembered.
         .id(model.look)
+    }
+
+    private var rootWithNavigation: some View {
+        rootPages
         #if os(iOS)
         // The Agents page's New Session, presented here, above the shell / tabs swap: a fold or an unfold while it is open
         // builds the page again, and the sheet went with it, what was typed in it too (#2836). It still goes when something
@@ -210,6 +210,10 @@ struct RootView: View {
         .onChange(of: widthClass, initial: true) { _, now in if !isAway { activeWidthClass = now } }
         .onChange(of: isAway) { _, nowAway in if !nowAway { activeWidthClass = widthClass } }
         #endif
+    }
+
+    private var rootWithTreeProbes: some View {
+        rootWithNavigation
         #if DEBUG
         .task {
             let at = UserDefaults.standard.double(forKey: "swapTreeAt")
@@ -240,6 +244,11 @@ struct RootView: View {
         // LookBlink drives UIWindowScene overrides, so it only exists on iOS and visionOS.
         .task { await LookBlink.run() }
         #endif
+    }
+
+    private var styledRoot: some View {
+        let readingTypeSize = model.textSize.applied(to: systemTypeSize)
+        return rootWithTreeProbes
         .tint(Theme.accent)
         .fontDesign(model.style.fontDesign)
         // The interface stops at xxxLarge; reading content takes the chosen size on to AX5 (`readingContent()`).
@@ -258,6 +267,10 @@ struct RootView: View {
         // Persistent Demo Mode strip (#25136, Guideline 2.1(a)): labels the bundled sample data on every screen and
         // offers one-tap exit back to the pairing page. Demo Mode is only reachable from the unpaired WelcomeView.
         .modifier(DemoStripAbove(shown: model.isDemo))
+    }
+
+    private var rootWithWindowUpdates: some View {
+        styledRoot
         // Settings › Appearance › Light & Dark on this scene's window (and any other open one) as it first shows.
         .onAppear {
             model.colorScheme.apply()
@@ -280,6 +293,13 @@ struct RootView: View {
         #if DEBUG || PERF_SIGNPOST
         .task { MainThreadWatchdog.shared.start() }
         #endif
+    }
+
+    @ViewBuilder private var content: some View {
+        #if DEBUG || PERF_SIGNPOST
+        let _ = PerfTrace.body("RootView")
+        #endif
+        rootWithWindowUpdates
         #if DEBUG
         .overlay(alignment: .bottomTrailing) { PerfCountProbe() }
         .overlay(alignment: .topLeading) { RootDebugStateOverlay() }

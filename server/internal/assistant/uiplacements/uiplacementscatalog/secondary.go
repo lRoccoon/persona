@@ -292,7 +292,7 @@ func secondaryPageRegionDecls() []regionDecl {
 		{
 			id: "core/settings.assistant-migration", domain: "secondary", countRule: CountRuleNone,
 			entries: []entryDecl{
-				webEntry("core/assistant-migration", hidden),
+				hostedEntry("core/assistant-migration", hidden, "web", "ios"),
 			},
 		},
 		{

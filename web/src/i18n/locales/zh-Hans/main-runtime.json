@@ -1,6 +1,5 @@
 {
   "main": "主对话",
-  "not_started": "主对话尚未启动",
   "starting": "主对话 · 启动中…",
   "running": "运行中",
   "proxy": "经 {name} 接入",

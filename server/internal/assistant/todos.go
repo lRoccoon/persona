@@ -922,14 +922,9 @@ func (s *Service) insertTodo(ctx context.Context, row db.TodoRow, bindings ...*r
 			}
 		}
 		out, err = s.insertPiece(ctx, row, bindings...)
-	} else if row.Responsible != nil && row.Responsible.Kind == db.ResponsibleSession && row.Responsible.SessionID != "" {
-		if err := s.lockTodoWritingWithIdleFence(ctx, row.Responsible.MachineID, row.Responsible.SessionID); err != nil {
-			return Todo{}, err
-		}
+	} else if err = s.lockTodoWritingFor(ctx, row.Responsible); err == nil {
 		out, err = s.putNewTodo(ctx, row, bindings...)
 		s.todos.writing.Unlock()
-	} else {
-		out, err = s.putNewTodo(ctx, row, bindings...)
 	}
 	if err != nil {
 		return Todo{}, err
@@ -939,18 +934,22 @@ func (s *Service) insertTodo(ctx context.Context, row db.TodoRow, bindings ...*r
 	return out, nil
 }
 
+func (s *Service) lockTodoWritingFor(ctx context.Context, r *db.TodoResponsible) error {
+	if r != nil && r.Kind == db.ResponsibleSession && r.SessionID != "" {
+		return s.lockTodoWritingWithIdleFence(ctx, r.MachineID, r.SessionID)
+	}
+	s.todos.writing.Lock()
+	return nil
+}
+
 // insertPiece is putNewTodo for a piece of a request: its links checked again and the row stored with todoBook.writing
 // held, as editTodo writes them (todo_pieces.go).
 func (s *Service) insertPiece(ctx context.Context, row db.TodoRow, bindings ...*repository.CreateBindings) (Todo, error) {
 	if f := s.pieceWriteHook; f != nil {
 		f(row.ID)
 	}
-	if row.Responsible != nil && row.Responsible.Kind == db.ResponsibleSession && row.Responsible.SessionID != "" {
-		if err := s.lockTodoWritingWithIdleFence(ctx, row.Responsible.MachineID, row.Responsible.SessionID); err != nil {
-			return Todo{}, err
-		}
-	} else {
-		s.todos.writing.Lock()
+	if err := s.lockTodoWritingFor(ctx, row.Responsible); err != nil {
+		return Todo{}, err
 	}
 	defer s.todos.writing.Unlock()
 	e, err := s.recheckPieces("", db.TodoEdit{PartOf: &row.PartOf, After: &row.After})
@@ -2502,7 +2501,7 @@ func (s *Service) linkTodoAgentMembership(ctx context.Context, todoID, mid, sid,
 	}
 	// Linking an agent session to a task can change which to-do owns its cards/supervisor. Advance the ownership
 	// generation so an in-flight card migration re-resolves instead of committing a stale route.
-	s.bumpCardOwnershipGen()
+	s.fleet.cards.ChangeOwnership()
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)
 	// A plan-created pipeline waits for its Agent: this is where its current stage's prompt goes out.

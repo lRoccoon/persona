@@ -585,3 +585,56 @@ func TestCodeExecOutputCapAndGuestRefusal(t *testing.T) {
 		t.Fatalf("expected isError=true for guest, got %+v", guestAns)
 	}
 }
+
+func TestCodeExecKBSearchDefaults(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	t.Setenv("PERSONA_GUEST", "")
+	t.Setenv("PERSONA_TOOL_SET", "")
+	orig := dialNode
+	t.Cleanup(func() { dialNode = orig })
+	const header = `{"semantic_results":[{"text":"Tuesday"}]}`
+	const text = header + "\nArchive hit"
+	dialNode = func(_ context.Context, req any) ([]byte, error) {
+		m := req.(map[string]any)
+		if m["kind"] == "mcp.tools" {
+			return json.Marshal(assistantwire.MCPLocalToolsReply{MCPToolsReply: assistantwire.MCPToolsReply{
+				CodeMode: true, Tools: []proto.Tool{{Name: "kb_search", Access: proto.ToolAccessRead}},
+			}})
+		}
+		var args struct {
+			Query, Format string
+			Limit         int
+		}
+		if err := json.Unmarshal(m["args"].(json.RawMessage), &args); err != nil {
+			return nil, err
+		}
+		if m["name"] != "kb_search" || args.Query != "delivery" || args.Limit != 2 {
+			return nil, fmt.Errorf("unexpected search arguments")
+		}
+		if args.Format == "structured" {
+			return json.Marshal(proto.TextResult(header, false))
+		}
+		return json.Marshal(proto.TextResult(text, false))
+	}
+	direct, _, err := invokeTool(t.Context(), toolInvokeParams{Name: "kb_search", Arguments: json.RawMessage(`{"query":"delivery","limit":2}`)})
+	if err != nil || extractToolResultText(direct) != text {
+		t.Fatalf("direct default changed: %v", err)
+	}
+	script := `
+		const q = {query:"delivery", limit:2};
+		const batch = [{tool:"kb_search", args:q}];
+		for (const r of [tools.kb_search(q), tools.call("kb_search", q), await tools.async.kb_search(q),
+			(await tools.parallel(batch))[0], (await tools.batch(batch))[0]]) {
+			let d=r.data??r;
+			if(typeof d==="string") try{d=JSON.parse(d)}catch(e){}
+			if (d.semantic_results?.[0]?.text !== "Tuesday") throw Error("missing memory");
+		}
+		const text = tools.kb_search({...q, format:"text"});
+		if (text !== args.expected) throw Error("explicit text changed");
+		return "verified";`
+	raw, _ := json.Marshal(map[string]any{"code": script, "args": map[string]string{"expected": text}})
+	result, rpcErr := handleCodeExecCall(t.Context(), raw, "test")
+	if rpcErr != nil || result["isError"] != false || !strings.Contains(fmt.Sprint(result["content"]), "verified") {
+		t.Fatalf("code_exec: %v %v", rpcErr, result)
+	}
+}

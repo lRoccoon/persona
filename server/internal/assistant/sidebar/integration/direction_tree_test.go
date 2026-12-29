@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -724,6 +725,183 @@ func TestDirectionTreeCarriedStepRecheckAndCurrentParity(t *testing.T) {
 	}](t, svc, "/api/v1/todos")
 	if todosResp.Counts.NeedsYou != 1 {
 		t.Fatalf("todos counts.needs_you = %d, want 1 (matching dir-a=1 + dir-b=0)", todosResp.Counts.NeedsYou)
+	}
+}
+
+func TestDirectionTreeOmitsArchivedAndDeletedAgents(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	store := newDirectionTreeStore(t, assistant.Settings{
+		MachineID: "box", MainMachineID: "box", Main: "main", Leaders: []string{"dir-a"},
+	})
+	store.todos = []db.TodoRow{
+		{ID: "t-archived", Title: "Archived worker task", Origin: "dir-a", DirectionID: "dir-a", DirectionStored: true, CreatedAt: now, UpdatedAt: now},
+		{ID: "t-deleted", Title: "Deleted worker task", Origin: "dir-a", DirectionID: "dir-a", DirectionStored: true, CreatedAt: now, UpdatedAt: now},
+		{ID: "t-offline", Title: "Offline computer task", Origin: "dir-a", DirectionID: "dir-a", DirectionStored: true, CreatedAt: now, UpdatedAt: now},
+		{ID: "t-leader", Title: "Archived leader task", Origin: "dir-a", DirectionID: "dir-a", DirectionStored: true, CreatedAt: now, UpdatedAt: now},
+		{ID: "t-worker", Title: "Worker under archived leader", Origin: "dir-a", DirectionID: "dir-a", DirectionStored: true, CreatedAt: now, UpdatedAt: now},
+	}
+	store.supervision = []db.TodoSupervisionRow{
+		{TodoID: "t-archived", Supervisor: "dir-a", SupervisorSource: "plan", State: "needs_user", UpdatedAt: now},
+		{TodoID: "t-deleted", Supervisor: "dir-a", SupervisorSource: "plan", State: "needs_user", UpdatedAt: now},
+		{TodoID: "t-offline", Supervisor: "dir-a", SupervisorSource: "plan", State: "working", UpdatedAt: now},
+		{TodoID: "t-leader", Supervisor: "dir-a", SupervisorSource: "plan", State: "working", UpdatedAt: now},
+		{TodoID: "t-worker", Supervisor: "box/s-leader", SupervisorSource: "plan", State: "working", UpdatedAt: now},
+	}
+	store.agents = []db.TodoAgentRow{
+		{TodoID: "t-archived", MachineID: "box", SessionID: "s-archived", Title: "Archived worker", Agent: "claude", LinkedAt: now},
+		{TodoID: "t-archived", MachineID: "box", SessionID: "s-spawned", Title: "Live child", Agent: "claude", Source: "spawned", Via: "box/s-archived", LinkedAt: now},
+		{TodoID: "t-deleted", MachineID: "box", SessionID: "s-deleted", Title: "Deleted worker", Agent: "claude", LinkedAt: now},
+		{TodoID: "t-offline", MachineID: "offline-box", SessionID: "s-offline", Title: "Offline worker", Agent: "claude", LinkedAt: now},
+		{TodoID: "t-leader", MachineID: "box", SessionID: "s-leader", Title: "Leader agent", Agent: "claude", Source: "leader", LinkedAt: now},
+		{TodoID: "t-worker", MachineID: "box", SessionID: "s-live-worker", Title: "Live worker", Agent: "claude", Source: "worker", Via: "t-leader", LinkedAt: now},
+	}
+
+	deletedRow := proto.Session{MachineID: "box", SessionID: "s-deleted", Title: "Deleted worker", Status: proto.StatusIdle, State: proto.StateIdle}
+	deletedRow.SetDeleted(true)
+	h := &directionTreeHub{hub: &hub{}, rowsByMachine: map[string][]proto.Session{
+		"box": {
+			{MachineID: "box", SessionID: "main", Assistant: true, Title: "Main"},
+			{MachineID: "box", SessionID: "dir-a", Assistant: true, Title: "Dir A"},
+			{MachineID: "box", SessionID: "s-archived", Title: "Archived worker", Status: proto.StatusIdle, State: proto.StateIdle, Archived: true},
+			{MachineID: "box", SessionID: "s-spawned", Title: "Live child", Status: proto.StatusWorking, State: proto.StateWorking},
+			deletedRow,
+			{MachineID: "box", SessionID: "s-leader", Title: "Leader agent", Status: proto.StatusIdle, State: proto.StateIdle, Archived: true},
+			{MachineID: "box", SessionID: "s-live-worker", Title: "Live worker", Status: proto.StatusWorking, State: proto.StateWorking},
+		},
+	}}
+	svc := newDirectionTreeService(t, store, h)
+	tree := directionTreeGET[struct {
+		Directions []directionTreeNode `json:"directions"`
+	}](t, svc, conversationTreePath)
+
+	var dirA directionTreeNode
+	for _, d := range tree.Directions {
+		if d.ID == "dir-a" {
+			dirA = d
+		}
+	}
+	agentsByTask := map[string][]string{}
+	for _, tk := range dirA.Tasks {
+		ids := make([]string, 0, len(tk.Agents))
+		for _, ag := range tk.Agents {
+			ids = append(ids, ag.SessionID)
+		}
+		agentsByTask[tk.ID] = ids
+	}
+
+	// Archived parent omitted while its live spawned child promotes cleanly.
+	if got := agentsByTask["t-archived"]; !slices.Equal(got, []string{"s-spawned"}) {
+		t.Fatalf("t-archived agents = %v, want [s-spawned]", got)
+	}
+	// Deleted worker omitted while the open task row itself remains tracked.
+	if got, ok := agentsByTask["t-deleted"]; !ok || len(got) != 0 {
+		t.Fatalf("t-deleted agents = (ok=%v, %v), want empty slice on open task", ok, got)
+	}
+	// Unarchived/undeleted worker on an offline machine stays visible.
+	if got := agentsByTask["t-offline"]; !slices.Equal(got, []string{"s-offline"}) {
+		t.Fatalf("t-offline agents = %v, want [s-offline]", got)
+	}
+	// Archiving a leader agent omits the leader from t-leader and keeps t-worker visible at top level.
+	if got, ok := agentsByTask["t-leader"]; !ok || len(got) != 0 {
+		t.Fatalf("t-leader agents = (ok=%v, %v), want empty slice", ok, got)
+	}
+	if got := agentsByTask["t-worker"]; !slices.Equal(got, []string{"s-live-worker"}) {
+		t.Fatalf("t-worker agents = %v, want [s-live-worker] promoted to top level", got)
+	}
+}
+
+func TestDirectionTreeRefreshesOnLiveAgentArchiveUnarchiveAndHubDeletion(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	store := newDirectionTreeStore(t, assistant.Settings{
+		MachineID: "box", MainMachineID: "box", Main: "main", Leaders: []string{"dir-a"},
+	})
+	store.todos = []db.TodoRow{
+		{ID: "t-one", Title: "Needs decision", Origin: "dir-a", DirectionID: "dir-a", DirectionStored: true, CreatedAt: now, UpdatedAt: now},
+	}
+	store.supervision = []db.TodoSupervisionRow{
+		{TodoID: "t-one", Supervisor: "dir-a", SupervisorSource: "plan", State: "needs_user", UpdatedAt: now},
+	}
+	store.agents = []db.TodoAgentRow{
+		{TodoID: "t-one", MachineID: "box", SessionID: "w-1", Title: "Worker 1", Agent: "claude", LinkedAt: now},
+	}
+	d := &inventory{Devices: devices.New(devices.Options{}), rows: map[string][]proto.Session{
+		"box": {
+			{MachineID: "box", SessionID: "main", Assistant: true, Title: "Main"},
+			{MachineID: "box", SessionID: "dir-a", Assistant: true, Title: "Dir A"},
+			{MachineID: "box", SessionID: "w-1", Title: "Worker 1", Agent: "claude", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now.Add(-time.Minute)},
+		},
+	}}
+	svc := assistant.New(assistant.Options{
+		ID: "assistant", Hub: &hub{}, Devices: d, Store: func() assistant.Store { return store }, Modules: []modapi.Module{},
+	})
+
+	agentIDs := func() []string {
+		tree := directionTreeGET[struct {
+			Directions []directionTreeNode `json:"directions"`
+		}](t, svc, conversationTreePath)
+		for _, dir := range tree.Directions {
+			if dir.ID == "dir-a" && len(dir.Tasks) == 1 {
+				out := make([]string, 0, len(dir.Tasks[0].Agents))
+				for _, ag := range dir.Tasks[0].Agents {
+					out = append(out, ag.SessionID)
+				}
+				return out
+			}
+		}
+		return nil
+	}
+
+	if got := agentIDs(); !slices.Equal(got, []string{"w-1"}) {
+		t.Fatalf("initial agents = %v, want [w-1]", got)
+	}
+
+	// Archive w-1 through the real HTTP endpoint -> direction tree omits it.
+	archiveReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sessions/box/w-1/archive", nil)
+	archiveReq.Header.Set(assistant.RoleHeader, "full")
+	archiveRec := httptest.NewRecorder()
+	svc.ServeHTTP(archiveRec, archiveReq)
+	if archiveRec.Code != http.StatusOK {
+		t.Fatalf("archive w-1: %d %s", archiveRec.Code, archiveRec.Body.String())
+	}
+	if got := agentIDs(); len(got) != 0 {
+		t.Fatalf("agents after archive = %v, want empty", got)
+	}
+
+	// Unarchive w-1 -> direction tree restores it.
+	unarchiveReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sessions/box/w-1/unarchive", nil)
+	unarchiveReq.Header.Set(assistant.RoleHeader, "full")
+	unarchiveRec := httptest.NewRecorder()
+	svc.ServeHTTP(unarchiveRec, unarchiveReq)
+	if unarchiveRec.Code != http.StatusOK {
+		t.Fatalf("unarchive w-1: %d %s", unarchiveRec.Code, unarchiveRec.Body.String())
+	}
+	if got := agentIDs(); !slices.Equal(got, []string{"w-1"}) {
+		t.Fatalf("agents after unarchive = %v, want [w-1]", got)
+	}
+
+	// Hub-delete w-1 via fleet.deleted_sessions (after unarchive) -> direction tree omits it even though w-1 stays linked on the todo.
+	deletedAt := time.Now().UTC().Add(time.Second)
+	delParams, err := json.Marshal(assistantwire.FleetDeletedSessions{
+		Deleted: &assistantwire.DeletedSessions{
+			Sessions: []assistantwire.DeletedSession{{MachineID: "box", SessionID: "w-1", DeletedAt: deletedAt}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.FleetEvent(t.Context(), assistantwire.EventDeletedSessions, delParams)
+	if got := agentIDs(); len(got) != 0 {
+		t.Fatalf("agents after hub deletion = %v, want empty", got)
+	}
+
+	// New activity after deletion revives w-1 in the direction tree.
+	d.mu.Lock()
+	d.rows["box"][2].UpdatedAt = deletedAt.Add(time.Minute)
+	revived := slices.Clone(d.rows["box"])
+	d.mu.Unlock()
+	svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "box", Sessions: revived})
+	if got := agentIDs(); !slices.Equal(got, []string{"w-1"}) {
+		t.Fatalf("agents after revival = %v, want [w-1]", got)
 	}
 }
 

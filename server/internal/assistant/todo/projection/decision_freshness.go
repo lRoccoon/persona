@@ -18,6 +18,24 @@ func (f *Facts) ownNeedsAttention(view assistantwire.TodoSummary) bool {
 	return f.needsAttentionAsks(view, true)
 }
 
+func (f *Facts) ownIndependentAttention(view assistantwire.TodoSummary) bool {
+	if f.Quiet || view.Section != assistantwire.TodoListSectionNeedsYou {
+		return false
+	}
+	if f.Delivery != nil && f.Delivery.Owner {
+		return true
+	}
+	for _, ask := range view.Asks {
+		if strings.HasPrefix(ask.ID, "step:") {
+			continue
+		}
+		if ask.Kind != assistantwire.OwnerAskKindDecision || ask.Home != assistantwire.OwnerAskHomeTodo {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *Facts) needsAttentionAsks(view assistantwire.TodoSummary, ownOnly bool) bool {
 	if f.Quiet || view.Section != assistantwire.TodoListSectionNeedsYou {
 		return false
@@ -71,7 +89,10 @@ func RowAttention(list []Facts, views []assistantwire.TodoSummary) (needsAttenti
 			if v.Line != nil {
 				_, stepLed = v.Line.Args["step"]
 			}
-			ownAlerts := !stepLed && f.ownNeedsAttention(v)
+			ownAlerts := f.ownNeedsAttention(v)
+			if stepLed {
+				ownAlerts = f.ownIndependentAttention(v)
+			}
 			childAlerts := false
 			childRecheck := false
 			for _, ci := range stepChildren {

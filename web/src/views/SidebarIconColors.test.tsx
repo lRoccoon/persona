@@ -57,7 +57,7 @@ function DrawerPages({ active = "home" }: { active?: string }) {
 beforeEach(() => {
   optInModules("health");
   localStorage.clear();
-  restoreLocalEnabledNavPages(["home", "inbox", "health", "todos", "routines", "kb", "machines", "settings"]);
+  restoreLocalEnabledNavPages(["home", "inbox", "health", "todos", "routines", "kb", "machines", "settings", "p:example-garden/garden", "p:example-notes/notes", "p:example-odd/odd"]);
   // More open, so the pages waiting under it (Health, the extensions' pages) are drawn, in the list and on the rail
   localStorage.setItem("fold:pages:more", "0");
   setSidebarCollapsed(false);

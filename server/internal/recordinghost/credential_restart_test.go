@@ -24,17 +24,19 @@ func serveCredentialChildForTest() {
 		}}})
 }
 
-// procInstances reads the generation off a real supervised process.
-type procInstances struct {
-	credInstances
+// procHost is a host with one real supervised process.
+type procHost struct {
+	fakeHost
 	proc atomic.Pointer[host.Proc]
 }
 
-func (p *procInstances) InstanceGeneration(string) uint64 {
-	if proc := p.proc.Load(); proc != nil {
-		return proc.Generation()
+func (h *procHost) Instance(string) host.Instance { return h }
+
+func (h *procHost) Program() host.Program {
+	if proc := h.proc.Load(); proc != nil {
+		return proc
 	}
-	return 0
+	return nil
 }
 
 // A program that crashes comes back as another run: it gets a new token, and nobody can read one as the old run.
@@ -43,7 +45,7 @@ func TestCredentialRebindsAfterTheProgramCrashes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instances := &procInstances{}
+	instances := &procHost{}
 	svc := New(moduleID, shortTempDir(t), WithInstances(instances), WithLogf(t.Logf))
 	spec := host.Spec{ID: moduleID, Name: moduleID, Command: self, RPC: true, Startup: true, Env: []string{"PERSONA_TEST_PLUGIN=credential"},
 		Init: func(context.Context) (extension.InitializeParams, error) {
@@ -65,7 +67,7 @@ func TestCredentialRebindsAfterTheProgramCrashes(t *testing.T) {
 				if err := proc.Call(ctx, "test.token", nil, &held); err != nil {
 					t.Fatal(err)
 				}
-				if _, token, ok := svc.RunCredential(moduleID, generation); !ok || token == "" || token != held {
+				if _, token, ok := svc.runCredential(moduleID, generation); !ok || token == "" || token != held {
 					t.Fatalf("generation %d: the host serves token %q (%v), its program holds %q", generation, token, ok, held)
 				}
 				return generation, held
@@ -86,7 +88,7 @@ func TestCredentialRebindsAfterTheProgramCrashes(t *testing.T) {
 	if current == old {
 		t.Error("the new run kept the crashed run's token")
 	}
-	if _, _, ok := svc.RunCredential(moduleID, first); ok {
+	if _, _, ok := svc.runCredential(moduleID, first); ok {
 		t.Errorf("generation %d still reads a token while %d runs", first, second)
 	}
 }

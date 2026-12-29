@@ -63,5 +63,13 @@
   "env_no": "なし",
   "env_none": "検出されません",
   "env_path_show": "検索PATHを表示（{count}件）",
-  "env_path_hide": "検索PATHを隠す"
+  "env_path_hide": "検索PATHを隠す",
+  "cli_install": "インストール",
+  "cli_installing": "インストール中…",
+  "cli_retry_install": "再試行",
+  "cli_installed_notice": "インストールしました。ツールチェーンを更新中…",
+  "cli_install_failed": "インストール失敗：{error}",
+  "cli_install_old_node": "このコンピューターの Persona は自動インストールにまだ対応していません。更新するか手動でインストールしてください。",
+  "cli_install_old_hub": "この Persona サーバーは Agent CLI の自動インストールにまだ対応していません。",
+  "cli_install_forbidden": "Agent CLI のインストールにはフルデバイス権限が必要です。"
 }

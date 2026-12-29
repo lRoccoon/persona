@@ -88,10 +88,10 @@ func (s *Service) autoFreshRotates(ctx context.Context, machine string, sid stri
 	return err == nil && policy.Enabled() && policy.AllowsSession(sid, isMainSession(v, machine, sid), s.supervisionRoleOf(ctx, sid).IsLeader())
 }
 
-// autoFreshTargetMachine leaves out an outside or ended direction (directionOf), else asks directionMachine, which
+// autoFreshTargetMachine leaves out an outside or ended direction, else asks directionMachine, which
 // answers the main conversation's route machine for the main conversation.
 func (s *Service) autoFreshTargetMachine(ctx context.Context, sid string) string {
-	if d := s.directionOf(sid); d != nil && (d.Outside != nil || d.EndedAt != nil) {
+	if d := s.directions().Of(sid); d != nil && (d.Outside != nil || d.EndedAt != nil) {
 		return ""
 	}
 	return s.directionMachineNow(ctx, sid)

@@ -59,7 +59,7 @@ struct APIErrorCard: View {
 
     /// Its top is its header: opening or closing keeps it there in the chat (`ChatPin`).
     var body: some View {
-        Group { if AppStyle.current.usesBeautifulUI { taskRow } else { content } }.chatPinned(pinKey)
+        StyleAdaptiveView { taskRow } plain: { content }.chatPinned(pinKey)
     }
 
     @ViewBuilder private var content: some View {

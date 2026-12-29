@@ -11,6 +11,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -107,12 +108,11 @@ func TestWaitingApprovalExpiresAfterTheWaitingWindow(t *testing.T) {
 		if got := len(ft.s.pendingInteractions()); got != 1 {
 			t.Fatalf("the waiting card ended before its waiting window: pending=%d", got)
 		}
-		ft.s.fleet.mu.Lock()
-		p := ft.s.fleet.interactions["ix_waiting_expiry"]
-		ft.s.fleet.mu.Unlock()
-		if p == nil {
+		p := cardbooktest.Pending(t, &ft.s.fleet.cards, "ix_waiting_expiry")
+		if !ft.s.fleet.cards.IsApproval(p) {
 			t.Fatal("the waiting card has no prepared state")
 		}
+		waiting, _ := ft.s.fleet.cards.View("ix_waiting_expiry")
 		elapse(200 * time.Millisecond)
 		ft.waitPending(0)
 		result := waitApprovalResult(t, ft, "ix_waiting_expiry")
@@ -121,7 +121,7 @@ func TestWaitingApprovalExpiresAfterTheWaitingWindow(t *testing.T) {
 				t.Errorf("terminal result = %q, want %q", result, want)
 			}
 		}
-		clarifyFlow.ExpirePrepared(clarifyPortFor(ft.s), p) // a repeated timer is not another terminal result
+		clarifyFlow.WaitOver(resolvePortFor(ft.s), p, waiting.PreparedGen()) // a repeated timer is not another terminal result
 		ft.s.approvals.DeliverResults(journalPort(ft.s))
 		waitApprovalResult(t, ft, "ix_waiting_expiry")
 	})

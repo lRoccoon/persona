@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/mainchat"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -134,11 +135,7 @@ func TestMainAutoRotateGates(t *testing.T) {
 				row.MachineID: {{SessionID: row.SessionID}}, "side-machine": {child},
 			}, nil)
 			s.fleet.foldMu.Unlock()
-			s.fleet.mu.Lock()
-			s.fleet.interactions = map[string]*pending{
-				"approval": {ix: proto.Interaction{ID: "approval", Kind: proto.IxPermission, MachineID: "side-machine", SessionID: "side"}},
-			}
-			s.fleet.mu.Unlock()
+			pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "approval", Kind: proto.IxPermission, MachineID: "side-machine", SessionID: "side"}})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

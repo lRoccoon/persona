@@ -110,5 +110,11 @@
   "restore_all_launchers": "恢复全部隐藏项",
   "direct_api": "直接 API",
   "direct_api_badge": "API",
-  "not_logged_in": "未登录"
+  "not_logged_in": "未登录",
+  "empty_claude_missing_title": "本机尚未安装 Claude Code",
+  "empty_claude_missing_body": "连接一个第三方模型供应商（API Key），或在电脑上安装 Claude Code 即可开始使用。",
+  "empty_no_channel_title": "尚未配置可用模型",
+  "empty_no_channel_body": "添加一个模型供应商（API Key）后即可在这里选择并切换模型。",
+  "configure_api_key": "配置模型（API Key）",
+  "install_claude_hint": "如需使用本地 Claude Code，请在终端运行 curl -fsSL https://claude.ai/install.sh | bash 安装。"
 }

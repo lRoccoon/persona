@@ -3,6 +3,7 @@ package models
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -818,20 +819,22 @@ func (c *Component) MachineLauncherRoutes() {
 		}
 		ctx = c.host.WithRequestDeviceMemo(ctx)
 		mid := r.PathValue("mid")
-		if _, ok := c.host.Device(ctx, mid); !ok {
+		d, ok := c.host.Device(ctx, mid)
+		if !ok {
 			apierr.Write(w, http.StatusNotFound, ErrUnknownMachine)
 			return
 		}
 		if host := r.URL.Query().Get("host"); launcherPurpose(ctx) == "" && (host == "agy" || proto.IsEngineHost(host)) {
 			ctx = context.WithValue(ctx, LauncherModelHostKey{}, host)
 		}
-		res, err := c.AskLauncherModels(ctx, mid, r.PathValue("name"), refresh)
+		name := r.PathValue("name")
+		res, err := c.AskLauncherModels(ctx, mid, name, refresh)
 		if err != nil {
-			writeLauncherModelsErr(w, err)
+			writeLauncherModelsErrFor(w, textfmt.FirstNonEmpty(d.Name, mid), name, err)
 			return
 		}
-		models := c.WithCustomModels(ctx, mid, r.PathValue("name"), res)
-		limits, pending := c.LauncherModelQuotaView(ctx, mid, r.PathValue("name"), models)
+		models := c.WithCustomModels(ctx, mid, name, res)
+		limits, pending := c.LauncherModelQuotaView(ctx, mid, name, models)
 		apierr.WriteJSON(w, struct {
 			proto.LauncherModels
 			UnavailableModels  map[string]*time.Time `json:"unavailable_models,omitempty"`
@@ -936,7 +939,11 @@ func (c *Component) providerModels(w http.ResponseWriter, r *http.Request) {
 			writeExtensionModelCatalogError(w, http.StatusBadGateway)
 			return
 		}
-		writeLauncherModelsErr(w, err)
+		machineName := machine
+		if d, ok := c.host.Device(ctx, machine); ok {
+			machineName = textfmt.FirstNonEmpty(d.Name, machine)
+		}
+		writeLauncherModelsErrFor(w, machineName, name, err)
 		return
 	}
 	if extension {
@@ -952,6 +959,10 @@ func (c *Component) providerModels(w http.ResponseWriter, r *http.Request) {
 // writeLauncherModelsErr answers a failed /model list: a node too old to list them is 404 like an older hub (the apps
 // leave the picker out instead of offering a retry that cannot work).
 func writeLauncherModelsErr(w http.ResponseWriter, err error) {
+	writeLauncherModelsErrFor(w, "", "", err)
+}
+
+func writeLauncherModelsErrFor(w http.ResponseWriter, machineName, launcher string, err error) {
 	if strings.HasPrefix(err.Error(), "unknown method") {
 		apierr.WriteCode(w, http.StatusNotFound, proto.CodeNodeOutdated, i18n.Err("assistant-models_launchers.err_node_outdated"))
 		return
@@ -964,12 +975,45 @@ func writeLauncherModelsErr(w http.ResponseWriter, err error) {
 			apierr.WriteBody(w, http.StatusBadGateway, body)
 			return
 		}
+		if launcherModelClaudeMissing(re.Message) {
+			fields := map[string]string{"delivered": "none"}
+			if launcher != "" {
+				fields["launcher"] = launcher
+			}
+			data, _ := json.Marshal(fields)
+			err = &rpc.Error{Code: proto.CodeClaudeMissing, Message: re.Message, Data: data}
+		}
 	}
 	if IsLauncherQueryReconnecting(err) {
-		apierr.Call(w, ReconnectingLauncherError(err))
+		apierr.Call(w, ReconnectingLauncherErrorOn(machineName, err))
 		return
 	}
+	if machineName != "" {
+		err = apierr.OnMachine(err, machineName)
+	}
 	apierr.Call(w, err)
+}
+
+// launcherModelClaudeMissing recognizes uncoded claude-not-found messages returned by older nodes during
+// launchers.models discovery (e.g. `claude 没有给出模型列表：unexpected EOF（zsh:1: command not found: claude）` or
+// `personad launch: claude not found in PATH ...`), so the hub maps them to structured claude_missing instead of 502.
+func launcherModelClaudeMissing(message string) bool {
+	if strings.Contains(message, "claude not found in PATH") {
+		return true
+	}
+	for _, needle := range []string{
+		"command not found: claude",
+		": claude: command not found",
+		"claude: command not found",
+		"Unknown command: claude",
+		"Unknown command 'claude'",
+		": claude: not found",
+	} {
+		if strings.Contains(message, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // Older companions report these failures as text. Keep arbitrary CLI output out of the picker.

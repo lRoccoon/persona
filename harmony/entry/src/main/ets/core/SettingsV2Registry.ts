@@ -149,6 +149,7 @@ export interface SettingsV2DeviceState {
   alerts?: boolean;
   sshEnabled?: boolean;
   composerSettingsActive?: boolean;
+  phoneChatsEnabled?: boolean;
 }
 
 export interface SettingsV2HubUpdatePayload {
@@ -379,7 +380,7 @@ const ENTRIES: SettingsV2EntryMeta[] = [
 
   // System > Labs (single-entry category routing directly to 'labs')
   { id: 'labs', category: 'labs', titleKey: 'labs_title', assistantScoped: false, requiresPairedHub: true,
-    searchTerms: ['labs', 'experimental', 'settings preview', '实验室', '实验', 'ラボ'] }
+    searchTerms: ['labs', 'experimental', 'settings preview', 'chats first', '对话优先', 'チャットを優先', '实验室', '实验', 'ラボ'] }
 ];
 
 function identityTranslator(key: string): string {
@@ -733,7 +734,8 @@ export function modifiedSettingsV2Categories(
   if (ast.agents_highlights === true ||
       ast.timeline_highlights === true ||
       ast.intelligent_ui_v1 === true ||
-      ast.owner_words_triage_enabled === true) {
+      ast.owner_words_triage_enabled === true ||
+      dev.phoneChatsEnabled === true) {
     result.add('labs');
   }
 

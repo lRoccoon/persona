@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance/acceptancetest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -82,9 +84,9 @@ func testPureCoreDirection(t *testing.T) {
 		t.Fatalf("North Star reported a rate without direction records: %s", w.Body)
 	}
 	mustDo(t, st.CreateOutsideDirection(ctx, outside, db.OutsideDirection{}, map[string]any{
-		directionsKey: map[string]*direction{
-			outside: {Name: "Release", By: directionByUser, At: now},
-			leader:  {Name: "Platform", By: directionByUser, At: now},
+		settings.DirectionsKey: map[string]*directionowner.Direction{
+			outside: {Name: "Release", By: directionowner.ByUser, At: now},
+			leader:  {Name: "Platform", By: directionowner.ByUser, At: now},
 		},
 	}))
 	mustDo(t, st.CreateTodo(ctx, db.TodoRow{ID: filed, Title: "Check the release", DirectionID: outside, ItemType: db.ItemTypeTask, CreatedAt: now, UpdatedAt: now}))

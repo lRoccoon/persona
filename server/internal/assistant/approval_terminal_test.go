@@ -13,8 +13,11 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
-	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/larkhost"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -257,7 +260,7 @@ func TestUnansweredPreparedSnapshotsDoNotOwnItsLifecycle(t *testing.T) {
 	}
 	ft.s.askOnPhone(nil)
 
-	if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
+	if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
 		t.Fatalf("the snapshot watcher cancelled the original prepared card: %v", err)
 	}
 	if got := awaitPreparedTest(t, done); got.err != nil || !got.out.Clarifying {
@@ -281,7 +284,7 @@ func TestClarifiedSnapshotsDoNotRestartWaiters(t *testing.T) {
 	preparedTestConversation(ft)
 	id := "ix_clarified_snapshot_noise"
 	done := startPreparedTest(t, ft, id, "", nil)
-	if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
+	if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPreparedTest(t, done)
@@ -316,21 +319,17 @@ var preparedLifecycleEnds = []preparedLifecycleEnd{
 	{name: "dismiss", status: "dismissed", end: func(ft *fleetTest, id string) { ft.event("mac", "interaction.dismiss", map[string]any{"id": id}) }},
 	{name: "cancel", status: "cancelled", end: func(ft *fleetTest, id string) { ft.event("mac", "interaction.cancel", map[string]any{"id": id}) }},
 	{name: "TTL expiry", status: "expired", end: func(ft *fleetTest, id string) {
-		ft.s.fleet.mu.Lock()
-		p := ft.s.fleet.interactions[id]
-		ft.s.fleet.mu.Unlock()
-		if p == nil {
+		card, _ := ft.s.fleet.cards.PinNamed(id)
+		if card == nil {
 			return
 		}
-		ft.s.fleet.mu.Lock()
-		paused := p.prepared != nil && p.prepared.Paused
-		ft.s.fleet.mu.Unlock()
-		if paused {
+		v, _ := ft.s.fleet.cards.View(id)
+		if paused, _ := approvalPause(ft, id); paused {
 			// The pause-budget timer uses this same guarded terminal path once its
 			// cumulative budget is spent; the timer itself has a separate synctest.
-			resolveFlow.EndPreparedIfBy(resolvePortFor(ft.s), p, "expired", "", "", func(a *approvaldurable.Prepared) bool { return a.Paused }, "")
+			resolveFlow.End(resolvePortFor(ft.s), card, cardbook.NewEnding("expired", "", "").WhenOverpaused(0))
 		} else {
-			clarifyFlow.ExpirePrepared(clarifyPortFor(ft.s), p)
+			clarifyFlow.WaitOver(resolvePortFor(ft.s), card, v.PreparedGen())
 		}
 	}},
 }
@@ -388,7 +387,7 @@ func TestClarifiedLifecycleEndReportsOriginalConversationExactlyOnce(t *testing.
 			ft.f.mu.Unlock()
 			id := "ix_end_clarified_" + strings.ReplaceAll(tc.name, " ", "_")
 			done := startPreparedTest(t, ft, id, "", nil)
-			if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
+			if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), id, "Why?", "owner-"+id, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			awaitPreparedTest(t, done)
@@ -402,5 +401,71 @@ func TestClarifiedLifecycleEndReportsOriginalConversationExactlyOnce(t *testing.
 			ft.s.approvals.DeliverResults(journalPort(ft.s))
 			waitApprovalResult(t, ft, id) // zero and two deliveries are both failures
 		})
+	}
+}
+
+// swapOnDetach runs swap once the cards to end were selected, before any of them ends.
+type swapOnDetach struct {
+	larkhost.Layer
+	swap func()
+}
+
+func (l swapOnDetach) AskDetached(ids []string, grace time.Duration, reason string) {
+	l.swap()
+	l.Layer.AskDetached(ids, grace, reason)
+}
+
+// A card that took the ID of a selected one before it was ended is another card: it stays pending, in the history and
+// on its route too, and can be answered.
+func TestEndingASessionsCardsLeavesANewerCardUnderTheSameID(t *testing.T) {
+	for name, end := range map[string]func(*Service){
+		"computer gone":      func(s *Service) { s.NodeDetached("mac") },
+		"session superseded": func(s *Service) { s.cancelSessionInteractions("mac", "s1") },
+		"session ended":      func(s *Service) { s.endSessionCards("mac", "s1") },
+	} {
+		for kind, prepared := range map[string]func() *cardbook.Prepared{
+			"card":     func() *cardbook.Prepared { return nil },
+			"approval": func() *cardbook.Prepared { return cardbook.NewPrepared(t.Context(), approvalops.Operation{}, false) },
+		} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				ft := newFleetTest(t)
+				preparedTestConversation(ft)
+				st := &logicalRouteMemStore{fleetMem: ft.st, logical: newLogicalHistoryMemStore(db.LogicalConversation{}), routes: map[string]*logicalRouteRecord{}}
+				ft.s.setStore(func() Store { return st })
+				pend := func(ix proto.Interaction) *cardbook.Card {
+					ft.s.record(ix)
+					return pendCard(ft.s, cardbooktest.Card{Ix: ix, Prepared: prepared()})
+				}
+				now := time.Now().UTC()
+				ix := proto.Interaction{ID: "ix_reused", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+				old := pend(ix)
+				if err := st.ReserveConversationInteraction(t.Context(), ix, "mac", "s1", "mac", "s1", 1); err != nil {
+					t.Fatal(err)
+				}
+				var newer *cardbook.Card
+				ft.s.lark.layer = swapOnDetach{Layer: ft.s.larkModule(), swap: func() {
+					ft.s.fleet.cards.Take(old)
+					again := ix
+					again.CreatedAt = now.Add(time.Second)
+					newer = pend(again)
+				}}
+				end(ft.s)
+				if newer == nil || !ft.s.fleet.cards.IsCurrent(newer) || cardbooktest.Claimed(&ft.s.fleet.cards, ix.ID) {
+					t.Fatal("the newer card was ended with the older one")
+				}
+				if status, _, _ := ft.s.outcome(ix.ID); status != "pending" {
+					t.Errorf("history says %q of the newer card, want pending", status)
+				}
+				if !st.routes[ix.ID].pending {
+					t.Error("the newer card lost its route")
+				}
+				allow := proto.Resolution{Allow: proto.Bool(true)}
+				if !ft.s.fleet.cards.IsApproval(newer) {
+					claimAnswer(t, ft.s, ix.ID, allow, false)
+				} else if got := ft.s.fleet.cards.Decide(t.Context(), newer, allow, "", cardbooktest.Any, nil); got.Deciding() != cardbook.DecideWon {
+					t.Errorf("the newer approval cannot be answered: %v", got.Deciding())
+				}
+			})
+		}
 	}
 }

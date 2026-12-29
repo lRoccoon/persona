@@ -2,6 +2,8 @@
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../../lib/api";
+import { fsLive } from "../../../lib/fs-live";
 import type { FileContent } from "../../../lib/files";
 
 vi.hoisted(() => {
@@ -10,13 +12,14 @@ vi.hoisted(() => {
 const requests = vi.hoisted(() => [] as {
   path: string;
   signal?: AbortSignal;
+  onResponse?: (headers: Headers) => void;
   resolve: (file: FileContent) => void;
   reject: (error: Error) => void;
 }[]);
 vi.mock("../../../lib/api", async (original) => ({
   ...(await original<typeof import("../../../lib/api")>()),
   // Deliberately ignore abort: a transport may already have delivered a response when its owner is retired.
-  api: (path: string, options?: { signal?: AbortSignal }) => new Promise<FileContent>((resolve, reject) => requests.push({ path, signal: options?.signal, resolve, reject })),
+  api: (path: string, options?: { signal?: AbortSignal; onResponse?: (headers: Headers) => void }) => new Promise<FileContent>((resolve, reject) => requests.push({ path, ...options, resolve, reject })),
 }));
 vi.mock("../../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../../ui/atoms")>()), toast: vi.fn() }));
 import { useFileDoc, type FileDoc } from "./FileView";
@@ -25,8 +28,8 @@ import { useFileDoc, type FileDoc } from "./FileView";
 let doc: FileDoc;
 let root: Root;
 let host: HTMLDivElement;
-function Harness({ mid = "demo", path = "/work/example.txt", cwd = "/work" }: { mid?: string; path?: string; cwd?: string }) {
-  doc = useFileDoc(mid, path, cwd);
+function Harness({ mid = "demo", path = "/work/example.txt", cwd = "/work", paused }: { paused?: boolean; mid?: string; path?: string; cwd?: string }) {
+  doc = useFileDoc(mid, path, cwd, paused);
   return <pre>{doc.text}</pre>;
 }
 const page = (over: Partial<FileContent> = {}): FileContent => ({ path: "/work/example.txt", name: "example.txt", size: 12, mime: "text/plain", is_dir: false, text: "one\n", next: 4, revision: "r1", truncated: true, ...over });
@@ -44,7 +47,7 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); });
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
 describe("useFileDoc revision paging", () => {
   it("rejects a different revision without appending it or marking the prefix complete", async () => {
@@ -358,5 +361,61 @@ describe("useFileDoc read ownership", () => {
     expect(requests[2].signal?.aborted).toBe(true);
     await act(async () => requests[2].reject(new DOMException("aborted", "AbortError")));
     expect(await pending).toBe(false);
+  });
+});
+
+
+describe("live revisions", () => {
+  let change: () => void;
+  const single = page({ next: 0, truncated: false });
+  beforeEach(() => {
+    vi.spyOn(fsLive, "watch").mockImplementation((opts, notify) => {
+      change = () => act(() => notify({ dirs: opts.paths, git: false }));
+      return { stop: vi.fn(), update: vi.fn() };
+    });
+  });
+
+  it("keeps the last good read on failure, handles deletion and recovers on recreation", async () => {
+    await open(); await resolve(0, single);
+    change();
+    await act(async () => requests[1].reject(new Error("offline")));
+    expect(doc.file).toBe(single);
+    change();
+    await act(async () => requests[2].reject(new ApiError(404, "gone", { code: "not_found" })));
+    expect(doc.missing).toBe(true);
+    change(); await resolve(3, { ...single, revision: "r2" });
+    expect(doc.missing).toBe(false);
+  });
+
+  it("coalesces changes during editing and ignores a superseded read even if abort is ignored", async () => {
+    await open(); await resolve(0, single);
+    await open({ paused: true }); change(); change();
+    expect(requests).toHaveLength(1);
+    await open();
+    expect(requests).toHaveLength(2);
+    change();
+    await resolve(2, { ...single, revision: "r3", text: "latest" });
+    await resolve(1, { ...single, revision: "r2", text: "late" });
+    expect(doc.text).toBe("latest");
+  });
+
+  it("checks only metadata for a sibling write and swaps loaded pages atomically", async () => {
+    await open(); await resolve(0);
+    const pending = more(); await resolve(1, { ...single, text: "two" }); await pending;
+    change();
+    expect(requests[2].path).toContain("/file/download?");
+    requests[2].onResponse!(new Headers({ ETag: '\"r1\"' }));
+    await resolve(2);
+    expect(requests).toHaveLength(3);
+    change(); await resolve(3);
+    await resolve(4, page({ text: "new ", revision: "r2" }));
+    expect(doc.text).toBe("one\ntwo");
+    await resolve(5, { ...single, text: "end", revision: "r3" });
+    expect(doc.text).toBe("one\ntwo");
+    change(); await resolve(6);
+    await resolve(7, page({ text: "new ", revision: "r3" }));
+    await resolve(8, { ...single, text: "end", revision: "r3" });
+    expect(doc.text).toBe("new end");
+    expect(doc.complete).toBe(true);
   });
 });

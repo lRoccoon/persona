@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -96,8 +97,8 @@ func TestMessageSendM5DMAndSecretGroupFeedIDApprovalEditAndRecallSettlement(t *t
 			yes := true
 			if _, err := h.Service.Action(context.Background(), Action{
 				Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &yes}),
-			}); !errors.Is(err, errInvalidSenderSelection) {
-				t.Fatalf("omitted selected_sender on DM = %v, want errInvalidSenderSelection", err)
+			}); !errors.Is(err, cardanswer.ErrInvalidSenderSelection) {
+				t.Fatalf("omitted selected_sender on DM = %v, want cardanswer.ErrInvalidSenderSelection", err)
 			}
 
 			// Explicit sender + edited text succeeds and settles recall metadata.
@@ -414,8 +415,8 @@ func TestMessageSendM5ReplyAndThreadPreviewAndCrossChannelIsolation(t *testing.T
 		if _, err := h.Service.Action(context.Background(), Action{
 			Op: "answer", InteractionID: card2.ID,
 			Answer: standingJSON(t, proto.Resolution{Allow: &yes, SelectedSender: "larkcli:bot"}),
-		}); !errors.Is(err, errInvalidSenderSelection) {
-			t.Fatalf("disabled phase-2 larkcli allow = %v, want errInvalidSenderSelection", err)
+		}); !errors.Is(err, cardanswer.ErrInvalidSenderSelection) {
+			t.Fatalf("disabled phase-2 larkcli allow = %v, want cardanswer.ErrInvalidSenderSelection", err)
 		}
 		if _, err := h.Service.Action(context.Background(), Action{
 			Op: "answer", InteractionID: card2.ID,

@@ -1221,11 +1221,11 @@ function MenuRow({ item: it, embedded, asking, working, refCb, onHover, onChoose
       {detail ? (
         // label over its explanation, both wrapping: the explanation never pushes the label (or the check) off the row
         <span className="min-w-0 flex-1">
-          <span className="block break-words">{label}{tag}</span>
+          <span lang={it.lang} className={cx("block break-words", it.systemFont && "font-system")}>{label}{tag}</span>
           <span id={detailId} className="mt-0.5 block text-submeta leading-snug break-words whitespace-pre-line text-ink-3">{detail}</span>
         </span>
       ) : (
-        <span className={cx("min-w-0 flex-1", it.wrap ? "break-all" : "truncate", it.mono && "font-mono")}>{label}{tag}</span>
+        <span lang={it.lang} className={cx("min-w-0 flex-1", it.wrap ? "break-all" : "truncate", it.mono && "font-mono", it.systemFont && "font-system")}>{label}{tag}</span>
       )}
       {it.state && <StatePill state={it.state} />}
       {!working && !!it.badge && <span data-menu-badge aria-hidden={it.badgeLabel ? true : undefined} className={cx("flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-field px-1 text-[10.5px] font-semibold whitespace-nowrap tabular-nums", it.badgeTone === "neutral" ? "text-ink-2" : "text-status-needs-ink")}>{it.badge > 99 ? "99+" : it.badge}</span>}

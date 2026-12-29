@@ -1463,6 +1463,27 @@ func TestReviewTurnRecovery(t *testing.T) {
 	}
 }
 
+func TestInterruptedPlanResumesOnceWithActiveMode(t *testing.T) {
+	active := logwire.Segment{ID: "segment", MachineID: "m1", SessionID: "s1", State: "active",
+		Engine: "pi|runtime:pi-review", Launcher: "pi-review", PermissionMode: proto.ModePlan}
+	store := newFakeTurnStore(&db.LogicalConversation{MachineID: "m1", SessionID: "s1", Epoch: 1, Segments: []logwire.Segment{active}})
+	host := &fakeTurnHost{store: store, items: rapidEligibleItems(rapidOwnerID),
+		execution: proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "pi"}}
+	New(host).RecordOwner(t.Context(), "m1", "s1", rapidOwnerID, "check logs", nil)
+	for range 2 {
+		New(host).Sweep(t.Context(), time.Now())
+	}
+	if store.claimCalls != 1 || !slices.Equal(host.sentMethods, []string{assistantwire.DeviceSessionSendOnce}) {
+		t.Fatalf("claims=%d sends=%v", store.claimCalls, host.sentMethods)
+	}
+	params := host.sentParams[0]
+	id, _ := params["client_msg_id"].(string)
+	if params["permission_mode"] != proto.ModePlan || params["launcher"] != active.Launcher || params["session_id"] != active.SessionID ||
+		!transcript.IsAutoResumeContinuationID(id) {
+		t.Fatalf("continuation lost the active plan: %v", params)
+	}
+}
+
 func TestInterruptedSupervisionReviewResumesOnce(t *testing.T) {
 	conv := &db.LogicalConversation{
 		MachineID: "m1", SessionID: "agy-main", Epoch: 1,

@@ -72,6 +72,11 @@ func TestCodePrimaryDirectory(t *testing.T) {
 			if snap.Fold == nil || snap.SOTA != nil || snap.CodeModeLevel != codemode.LevelPrimary || len(snap.CodeCatalog) != len(catalog) || !hasAdvertisedTool(snap.Tools, codeExecTool) || !hasAdvertisedTool(snap.Tools, foldSearchTool) {
 				t.Fatalf("primary lost its complete directory: %d/%d, fold=%v", len(snap.CodeCatalog), len(catalog), snap.Fold != nil)
 			}
+			for _, name := range []string{"kb_search", "kb_get"} {
+				if !tc.alias && !hasAdvertisedTool(snap.Tools, name) {
+					t.Fatalf("authorized %s was folded", name)
+				}
+			}
 			for _, tool := range catalog {
 				direct := !tc.alias && toolfold.CodePrimaryDirect(tool.Name)
 				if got := hasAdvertisedTool(snap.Tools, tool.Name); got != direct {
@@ -91,6 +96,21 @@ func TestCodePrimaryDirectory(t *testing.T) {
 			t.Logf("tool declarations: %d -> %d tools, %d -> %d bytes", len(full.Tools), len(snap.Tools), len(before), len(after))
 		})
 	}
+	t.Run("no knowledge access", func(t *testing.T) {
+		reply.Tools = slices.DeleteFunc(slices.Clone(catalog), func(tool proto.Tool) bool {
+			return tool.Name == "kb_search" || tool.Name == "kb_get"
+		})
+		snap := load(t)
+		if snap.Fold == nil || snap.CodeModeLevel != codemode.LevelPrimary {
+			t.Fatal("expected primary directory")
+		}
+		for _, name := range []string{"kb_search", "kb_get"} {
+			inCode := slices.ContainsFunc(snap.CodeCatalog, func(tool codemode.ToolSpec) bool { return tool.Name() == name })
+			if _, folded := snap.Fold.byName[name]; folded || inCode || hasAdvertisedTool(snap.Tools, name) {
+				t.Fatalf("unauthorized %s was added to the session", name)
+			}
+		}
+	})
 }
 
 func TestWorkerCodeExecReadOnly(t *testing.T) {

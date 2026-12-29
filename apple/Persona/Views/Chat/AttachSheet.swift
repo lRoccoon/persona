@@ -434,7 +434,7 @@ private struct AttachSheet: View {
 
     private var picked: [String] { panel.picked }
     private var picks: AttachPicks { panel.picks }
-    private var surface: Color { AppStyle.current.usesBeautifulUI ? theme.colors.surface : Theme.Shell.composer }
+    private var surface: Color { ComposerInk.surface(theme) }
     #if DEBUG
     /// Simulator automation: `-showAttachCamera YES` shows the camera cell on a simulator, which has no camera, so
     /// screenshots and UI tests see the grid as a phone draws it (a tap does nothing).
@@ -1310,10 +1310,10 @@ private struct AttachSheetPresenter: UIViewRepresentable {
             coordinator.lastHasCamera = hasCamera
             state.hasCamera = hasCamera
         }
-        let styleKey = "\(AppStyle.current.rawValue)|\(context.environment.colorScheme)"
+        let styleKey = ComposerInk.surfaceCacheKey(colorScheme: context.environment.colorScheme)
         if coordinator.lastSurfaceKey != styleKey || coordinator.lastSurface == nil {
             coordinator.lastSurfaceKey = styleKey
-            coordinator.lastSurface = UIColor(AppStyle.current.usesBeautifulUI ? context.environment.buiTheme.colors.surface : Theme.Shell.composer)
+            coordinator.lastSurface = ComposerInk.surfaceUIColor(context.environment.buiTheme)
         }
         coordinator.lastPanel = panel
         coordinator.sync(shown: shown, panel: panel, surface: coordinator.lastSurface ?? .clear)

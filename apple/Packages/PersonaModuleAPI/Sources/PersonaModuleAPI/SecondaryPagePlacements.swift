@@ -45,6 +45,7 @@ public enum SecondaryPlacementRegion: String, CaseIterable, Sendable {
     case fileWorkspace = "core/files.workspace-tabs"
     case filePreview = "core/files.preview-toolbar"
     case webPreview = "core/web-and-document-preview.toolbar"
+    case assistantMigration = "core/settings.assistant-migration"
 
     public var id: UIPlacementRegionID { UIPlacementRegionID(rawValue) }
 
@@ -78,7 +79,21 @@ public enum SecondaryPlacementRegion: String, CaseIterable, Sendable {
         case .fileWorkspace: FileWorkspacePlacement.allCases
         case .filePreview: FilePreviewPlacement.allCases
         case .webPreview: WebPreviewPlacement.allCases
+        case .assistantMigration: AssistantMigrationPlacement.allCases
         }
+    }
+}
+
+public enum AssistantMigrationPlacement: String, CaseIterable, SecondaryPlacementAction {
+    case move = "core/assistant-migration"
+
+    public static let region = SecondaryPlacementRegion.assistantMigration
+    public var defaultVisibility: UIPlacementVisibility { .hidden }
+
+    public func shows(in projection: UIPlacementProjection?) -> Bool {
+        guard let item = projection?.entries.first(where: { $0.id == id }),
+              item.source == .override || item.deviceVisibility != nil else { return false }
+        return item.visibility == .pinned || item.visibility == .more
     }
 }
 

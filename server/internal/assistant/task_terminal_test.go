@@ -138,7 +138,7 @@ func TestTaskTerminalReviewOnlyAfterAcceptance(t *testing.T) {
 				t.Fatalf("close requests = %d", closes)
 			}
 			s.orphanWatch(t.Context(), time.Now())
-			if orphan, ok := s.orphanOf(task.ID); ok {
+			if orphan, ok := s.orphans.Snapshot(task.ID); ok {
 				t.Fatalf("a reviewed task became orphaned: %+v", orphan)
 			}
 			f.mu.Lock()

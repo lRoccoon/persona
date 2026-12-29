@@ -2,9 +2,9 @@
   "manifest_version": 1,
   "id": "pinboard",
   "name": "Pinboard 书签",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
-  "description": "在 Persona 里查看 Pinboard 个人书签：最近收藏、按标签筛选、分页浏览归档；保存私有的稍后读书签前在手机上确认。API token 加密存在 hub，不保存账号密码，不覆盖或删除已有书签。",
+  "description": "在 Persona 里查看 Pinboard 个人书签：最近收藏、按标签筛选、分页浏览归档、只读汇总聚焦书签；列表页按全部/稍后读/有笔记快捷筛选，详情页导出可复制 Markdown 书签简报。保存私有的稍后读书签会修改远端 Pinboard 数据，并列入 confirm_always，是否弹出确认由运行时编排档位与 hub gate 决定。API token 加密存在 hub，不保存账号密码，不覆盖或删除已有书签。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/pinboard/README.md",
   "tags": ["Pinboard", "书签", "稍后阅读", "个人归档"],
@@ -23,7 +23,8 @@
       "hosts": ["api.pinboard.in"], "agent_tools": ["pinboard_*"],
       "confirm_always": ["pinboard_add"]
     }],
-    "ui": [{"id": "pinboard", "title": "Pinboard 书签", "placement": "nav_page", "icon": "star"}]
+    "ui": [{"id": "pinboard", "title": "Pinboard 书签", "placement": "nav_page", "icon": "star"}],
+    "skills": [{"id": "pinboard", "title": "Pinboard bookmarks", "dir": "skills/pinboard"}]
   },
   "configuration": {"type": "object", "properties": {}},
   "secrets": [{

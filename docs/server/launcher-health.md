@@ -13,6 +13,10 @@ checks consistent with its normal sessions when the node's SSH login shell has d
 The node passes the existing check prompt and a temporary workspace, removes that workspace afterward, and preserves
 runtime errors. Shell launchers, managed launchers and older runtimes keep their existing shell-based checks.
 
+When the devices manager's check context ends, it sends `rpc.cancel` for that request to the node. The node
+forwards cancellation to the runtime so it can stop the probe and clean up without waiting for its own
+deadline. A check can make a model request, so it still uses the ordinary device call route (#48971).
+
 - It reuses "Test availability" (`docs/integrations/launchers.md`): the node's `launchers.check` runs `claude -p … --max-turns 1` / `codex exec` once in an empty directory, with a 90-second timeout, spending a few tokens.
 - **The check leaves nothing behind** (#2959): it runs with `--no-session-persistence` (Codex: `--ephemeral`), and removes the empty projects directory Claude Code keeps for its temp directory even so; a CLI without the flag is retried without it. A check a hundred times a day used to leave that many transcripts, filling the 80 newest offline sessions the session list keeps and pushing the user's Agents out of it. The list also skips the check's transcripts on its own — its temp directory is gone, which is what tells them from the user's own work in a directory with a similar name (an older node's name included) — and only sessions it lists count toward the 80: one in a blocked directory or a wordless probe no longer takes a slot.
 - **Interactive-readiness pre-check for Claude** (#2018): before spending that request, the node reads `hasCompletedOnboarding` from Claude Code's global config (`.claude.json`, located by Claude Code's own rule, including a `CLAUDE_CONFIG_DIR` the login shell exports).

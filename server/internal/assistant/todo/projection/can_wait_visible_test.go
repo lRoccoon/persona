@@ -159,6 +159,80 @@ func TestRowAttentionEvaluatesCarriedStepsIndependently(t *testing.T) {
 	}
 }
 
+func TestRowAttentionPreservesStepLedParentIndependentAlerts(t *testing.T) {
+	now := testNow.Add(time.Minute)
+	aged := testNow.Add(-8 * 24 * time.Hour)
+	recheckChild := Facts{
+		ID: "c-recheck", PartOf: "p-step-led", Project: "release", Title: "Aged child step",
+		CreatedAt: aged, UpdatedAt: aged,
+		Freshness: assistantwire.TodoFreshnessRecheck,
+		Ask:       &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: aged, Question: "Old step choice"},
+	}
+
+	// Case 1: non-canonical parent with Can-wait own decision + active work + independent delivery.owner
+	// carrying only a recheck child -> child leads the row (v.Line.Args["step"]), yet delivery.owner still alerts.
+	canWaitWorkingWithDelivery := Facts{
+		ID: "p-step-led", Project: "release", CreatedAt: testNow, UpdatedAt: testNow,
+		Ask:      &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: testNow, Question: "Release window?", ForBriefing: true},
+		Delivery: &Delivery{Owner: true},
+		Agents:   []Agent{{MachineID: "m1", SessionID: "s1"}},
+		Sessions: []proto.Session{{MachineID: "m1", SessionID: "s1", State: proto.StateWorking, UpdatedAt: testNow}},
+	}
+	list1 := []Facts{canWaitWorkingWithDelivery, recheckChild}
+	views1 := Views(list1, now)
+	if views1[0].Line == nil {
+		t.Fatalf("expected step-led parent line, got nil")
+	}
+	if _, stepLed := views1[0].Line.Args["step"]; !stepLed {
+		t.Fatalf("expected child step to lead projected parent row, got line=%+v", views1[0].Line)
+	}
+	needs1, hidden1 := RowAttention(list1, views1)
+	if !needs1[0] || hidden1[0] {
+		t.Fatalf("step-led Can-wait parent with delivery.owner: needs=%v hidden=%v, want (true, false)", needs1, hidden1)
+	}
+	if c := Counts(list1, views1); c.NeedsYou != 1 {
+		t.Fatalf("step-led Can-wait parent with delivery.owner Counts = %+v, want NeedsYou=1", c)
+	}
+	if p := Places(list1, views1, nil); p.Counts.NeedsYou != 1 || p.Places[len(p.Places)-1].NeedsYou != 1 {
+		t.Fatalf("step-led Can-wait parent with delivery.owner Places = %+v, want NeedsYou=1", p)
+	}
+
+	// Case 2: same step-led Can-wait parent without delivery.owner and only recheck child -> suppressed (NeedsYou=0).
+	canWaitWorkingNoDelivery := canWaitWorkingWithDelivery
+	canWaitWorkingNoDelivery.Delivery = nil
+	list2 := []Facts{canWaitWorkingNoDelivery, recheckChild}
+	views2 := Views(list2, now)
+	needs2, hidden2 := RowAttention(list2, views2)
+	if needs2[0] || !hidden2[0] {
+		t.Fatalf("step-led Can-wait parent without delivery.owner: needs=%v hidden=%v, want (false, true)", needs2, hidden2)
+	}
+	if c := Counts(list2, views2); c.NeedsYou != 0 {
+		t.Fatalf("step-led Can-wait parent without delivery.owner Counts = %+v, want NeedsYou=0", c)
+	}
+
+	// Case 3: non-canonical recheck parent with two current decision children counts once.
+	recheckParent := Facts{
+		ID: "p-recheck-two", Project: "release", CreatedAt: aged, UpdatedAt: aged,
+		Freshness: assistantwire.TodoFreshnessRecheck,
+		Ask:       &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: aged, Question: "Old parent choice"},
+	}
+	currentA := Facts{
+		ID: "c-cur-a", PartOf: "p-recheck-two", Project: "release", CreatedAt: testNow, UpdatedAt: testNow,
+		Freshness: assistantwire.TodoFreshnessCurrent,
+		Ask:       &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: testNow, Question: "Step A"},
+	}
+	currentB := Facts{
+		ID: "c-cur-b", PartOf: "p-recheck-two", Project: "release", CreatedAt: testNow, UpdatedAt: testNow,
+		Freshness: assistantwire.TodoFreshnessCurrent,
+		Ask:       &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: testNow, Question: "Step B"},
+	}
+	list3 := []Facts{recheckParent, currentA, currentB}
+	views3 := Views(list3, now)
+	if c := Counts(list3, views3); c.NeedsYou != 1 {
+		t.Fatalf("recheck parent with two current children Counts = %+v, want NeedsYou=1", c)
+	}
+}
+
 func TestCanonicalCanWaitRespectsBriefingSLAAndLiveWork(t *testing.T) {
 	now := testNow
 	asked := now.Add(-time.Hour)

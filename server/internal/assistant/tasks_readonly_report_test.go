@@ -48,11 +48,8 @@ func TestReadonlyTaskReportDoesNotAskUser(t *testing.T) {
 				t.Fatalf("report must be allowed once without a permission grant or mode change: %+v", r)
 			}
 		default:
-			s.fleet.mu.Lock()
-			pending := s.fleet.interactions[ix.ID]
-			s.fleet.mu.Unlock()
-			if pending != nil {
-				t.Fatalf("current readonly report is waiting on a pending permission interaction: kind=%s tool=%s", pending.ix.Kind, pending.ix.ToolName)
+			if pending, ok := s.fleet.cards.View(ix.ID); ok {
+				t.Fatalf("current readonly report is waiting on a pending permission interaction: kind=%s tool=%s", pending.Ix().Kind, pending.Ix().ToolName)
 			}
 			t.Fatal("report did not return directly")
 		}
@@ -167,10 +164,7 @@ func TestReadonlyReportKeepsOtherApprovals(t *testing.T) {
 							t.Fatalf("unrelated approval returned directly: %+v", r)
 						default:
 						}
-						s.fleet.mu.Lock()
-						pending := s.fleet.interactions[ix.ID] != nil
-						s.fleet.mu.Unlock()
-						if !pending {
+						if !s.fleet.cards.Has(ix.ID) {
 							t.Fatal("unrelated approval card was not registered")
 						}
 						cancel()

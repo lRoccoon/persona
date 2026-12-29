@@ -69,7 +69,7 @@ func TestApprovalTerminalResultDeliverySettlesExactlyOnce(t *testing.T) {
 			applies.Add(1)
 			return "setting applied", nil
 		})
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), id, "Why is this change needed?", "owner-settled-allow", nil, nil); err != nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), id, "Why is this change needed?", "owner-settled-allow", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if first := awaitPreparedTest(t, done); first.err != nil || !first.out.Clarifying {

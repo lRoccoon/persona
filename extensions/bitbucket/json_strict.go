@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -196,63 +197,129 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
-// sanitizeInline normalizes untrusted text for single-line UI labels, approval summaries, and confirmation dialogs.
+// sanitizeInline normalizes untrusted text to one line and redacts secret
+// patterns when no configured token is available.
 func sanitizeInline(s string) string {
-	s = stripANSI(s)
-	var b strings.Builder
-	b.Grow(len(s))
-	prevSpace := true
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-		if r == utf8.RuneError && size == 1 {
-			continue
-		}
-		if isBiDiControl(r) {
-			continue
-		}
-		if unicode.IsSpace(r) {
-			if !prevSpace {
-				b.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-		prevSpace = false
-	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSpace(redactSecrets(s, ""))
 }
 
-// sanitizeBody removes ANSI escapes, BiDi controls, and non-newline control characters from multiline untrusted text.
+// sanitizeBody normalizes multiline untrusted text and redacts secret patterns
+// when no configured token is available.
 func sanitizeBody(s string) string {
-	s = stripANSI(s)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		i += size
-		if r == utf8.RuneError && size == 1 {
+	return redactSecretsMultiline(s, "")
+}
+
+func hexVal(b byte) (uint64, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return uint64(b - '0'), true
+	case b >= 'a' && b <= 'f':
+		return uint64(b-'a') + 10, true
+	case b >= 'A' && b <= 'F':
+		return uint64(b-'A') + 10, true
+	default:
+		return 0, false
+	}
+}
+
+// hasUnpairedSurrogateEscape reports whether raw JSON bytes contain a lone
+// UTF-16 surrogate escape (for example \ud800) that encoding/json would
+// silently replace with U+FFFD.
+func hasUnpairedSurrogateEscape(raw []byte) bool {
+	parse := func(i int) (uint64, bool) {
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+			return 0, false
+		}
+		var v uint64
+		for j := i + 2; j < i+6; j++ {
+			h, ok := hexVal(raw[j])
+			if !ok {
+				return 0, false
+			}
+			v = v<<4 | h
+		}
+		return v, true
+	}
+	for i := 0; i < len(raw); {
+		if raw[i] != '\\' {
+			i++
 			continue
 		}
-		if isBiDiControl(r) {
+		if i+1 >= len(raw) {
+			return false
+		}
+		if raw[i+1] != 'u' {
+			i += 2
 			continue
 		}
-		switch {
-		case r == '\n':
-			b.WriteByte('\n')
-		case r == '\t':
-			b.WriteByte(' ')
-		case unicode.IsControl(r):
+		v, ok := parse(i)
+		if !ok {
+			return false
+		}
+		if v >= 0xD800 && v <= 0xDBFF {
+			next, ok := parse(i + 6)
+			if ok && next >= 0xDC00 && next <= 0xDFFF {
+				i += 12
+				continue
+			}
+			return true
+		}
+		if v >= 0xDC00 && v <= 0xDFFF {
+			return true
+		}
+		i += 6
+	}
+	return false
+}
+
+// strictOptString records whether a JSON string field was present and rejects
+// null, non-string values and unpaired surrogate escapes instead of silently
+// decoding a zero value.
+type strictOptString struct {
+	set bool
+	val string
+}
+
+func (s *strictOptString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return errors.New("must be a string")
+	}
+	if !utf8.Valid(trimmed) || hasUnpairedSurrogateEscape(trimmed) {
+		return errors.New("must be valid UTF-8")
+	}
+	var v string
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return errors.New("must be a string")
+	}
+	s.set, s.val = true, v
+	return nil
+}
+
+// strictOptInt records whether a JSON integer field was present and rejects
+// null, fractional numbers, exponents and non-numbers.
+type strictOptInt struct {
+	set bool
+	val int
+}
+
+func (o *strictOptInt) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || (trimmed[0] != '-' && (trimmed[0] < '0' || trimmed[0] > '9')) {
+		return errors.New("must be an integer")
+	}
+	for i, b := range trimmed {
+		if i == 0 && b == '-' {
 			continue
-		default:
-			b.WriteRune(r)
+		}
+		if b < '0' || b > '9' {
+			return errors.New("must be an integer")
 		}
 	}
-	return b.String()
+	n, err := strconv.ParseInt(string(trimmed), 10, 64)
+	if err != nil || int64(int(n)) != n {
+		return errors.New("must be an integer")
+	}
+	o.set, o.val = true, int(n)
+	return nil
 }

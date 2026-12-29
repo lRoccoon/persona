@@ -7,7 +7,7 @@
 # record in the save that takes a sent message out of its queue (relay.Leaving).
 #
 # cardWakeOutbox and superviseOutbox lend their feature's record field (CardWakes, SupervisePending) to relay.Outbox; the
-# card route commits keep fleet.mu under the relay lock, and a failed save puts back only the card it looked at.
+# card route commits take the cards' lock under the relay lock, and a failed save puts back only the card it looked at.
 
 (*Service).RunConversationPatrol: patrol
 (*Service).admitDeploymentWake: DeploymentFailures mu st
@@ -15,7 +15,6 @@
 (*Service).askTick: setup
 (*Service).availabilityQueued: Queue mu st
 (*Service).backgroundLostWithOpts: Queue mu sending st
-(*Service).backgroundOutgrown: mu sending
 (*Service).behindHeld: mu st
 (*Service).call: refusals
 (*Service).cardWakeOutbox: CardWakes
@@ -70,7 +69,6 @@
 (*Service).queuedRelaysWith: Later Queue mu st
 (*Service).recheckQueuedDigestAtDetailed: deliveredSupervise tries
 (*Service).recheckSetupBlockedSupervision: mu setup
-(*Service).reconcileStaleBackgroundRungs: mu
 (*Service).recordFailedLocked: Queue st
 (*Service).recordQueuedDoubt: Queue mu st tries
 (*Service).recoverCardWakes: cardWakeActions
@@ -90,14 +88,13 @@
 (*Service).relayReplacing: mu
 (*Service).relayWaitingFor: Later Queue mu st
 (*Service).relayWaitsWith: Queue mu st
-(*Service).releaseBackground: mu
 (*Service).releaseStaleQueuedOwnerTurn: mu ownerTurns
 (*Service).replaceQueuedNotice: Queue mu sending st
 (*Service).reportRelayRefused: mu setup
+(*Service).reserveBackgroundRetirement: mu
 (*Service).resumeSetupRelays: Queue loaded mu sending setup st
 (*Service).resumeUpdates: refusals
 (*Service).retireInlineApprovalResult: mu
-(*Service).rollbackQueuedRelay: Queue mu st
 (*Service).saveRelayLaterSendLocked: LaterSends loaded st
 (*Service).scheduleQueuedRetry: mu tries
 (*Service).scheduleRelayRetryLocked: loaded mu retry

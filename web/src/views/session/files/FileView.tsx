@@ -3,7 +3,7 @@
 // Text files come a page (2 MB) at a time; only the lines on screen are rendered, so big files stay smooth.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, ApiError, enc, errorText, fileDownloadURL, fileThumbURL, isAbort } from "../../../lib/api";
-import { downloadHubFile, isHubApiURL, useSignedURL } from "../../../lib/url-sign";
+import { downloadHubFile, isHubApiURL, signURL, useSignedURL } from "../../../lib/url-sign";
 import { moduleOn, useModuleStates } from "../../../core/module-host";
 import { ModuleFilePreview } from "../../../core/ModuleFilePreview";
 import { dirName, extOf, fileName, joinPath, type FileContent } from "../../../lib/files";
@@ -48,6 +48,7 @@ import { FILE_ARCHIVE_FEATURE, isArchiveFile } from "./archive";
 import { FILE_WRITE_FEATURE } from "../../../lib/file-ops";
 import { hubHas, useStore } from "../../../lib/store";
 import { formatNumber, t } from "../../../i18n";
+import { useFsLive } from "../../../lib/use-fs-live";
 import { snapshotRevision } from "../../../lib/text-digest";
 import { findMarkdownRange, revealMarkdownRange } from "./markdown-anchor";
 import { keepSource, keepSpot, keptSource, keptSpot, type Spot } from "../../../lib/panel-memory";
@@ -96,12 +97,13 @@ export function fileURL(mid: string, path: string, cwd?: string, offset = 0) {
 }
 
 /** Where the browser can show a binary file itself (an image, a PDF): file/download inline, or the old base64. */
-function inlineSrc(mid: string, f: FileContent, cwd?: string): string {
+function inlineSrc(mid: string, f: FileContent, cwd?: string, revision?: string): string {
+  const url = fileDownloadURL(mid, f.path, cwd, { inline: true }) + (revision ? `&revision=${enc(revision)}` : "");
   if (typeof f.text === "string") {
-    if (f.truncated) return fileDownloadURL(mid, f.path, cwd, { inline: true });
+    if (f.truncated) return url;
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(f.text)}`; // an SVG, read as text
   }
-  return f.stream ? fileDownloadURL(mid, f.path, cwd, { inline: true }) : `data:${f.mime};base64,${f.data ?? ""}`;
+  return f.stream ? url : `data:${f.mime};base64,${f.data ?? ""}`;
 }
 
 // ── loading ───────────────────────────────────────────────
@@ -128,12 +130,19 @@ export interface FileDoc {
   reload: () => void;
 }
 
-export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
+function normalizeFile(f: FileContent) {
+  // Go omits an empty Text field. Only complete zero-byte text metadata can stand in for that missing field.
+  const emptyText = f.text === undefined && f.size === 0 && !f.offset && !f.next && !f.truncated && !f.is_dir && !f.stream && f.data === undefined
+    && (f.mime?.startsWith("text/") || /^application\/(?:[\w.-]+\+)?json(?:;|$)/.test(f.mime ?? ""));
+  return emptyText ? { ...f, text: "" } : f;
+}
+
+export function useFileDoc(mid: string, path: string, cwd?: string, paused = false): FileDoc {
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const [reloads, setReloads] = useState(0);
   // Each identity/reload owns its pages and callbacks. An old all()/more() must never borrow a new document.
   const s = useMemo(() => ({
-    mid, path, cwd, reloads,
+    mid, path, cwd, reloads, deferred: false,
     gen: 0, active: true, ac: null as AbortController | null, file: null as FileContent | null, pages: [] as string[], next: 0,
     pending: null as Promise<boolean> | null, complete: false, revision: "", changed: false, error: "", missing: false, pageError: "",
   }), [mid, path, cwd, reloads]);
@@ -146,10 +155,7 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
     api<FileContent>(fileURL(s.mid, s.path, s.cwd), { signal: ac.signal })
       .then((f) => {
         if (!s.active || gen !== s.gen) return;
-        // Go omits an empty Text field. Only complete zero-byte text metadata can stand in for that missing field.
-        const emptyText = f.text === undefined && f.size === 0 && !f.offset && !f.next && !f.truncated && !f.is_dir && !f.stream && f.data === undefined
-          && (f.mime?.startsWith("text/") || /^application\/(?:[\w.-]+\+)?json(?:;|$)/.test(f.mime ?? ""));
-        const file = emptyText ? { ...f, text: "" } : f;
+        const file = normalizeFile(f);
         Object.assign(s, {
           file, pages: typeof file.text === "string" ? [file.text] : [], next: f.next ?? 0,
           revision: f.revision || "", complete: !f.next && !f.truncated,
@@ -170,6 +176,85 @@ export function useFileDoc(mid: string, path: string, cwd?: string): FileDoc {
       if (s.ac === ac) s.ac = null;
     };
   }, [s]);
+
+  // Use the node's resolved spelling for both the subscription and its echoed directory.
+  const live = s.file?.revision && ["code", "markdown", "json", "image", "pdf"].includes(viewKind(s.file));
+  const parent = live && s.file ? dirName(s.file.path) || "." : "";
+  const refresh = useRef<AbortController | null>(null);
+  const reread = useCallback(async () => {
+    if (!s.active || !s.file || !s.ac || !s.file.revision) return;
+    if (paused) {
+      s.deferred = true;
+      return;
+    }
+    refresh.current?.abort();
+    const ac = new AbortController();
+    refresh.current = ac;
+    const signal = AbortSignal.any([ac.signal, s.ac.signal]);
+    const readPage = (offset = 0) => api<FileContent>(fileURL(mid, path, cwd, offset), { signal, dedupe: false });
+    try {
+      // A sibling write must not transfer a large first page. ServeContent quotes the same revision as an ETag.
+      if (s.file.next || s.file.size >= (256 << 10)) {
+        let tag: string | null = null;
+        await api(`/machines/${enc(mid)}/file/download?path=${enc(path)}&cwd=${enc(cwd ?? "")}`, {
+          method: "HEAD", cache: "no-store", signal, allowHtmlResponse: true,
+          onResponse: (headers) => { tag = headers.get("ETag"); },
+        }).catch((e) => {
+          // HEAD has no error body. Let file.read distinguish a missing file from a missing route.
+          if (!(e instanceof ApiError && [404, 405].includes(e.status))) throw e;
+        });
+        if (signal.aborted || (!s.missing && tag === `"${s.file.revision}"`)) return;
+      }
+      const file = normalizeFile(await readPage());
+      if (signal.aborted || !file.revision || (!s.missing && file.revision === s.file.revision)) return;
+      // Keep the old image or PDF mounted until useSignedURL can pick up the new URL synchronously.
+      if ((file.stream || file.truncated) && ["image", "pdf"].includes(viewKind(file))) {
+        const signed = await signURL(inlineSrc(mid, file, cwd, file.revision), { signal });
+        if (signal.aborted || !signed) return;
+      }
+      // Stage the same number of pages before swapping. Never combine revisions or shrink to page one.
+      const pages = typeof file.text === "string" ? [file.text] : [];
+      let last = file;
+      while (pages.length && last.next && pages.length < s.pages.length) {
+        const offset = last.next;
+        last = await readPage(offset);
+        if (signal.aborted) return;
+        if (last.revision !== file.revision || typeof last.text !== "string" || (last.next && last.next <= offset) || (!last.next && last.truncated)) {
+          throw new Error(t("session-files-fileview.file_changed_detail"));
+        }
+        pages.push(last.text);
+      }
+      ++s.gen;
+      Object.assign(s, { file, pages, next: last.next ?? 0, revision: file.revision, complete: !last.next && !last.truncated,
+        pending: null, changed: false, pageError: "", missing: false, error: "" });
+      bump();
+    } catch (e) {
+      if (signal.aborted || isAbort(e)) return;
+      if (e instanceof ApiError && e.status === 404 && e.code === "not_found") {
+        ++s.gen;
+        s.pending = null;
+        s.changed = false;
+        s.missing = true;
+        bump();
+      } else toast(errorText(e), "error");
+    } finally {
+      if (refresh.current === ac) refresh.current = null;
+    }
+  }, [s, mid, path, cwd, paused]);
+  useLayoutEffect(() => {
+    if (!paused && s.deferred) {
+      s.deferred = false;
+      void reread();
+    }
+    return () => {
+      if (refresh.current) s.deferred = true;
+      refresh.current?.abort();
+      refresh.current = null;
+    };
+  }, [paused, reread, s]);
+  useFsLive(parent ? mid : "", cwd || (parent.startsWith("/") || WINDOWS_PATH.test(parent) ? parent : "."), [parent], false, ({ dirs }) => {
+    if (dirs.includes(parent)) void reread();
+  });
 
   const more = useCallback(async () => {
     if (!s.active || !s.file || s.changed || s.next <= 0 || s.pending) return false;
@@ -306,7 +391,10 @@ export function FileView({
   /** The file is not on the computer: the caller shows something else instead of a page saying so. */
   onMissing?: () => void;
 }) {
-  const doc = useFileDoc(mid, path, cwd);
+  const fileScope = `${mid}\0${cwd ?? ""}\0${path}`;
+  const [editingState, setEditingState] = useState<{ scope: string; open: boolean }>({ scope: fileScope, open: false });
+  const editing = !readOnly && editingState.scope === fileScope && editingState.open;
+  const doc = useFileDoc(mid, path, cwd, editing);
   const f = doc.file;
   const kind = f ? viewKind(f) : null;
   // Where the file was asked for: a path the conversation gave relative is in its folder.
@@ -326,7 +414,6 @@ export function FileView({
   useEffect(() => {
     if (doc.missing) onMissing?.();
   }, [doc.missing, onMissing]);
-  const fileScope = `${mid}\0${cwd ?? ""}\0${path}`;
   const [savingScope, setSavingScope] = useState<string | null>(null);
   const saving = savingScope === fileScope;
   const downloadGen = useRef(0);
@@ -334,11 +421,9 @@ export function FileView({
   const features = useStore((s) => s.features);
   const home = useStore((s) => s.machines.find((m) => m.id === mid)?.home);
   // Edit (#5829): text files up to 1 MB read whole, where the hub writes files
-  const canWrite = !readOnly && hubHas(features, FILE_WRITE_FEATURE);
+  const canWrite = !doc.missing && !readOnly && hubHas(features, FILE_WRITE_FEATURE);
   const canPreviewArchive = hubHas(features, FILE_ARCHIVE_FEATURE);
   const isArchive = Boolean(f && kind === "binary" && isArchiveFile(f.name, f.mime));
-  const [editingState, setEditingState] = useState<{ scope: string; open: boolean }>({ scope: fileScope, open: false });
-  const editing = !readOnly && editingState.scope === fileScope && editingState.open;
   const setEditing = (open: boolean) => setEditingState({ scope: fileScope, open });
   const [reviewDialogState, setReviewDialogState] = useState<{
     scope: string;
@@ -618,11 +703,11 @@ export function FileView({
   } else if (kind === "directory") {
     body = <FolderList file={f} onOpen={onOpenPath} />;
   } else if (kind === "image" && !(typeof f.text === "string" && mode === "source")) {
-    body = <ImageView file={f} src={inlineSrc(mid, f, cwd)} fallback={/^image\/hei[cf]/.test(f.mime ?? "") || /\.(heic|heif)$/i.test(f.name) ? fileThumbURL(mid, f.path, cwd, 1024) : undefined} />;
+    body = <ImageView file={f} src={inlineSrc(mid, f, cwd, f.revision)} fallback={/^image\/hei[cf]/.test(f.mime ?? "") || /\.(heic|heif)$/i.test(f.name) ? fileThumbURL(mid, f.path, cwd, 1024) : undefined} />;
   } else if (kind === "video" || kind === "audio") {
     body = <MediaView mid={mid} cwd={cwd} requestedPath={path} file={f} kind={kind} />;
   } else if (kind === "pdf") {
-    body = <PdfView file={f} src={f.stream ? inlineSrc(mid, f, cwd) : ""} />;
+    body = <PdfView file={f} src={f.stream ? inlineSrc(mid, f, cwd, f.revision) : ""} />;
   } else if (kind === "html" && mode === "rendered" && !(doc.next > 0 && !wantAll)) {
     body =
       doc.next > 0 ? (
@@ -880,17 +965,19 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: 
   }, [line, lines.length, jumpTo]);
 
   // Opened without a line: back where it was last scrolled (its first line on screen), read on until that is there.
-  const back = useRef(line || !keep ? 0 : (keptSpot(keep.mid, keep.path, keep.view)?.line ?? 0));
+  const back = useRef(line || !keep ? undefined : keptSpot(keep.mid, keep.path, keep.view));
   useEffect(() => {
-    if (back.current > lines.length && next > 0 && !loadingMore && !pageError) void more();
+    if ((back.current?.line ?? 0) > lines.length && next > 0 && !loadingMore && !pageError) void more();
   }, [lines.length, next, loadingMore, pageError, more]);
   useLayoutEffect(() => {
     const el = scroller.current;
-    const want = back.current;
+    const want = back.current?.line;
     if (!want || !el || (want > lines.length && next > 0 && !pageError)) return;
-    back.current = 0;
+    const offset = back.current?.offset ?? 0;
+    back.current = undefined;
     jumpTo(Math.min(want, lines.length), "top");
-  }, [lines.length, next, pageError, jumpTo]);
+    if (!wrapped && offset > 0 && offset < LH) el.scrollTop += offset;
+  }, [lines.length, next, pageError, jumpTo, wrapped]);
 
   // Refine pending jumps (after toggling wrap, or once a large wrapped file's window mounts the target row).
   useLayoutEffect(() => {
@@ -917,7 +1004,11 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: 
   useKeepScroll(
     scroller,
     keep,
-    (el) => ({ line: wrapped ? firstVisibleCodeLine(el, PAD, LH) : Math.floor(Math.max(0, el.scrollTop - PAD) / LH) + 1 }),
+    (el) => {
+      if (wrapped) return { line: firstVisibleCodeLine(el, PAD, LH) };
+      const y = Math.max(0, el.scrollTop - PAD);
+      return { line: Math.floor(y / LH) + 1, offset: y % LH };
+    },
     lines.length > 0,
   );
 
@@ -1005,7 +1096,8 @@ function CodeView({ doc, file, text, line, lineTo, note, where, source, keep }: 
         <div
           ref={scroller}
           className="min-h-0 flex-1 overflow-auto bg-inset font-mono text-label"
-          style={{ lineHeight: `${LH}px` }}
+          // The fixed window already positions the first visible line. Anchoring its spacer moves it a second time.
+          style={{ lineHeight: `${LH}px`, overflowAnchor: wrapped ? undefined : "none" }}
           data-testid="file-code"
           data-wrap={wrapped ? "true" : undefined}
         >

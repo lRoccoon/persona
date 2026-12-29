@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentMark } from "./AgentMark";
 import { BrandMark } from "./BrandMark";
 import { avatarParts, CodingAgentAvatar } from "./CodingAgentAvatar";
+import { ProviderBrandMark } from "./ProviderBrandMark";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -73,6 +74,16 @@ describe("mark files", () => {
     const fallback = host.querySelector<HTMLElement>("[data-brand-fallback]")!;
     expect(fallback).not.toBeNull();
     expect(fallback.style.width).toBe("25px");
+    expect(fallback.querySelector("svg")).not.toBeNull();
+  });
+
+  it("draws a model provider's mark, and its fallback icon in the same box when the file cannot load", () => {
+    act(() => root.render(<ProviderBrandMark brand="zhipu" size={18} />));
+    expect(host.querySelector('[data-provider-brand="zhipu"] img')).not.toBeNull();
+    fail("zhipu.svg");
+    const fallback = host.querySelector<HTMLElement>('[data-provider-brand-fallback="zhipu"]')!;
+    expect(fallback).not.toBeNull();
+    expect(fallback.style.width).toBe("18px");
     expect(fallback.querySelector("svg")).not.toBeNull();
   });
 });

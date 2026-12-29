@@ -51,7 +51,7 @@ type Host interface {
 	// IsLeader says whether conversation id is a direction's leader: Service.supervisionRoleOf(ctx, id).IsLeader(), its
 	// supervision role, not the settings' leaders list Service.isLeader reads (2 uses).
 	IsLeader(ctx context.Context, id string) bool
-	// DirectionProject is the project of the direction conversation id leads (Service.directionSnapshot), and whether
+	// DirectionProject is the project of the direction conversation id leads (conversation/direction), and whether
 	// that direction is open (it has not ended); "", false when there is none (2 uses).
 	DirectionProject(ctx context.Context, id string) (project string, open bool)
 	// EntriesReadAccess is the ledger API's ReadAccess: whether the extension's live grant reads the ledger (1 uses).

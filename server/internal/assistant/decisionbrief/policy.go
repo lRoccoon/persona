@@ -15,7 +15,7 @@ type Policy struct {
 }
 
 // Bind the policy before entering a critical section. Resolving the
-// declaration can read session state and must not run under a fleet lock.
+// declaration can read session state and must not run under the cards' lock.
 func bind(ctx context.Context, tool string, fields toolschema.CompatPolicy) Policy {
 	if toolschema.Status(ctx, tool) != toolschema.Stale {
 		return Policy{}

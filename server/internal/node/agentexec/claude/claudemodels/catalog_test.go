@@ -2,10 +2,12 @@ package claudemodels_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/claudemodels"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // managedNode has one managed launcher. Its CLI answers only once the launcher's gateway was asked too.
@@ -72,5 +75,35 @@ func TestManagedListAsksTheGatewayMeanwhile(t *testing.T) {
 	got, err := claudemodels.NewCatalog(n, n, n).Models(ctx, agentexec.CatalogAsk{Launcher: "gw"})
 	if err != nil || len(got.Models.Models) != 2 || got.Models.Models[0].ID != "fable" || got.Models.Models[1].ID != "gateway-model" {
 		t.Fatalf("got %+v, %v", got.Models.Models, err)
+	}
+}
+
+type missingClaudeNode struct{ managedNode }
+
+func (missingClaudeNode) Managed(string) (proto.ManagedLauncher, bool) {
+	return proto.ManagedLauncher{}, false
+}
+func (missingClaudeNode) Direct(string) bool { return false }
+func (missingClaudeNode) Command(ctx context.Context, c agentexec.CatalogCommand) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `echo "zsh:1: command not found: claude" >&2; exit 127`)
+	cmd.Dir = c.Dir
+	osproc.KillGroupOnCancel(cmd)
+	return cmd, nil
+}
+
+// When Claude Code is not installed, Catalog.Models returns a structured claude_missing RPC error instead of an
+// uncoded failure that would surface as HTTP 502 on the hub.
+func TestMissingClaudeReturnsCodedRPCError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh")
+	}
+	n := missingClaudeNode{managedNode{t: t}}
+	_, err := claudemodels.NewCatalog(n, n, n).Models(t.Context(), agentexec.CatalogAsk{Launcher: "claude"})
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != proto.CodeClaudeMissing {
+		t.Fatalf("Models(claude) without binary = %#v, want *rpc.Error{Code:%q}", err, proto.CodeClaudeMissing)
+	}
+	if !strings.Contains(string(re.Data), `"delivered":"none"`) {
+		t.Fatalf("claude_missing data = %s, want delivered:none", re.Data)
 	}
 }

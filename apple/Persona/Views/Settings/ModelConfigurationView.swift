@@ -978,19 +978,11 @@ struct ModelConfigurationLink: View {
 
     var body: some View {
         Button { showing = true } label: {
-            if AppStyle.current.usesBeautifulUI {
-                BUIListRow(title) { IconTile(Theme.Icon.model, tint: Theme.accent) } trailing: {
-                    Text(summary ?? String(localized: "Managed centrally")).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
-                }
-            } else {
-                LabeledContent {
-                    Text(summary ?? String(localized: "Managed centrally")).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
-                } label: {
-                    Label(title, systemImage: Theme.Icon.model).lineLimit(1)
-                }
-                .lineLimit(1)
-                .contentShape(.rect)
+            SettingsIconValueRow(title, symbol: Theme.Icon.model, tint: Theme.accent) {
+                Text(summary ?? String(localized: "Managed centrally")).font(Theme.Font.label).foregroundStyle(.secondary).lineLimit(1)
             }
+            .lineLimit(1)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("model-config-link")

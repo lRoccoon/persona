@@ -7,7 +7,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPages } from "../../lib/lazy-page";
-import type { Machine } from "../../lib/types";
+import type { AssistantInfo, Machine } from "../../lib/types";
 import type { Readiness } from "../../lib/readiness";
 
 vi.hoisted(() => {
@@ -16,12 +16,12 @@ vi.hoisted(() => {
   g.matchMedia = (q: string) => ({ matches: /pointer:\s*fine/.test(q), addEventListener() {}, removeEventListener() {} });
 });
 
-const fake = vi.hoisted(() => ({ machines: [] as Machine[], features: [] as string[] }));
+const fake = vi.hoisted(() => ({ machines: [] as Machine[], features: [] as string[], assistant: null as AssistantInfo | null }));
 vi.mock("../../lib/store", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../lib/store")>();
   return {
     ...real,
-    useStore: <T,>(select: (s: ReturnType<typeof real.getState>) => T) => select({ ...real.getState(), loaded: true, machines: fake.machines, features: fake.features, assistant: null }),
+    useStore: <T,>(select: (s: ReturnType<typeof real.getState>) => T) => select({ ...real.getState(), loaded: true, machines: fake.machines, features: fake.features, assistant: fake.assistant }),
   };
 });
 
@@ -102,6 +102,7 @@ beforeEach(() => {
   readiness = setup;
   fake.features = ["assistant_readiness"];
   fake.machines = [];
+  fake.assistant = null;
   calls.length = 0;
   startReply = () => json({ session: { machine_id: "m", session_id: "s" } });
   vi.stubGlobal("fetch", vi.fn(hub));
@@ -393,5 +394,43 @@ describe("the main conversation's readiness", () => {
     expect(buttons.some((t) => t.includes("如何安装"))).toBe(true);
     act(() => cardRoot.unmount());
     cardHost.remove();
+  });
+
+  it("hides the failed model pill and skips probing claude models while cold-start setup is blocked without usable launchers", async () => {
+    const { setRosterDefault, BUILTIN_MANAGER, resetManagerChoice } = await import("../../lib/manager-choice");
+    setRosterDefault(BUILTIN_MANAGER);
+    fake.assistant = { machine_id: "m-setup", launcher: "claude", main: "", conversations: [] };
+    readiness = {
+      ...setup,
+      next: "claude",
+      machine: { id: "m-setup", name: "Studio" },
+      steps: [
+        { id: "computer", state: "ok", machine: "m-setup" },
+        {
+          id: "claude", state: "problem", code: "claude_missing", machine: "m-setup", launcher: "claude",
+          title: "还没装 Claude Code", detail: "先安装 Claude Code，或改用 API Key。",
+          action: { id: "install_claude" }, alt_actions: [{ id: "connect_model" }],
+        },
+        { id: "model", state: "unknown", launcher: "claude" },
+        { id: "first_message", state: "todo" },
+      ],
+    };
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const path = url.split("?")[0]!;
+      calls.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/api/v1/assistant/readiness") return Promise.resolve(json(readiness));
+      if (path === "/api/v1/machines/m-setup/launchers") return Promise.resolve(json({ launchers: [], default: { provider: "claude" }, unavailable: [] }));
+      return Promise.resolve(json({ error: "not found", code: "not_found" }, 404));
+    }));
+    try {
+      await render();
+      await until(blockedButton);
+      await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); });
+      expect(host.querySelector("[data-model-pill]")).toBeNull();
+      expect(calls).not.toContain("GET /api/v1/machines/m-setup/launchers/claude/models");
+    } finally {
+      resetManagerChoice();
+    }
   });
 });

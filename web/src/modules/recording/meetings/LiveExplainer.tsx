@@ -15,12 +15,14 @@ import { Button, Switch, cx, toast } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { liveClock } from "./meeting-parts";
 import { syncDirectPrivateAsks, type JustMeRef } from "./just-me";
+import { JumpToLatestButton, useAutoScroll } from "./use-auto-scroll";
 
 const COMPANION_PARTS = "explainer,explanations,private_asks";
 const LIVE_POLL_MS = 5000;
 const EXPLAINER_CONTEXT_MAX = 600;
 
 export interface MeetingCompanionLive {
+  recordingId?: string;
   explainerSupported: boolean;
   explainer: MeetingExplainerState;
   explanations: LiveExplanation[];
@@ -306,6 +308,7 @@ export function useMeetingCompanionLive(
   );
 
   return {
+    recordingId,
     explainerSupported,
     explainer,
     explanations,
@@ -324,11 +327,13 @@ export function LiveExplainer({
   disabled,
   canFollowUp,
   onFollowUp,
+  className,
 }: {
   companion: MeetingCompanionLive;
   disabled?: boolean;
   canFollowUp: boolean;
   onFollowUp: (ref: JustMeRef) => void;
+  className?: string;
 }) {
   const { explainerSupported, explainer, explanations, updating, updateExplainer } = companion;
   const [editingContext, setEditingContext] = useState(false);
@@ -336,6 +341,10 @@ export function LiveExplainer({
   const mountedRef = useRef(true);
   const savingRef = useRef(false);
   const editEpochRef = useRef(0);
+  const visible = explainerSupported || explanations.length > 0;
+  const lastExplanation = explanations.at(-1);
+  const scrollKey = `${explanations.length}:${lastExplanation?.id ?? ""}:${lastExplanation?.explanation.length ?? 0}`;
+  const scroll = useAutoScroll({ contentKey: scrollKey, resetKey: companion.recordingId ?? "", active: visible });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -357,7 +366,7 @@ export function LiveExplainer({
     }
   }, [explainerSupported, editingContext]);
 
-  if (!explainerSupported && explanations.length === 0) return null;
+  if (!visible) return null;
 
   const toggleEditContext = () => {
     editEpochRef.current += 1;
@@ -387,25 +396,25 @@ export function LiveExplainer({
     <div
       data-testid="meeting-explainer-panel"
       data-enabled={explainer.enabled ? "on" : "off"}
-      className="flex flex-col gap-2.5 rounded-card border border-line bg-inset/60 p-3"
+      className={cx("flex min-h-0 min-w-0 flex-col overflow-clip rounded-card border border-line bg-inset/50", className)}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      <div className="flex shrink-0 min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line/80 px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <Icon name="sparkles" size={14} className={cx("shrink-0", explainer.enabled ? "text-accent-ink" : "text-ink-3")} />
-          <h3 className="truncate text-meta font-semibold text-ink">{t("recording.meet_explainer_title")}</h3>
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-field px-1.5 py-0.5 text-submeta text-ink-3">
+          <h3 className="shrink-0 whitespace-nowrap text-card-title font-semibold text-ink">{t("recording.meet_explainer_title")}</h3>
+          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-field px-1.5 py-0.5 text-submeta text-ink-3">
             <Icon name="lock" size={10} />
             {t("recording.meet_explainer_private_badge")}
           </span>
         </div>
         {explainerSupported && (
-          <>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               data-testid="meeting-explainer-context-btn"
               disabled={disabled || updating}
               onClick={toggleEditContext}
-              className="inline-flex items-center gap-1 rounded-control px-2 py-1 text-label text-ink-2 hover:bg-hover disabled:opacity-40"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-control px-2 py-1 text-label text-ink-2 hover:bg-hover disabled:opacity-40"
             >
               <Icon name="pencil" size={12} />
               <span>{t("recording.meet_explainer_context_edit")}</span>
@@ -417,7 +426,7 @@ export function LiveExplainer({
               label={t("recording.meet_explainer_toggle")}
               testId="meeting-explainer-toggle"
             />
-          </>
+          </div>
         )}
       </div>
 
@@ -427,7 +436,7 @@ export function LiveExplainer({
             e.preventDefault();
             void saveContext();
           }}
-          className="flex items-center gap-2"
+          className="flex shrink-0 items-center gap-2 border-b border-line/60 px-4 py-2.5"
         >
           <input
             value={draft}
@@ -451,53 +460,68 @@ export function LiveExplainer({
       )}
 
       {!editingContext && explainer.context?.trim() && (
-        <p className="truncate text-label text-ink-3" data-testid="meeting-explainer-context-preview">
+        <p className="shrink-0 truncate border-b border-line/60 px-4 py-2 text-label text-ink-3" data-testid="meeting-explainer-context-preview">
           {explainer.context.trim()}
         </p>
       )}
 
-      <div data-testid="meeting-explanations" className="flex max-h-72 flex-col gap-2 overflow-y-auto">
-        {explanations.length === 0 ? (
-          <p className="py-1 text-label leading-relaxed text-ink-3">
-            {explainer.enabled ? t("recording.meet_explainer_waiting") : t("recording.meet_explainer_off")}
-          </p>
-        ) : (
-          explanations.map((item) => {
-            const clock = item.clock || liveClock(item.at * 1000);
-            return (
-              <article
-                key={item.id}
-                data-testid="meeting-explanation-card"
-                className="flex flex-col gap-1 rounded-control border border-line/80 bg-surface px-3 py-2 shadow-xs"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">{item.term}</span>
-                  <span className="shrink-0 rounded bg-field px-1.5 py-0.5 text-submeta text-ink-3 tabular-nums">
-                    {clock}
-                  </span>
-                  {canFollowUp && (
-                    <button
-                      type="button"
-                      data-testid="meeting-explanation-followup"
-                      onClick={() =>
-                        onFollowUp({
-                          explanationId: item.id,
-                          term: item.term,
-                          at: item.at,
-                          clock,
-                        })
-                      }
-                      className="shrink-0 rounded-control px-2 py-0.5 text-label font-medium text-accent-ink hover:bg-accent-tint"
-                    >
-                      {t("recording.meet_explainer_follow_up")}
-                    </button>
-                  )}
-                </div>
-                <p className="whitespace-pre-wrap text-label leading-relaxed text-ink-2">{item.explanation}</p>
-              </article>
-            );
-          })
-        )}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scroll.scrollRef}
+          onScroll={scroll.onScroll}
+          data-testid="meeting-explanations"
+          className="min-h-56 max-h-96 flex-1 overflow-y-auto px-4 py-3 lg:min-h-0 lg:max-h-none"
+        >
+          <div ref={scroll.contentRef} className="flex flex-col gap-3">
+            {explanations.length === 0 ? (
+              <p className="py-1 text-meta leading-relaxed text-ink-3">
+                {explainer.enabled ? t("recording.meet_explainer_waiting") : t("recording.meet_explainer_off")}
+              </p>
+            ) : (
+              explanations.map((item) => {
+                const clock = item.clock || liveClock(item.at * 1000);
+                return (
+                  <article
+                    key={item.id}
+                    data-testid="meeting-explanation-card"
+                    className="flex flex-col gap-1.5 rounded-control border border-line/80 bg-surface p-3.5 shadow-hairline"
+                  >
+                    <div className="flex min-w-0 items-start gap-2">
+                      <span className="min-w-0 flex-1 break-words text-[length:var(--chat-body)] font-semibold leading-snug text-ink">{item.term}</span>
+                      <span className="mt-0.5 shrink-0 rounded-chip bg-field px-2 py-0.5 text-label text-ink-3 tabular-nums">
+                        {clock}
+                      </span>
+                      {canFollowUp && (
+                        <button
+                          type="button"
+                          data-testid="meeting-explanation-followup"
+                          onClick={() =>
+                            onFollowUp({
+                              explanationId: item.id,
+                              term: item.term,
+                              at: item.at,
+                              clock,
+                            })
+                          }
+                          className="shrink-0 whitespace-nowrap rounded-control bg-accent-tint/70 px-2.5 py-1 text-label font-medium text-accent-ink hover:bg-accent-tint"
+                        >
+                          {t("recording.meet_explainer_follow_up")}
+                        </button>
+                      )}
+                    </div>
+                    <p className="whitespace-pre-wrap text-[length:var(--chat-secondary)] leading-relaxed text-ink-2">{item.explanation}</p>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </div>
+        <JumpToLatestButton
+          visible={scroll.paused}
+          hasNew={scroll.hasNew}
+          onClick={scroll.jumpToLatest}
+          testId="meeting-explainer-jump-latest"
+        />
       </div>
     </div>
   );

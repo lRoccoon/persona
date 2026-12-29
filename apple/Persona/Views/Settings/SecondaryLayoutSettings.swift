@@ -153,6 +153,7 @@ extension SecondaryPlacementRegion {
         case .fileWorkspace: "Workspace Tabs"
         case .filePreview: "File Preview"
         case .webPreview: "Preview Controls"
+        case .assistantMigration: "Assistant"
         }
     }
 
@@ -175,6 +176,7 @@ extension SecondaryPlacementRegion {
         case .fileWorkspace: FileWorkspacePlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }
         case .filePreview: FilePreviewPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }
         case .webPreview: WebPreviewPlacement.allCases.map { LayoutAction(action: $0, title: $0.title) }
+        case .assistantMigration: [LayoutAction(action: AssistantMigrationPlacement.move, title: "Move to another computer")]
         }
     }
 }

@@ -471,13 +471,18 @@ func (v candidateVerdict) wireModel() string {
 
 func (v candidateVerdict) wire(lang i18n.Lang) proto.CombinationVerdict {
 	if v.missingChannel {
+		ch := strings.TrimSpace(cmp.Or(v.launcher, v.spec.Channel))
+		text := i18n.T(lang, "assistant-execution.reason_channel_unconfigured")
+		if ch != "" {
+			text = i18n.T(lang, "assistant-execution.reason_channel_unknown", i18n.Args{"channel": ch})
+		}
 		return proto.CombinationVerdict{
 			Spec:  v.spec,
 			Level: proto.CombinationBlocked,
 			Reasons: []proto.CombinationReason{{
 				Code:      proto.ReasonChannelUnknown,
 				Dimension: "channel",
-				Text:      i18n.T(lang, "assistant-execution.reason_channel_unknown", i18n.Args{"channel": v.launcher}),
+				Text:      text,
 			}},
 		}
 	}

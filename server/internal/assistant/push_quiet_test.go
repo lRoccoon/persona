@@ -126,7 +126,7 @@ func TestQuietPermissionCardStaysWithItsSupervisor(t *testing.T) {
 		}
 	})
 	step("with_the_leader", func(t *testing.T) {
-		if todo, ok := e.s.routedTo("ix1", "lead1", false); !ok || todo != e.todo.ID {
+		if todo, ok := e.s.fleet.cards.AnswersFrom("ix1", "lead1", false); !ok || todo != e.todo.ID {
 			t.Fatal("the card is not with the task's leader")
 		}
 	})
@@ -165,7 +165,7 @@ func TestQuietOwnerOnlyCardHasNoDeadline(t *testing.T) {
 	if got := e.cardPushes("ix1"); len(got) != 0 {
 		t.Fatalf("the owner was pushed on a timeout: %v", got)
 	}
-	if todo, ok := e.s.routedTo("ix1", "lead1", false); !ok || todo != e.todo.ID {
+	if todo, ok := e.s.fleet.cards.AnswersFrom("ix1", "lead1", false); !ok || todo != e.todo.ID {
 		t.Fatal("the card is not parked with its leader")
 	}
 	if !e.lastShown("ix1").Delegating {
@@ -199,7 +199,7 @@ func TestQuietQuestionHasNoAbsoluteDeadline(t *testing.T) {
 	if !e.lastShown("ix1").Delegating {
 		t.Fatal("the ordinary question left its supervisors")
 	}
-	if todo, ok := e.s.routedTo("ix1", "lead1", false); !ok || todo != e.todo.ID {
+	if todo, ok := e.s.fleet.cards.AnswersFrom("ix1", "lead1", false); !ok || todo != e.todo.ID {
 		t.Fatal("the ordinary question is not parked with its leader")
 	}
 }
@@ -225,7 +225,7 @@ func TestQuietOwnerOnlyNeedsYouReleaseStopsAtTheLastRung(t *testing.T) {
 	if got := e.cardPushes("ix1"); len(got) != 0 {
 		t.Fatalf("the owner was pushed because the main conversation needs them: %v", got)
 	}
-	if _, ok := e.s.routedTo("ix1", "conv1", false); !ok {
+	if _, ok := e.s.fleet.cards.AnswersFrom("ix1", "conv1", false); !ok {
 		t.Fatal("the card left the main conversation")
 	}
 	if got := len(e.heldNotices(e.todo.ID)); got != 0 {
@@ -256,7 +256,7 @@ func TestParkedCardStaysWhenTheSwitchIsOff(t *testing.T) {
 	if n := e.pushesOf("ix1"); n != 0 {
 		t.Fatalf("pushed %d times once the switch was off", n)
 	}
-	if _, ok := e.s.routedTo("ix1", "lead1", false); !ok {
+	if _, ok := e.s.fleet.cards.AnswersFrom("ix1", "lead1", false); !ok {
 		t.Fatal("the card left its leader")
 	}
 }
@@ -437,9 +437,8 @@ func TestHeldEscalationIsNotReEscalatable(t *testing.T) {
 	if shown := e.lastShown("ix1"); shown.PushLevel != assistantwire.LevelP1 {
 		t.Fatalf("held escalation interaction push_level = %q, want %q", shown.PushLevel, assistantwire.LevelP1)
 	}
-	e.s.fleet.mu.Lock()
-	storedLevel := e.s.fleet.interactions["ix1"].ix.PushLevel
-	e.s.fleet.mu.Unlock()
+	stored, _ := e.s.fleet.cards.View("ix1")
+	storedLevel := stored.Ix().PushLevel
 	if storedLevel != assistantwire.LevelP1 {
 		t.Fatalf("stored pending interaction push_level = %q, want %q", storedLevel, assistantwire.LevelP1)
 	}

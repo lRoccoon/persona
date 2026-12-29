@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -651,9 +652,7 @@ func TestPendingReminderKeepsDerivedCardPushLevel(t *testing.T) {
 			ToolInput: json.RawMessage(`{"decision_scope":"internal"}`),
 			ExpiresAt: time.Now().Add(2 * time.Hour).UTC(),
 		}
-		ft.s.fleet.mu.Lock()
-		ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, told: true}
-		ft.s.fleet.mu.Unlock()
+		pendCard(ft.s, cardbooktest.Card{Ix: ix, Told: true})
 		ft.s.notifyInteraction(ix, "Mac", false)
 		ft.s.armPendingReminder(ix)
 

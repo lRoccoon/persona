@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -570,11 +571,13 @@ func TestWithdrawMessageSendSettledTimeoutAndDBErrorPropagation(t *testing.T) {
 		MachineID: "m1", SessionID: "s1", LogicalMachine: "m1", LogicalSession: "s1",
 		State: db.PreparedApprovalExecuting,
 	}
-	// P1-8: Slow blocking Allow (unclosed wait channel) returns execution_in_progress promptly!
-	neverClosed := make(chan struct{})
-	out, err := c.WithdrawMessageSend(ctx, ix.ID, "m1", "s1", "obsolete", nil, &ix, nil, func() (string, proto.Interaction, bool, <-chan struct{}, func(), func()) {
-		return "settled", ix, true, neverClosed, nil, nil
-	}, nil, nil)
+	// P1-8: an Allow that is still being carried out returns execution_in_progress promptly.
+	p := &flowPort{Base: h, durable: c}
+	card := p.register(ix, cardbook.NewPrepared(ctx, approvalops.Operation{}, false))
+	if res := p.cards.Decide(ctx, card, allow(), "", anyCard, nil); res.Deciding() != cardbook.DecideWon {
+		t.Fatal("the approval was not claimed")
+	}
+	out, err := c.WithdrawMessageSend(ctx, ix.ID, "m1", "s1", "obsolete", nil, &ix, nil, p, nil, nil)
 	if err != nil {
 		t.Fatalf("WithdrawMessageSend(settled timeout): %v", err)
 	}
@@ -585,15 +588,9 @@ func TestWithdrawMessageSendSettledTimeoutAndDBErrorPropagation(t *testing.T) {
 	}
 
 	// P1-8: GetLifecycle DB error during settled classification is propagated (never downgraded to cancelled).
-	closedWait := make(chan struct{})
-	close(closedWait)
+	p.cards.Deliver(card, proto.Resolution{})
 	dbBoom := errors.New("postgres read timeout")
-	callCount := 0
-	outErr, err := c.WithdrawMessageSend(ctx, ix.ID, "m1", "s1", "obsolete", nil, &ix, nil, func() (string, proto.Interaction, bool, <-chan struct{}, func(), func()) {
-		callCount++
-		st.getLCErr = dbBoom
-		return "settled", ix, true, closedWait, nil, nil
-	}, nil, nil)
+	outErr, err := c.WithdrawMessageSend(ctx, ix.ID, "m1", "s1", "obsolete", nil, &ix, nil, cardsReadPort{p, func() { st.getLCErr = dbBoom }}, nil, nil)
 	if !errors.Is(err, dbBoom) {
 		t.Fatalf("WithdrawMessageSend(DB error) = (out=%q, err=%v), want %v", outErr, err, dbBoom)
 	}
@@ -605,6 +602,14 @@ func TestWithdrawMessageSendSettledTimeoutAndDBErrorPropagation(t *testing.T) {
 		t.Fatalf("ClassifyEndedMessageSend(InteractionRecord error) = %v, want %v", err, dbBoom)
 	}
 }
+
+// cardsReadPort runs read as the flow turns to the cards.
+type cardsReadPort struct {
+	*flowPort
+	read func()
+}
+
+func (p cardsReadPort) Cards() *cardbook.Book { p.read(); return p.flowPort.Cards() }
 
 type checkedReserveStubStore struct {
 	*lifecycleMemStore

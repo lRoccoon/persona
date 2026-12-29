@@ -15,6 +15,7 @@ import (
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -260,6 +261,11 @@ func (n *Node) readonlyStartIDsBlocked(h *runtimeConn, protected bool, ids ...st
 	})
 }
 
+func (h *runtimeConn) enforcedReadonlyMode(launcher string) string {
+	l, _ := h.launcherNamed(cmp.Or(launcher, h.helloLauncher()))
+	return secgate.EnforcedReadonlyMode(h.agent(), l.PermissionModes)
+}
+
 // runtimeStartOn starts a session in runtime h (session.start): the directory, the first message, the launcher picked
 // and what the form chose with it (model, permission mode, effort), the kind of agent a launcher it does not have
 // starts (agent_type, caps.same_kind), the session to continue. Fields are sent only when set: a runtime that knows
@@ -298,9 +304,8 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	enforcedResume := hasStickyBinding || (p.Resume != "" && n.enforcedReadonlyRuntimeOf(p.Resume) != "")
 	_, isEngineRuntime := engineRuntimes[h.id()]
 	h.mu.Lock()
-	capsReadonly := h.hello.Caps.Readonly
+	capsReadonly, startCapGen := h.hello.Caps.Readonly, h.capGen
 	h.mu.Unlock()
-	startCapGen := h.currentCapGen()
 	startGen := h.currentProfileGen()
 	_, discoveredWrapper := discoveredAgyWrapperEnv(p.Launcher)
 	launcherAgent, launcherKnown := h.launcherIdentity(p.Launcher)
@@ -312,15 +317,12 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		return nil, nil, readonlyStartUnsupported()
 	}
 	if enforceRO {
-		p.EnforceReadonly, p.PermissionMode = true, proto.ModeDefault
-	}
-	if wantEnforceRO && isEngineRuntime && !h.isDaemon() {
+		p.EnforceReadonly, p.PermissionMode = true, h.enforcedReadonlyMode(p.Launcher)
+	} else if wantEnforceRO && isEngineRuntime && !h.isDaemon() {
 		p.PermissionMode, p.EnforceReadonly = proto.ModePlan, true
 	}
-	if p.PermissionMode == "plan" {
-		if !runtimeextras.PlanStartReadonlyAllowed(p.PermissionMode, capsReadonly) {
-			return nil, nil, readonlyStartUnsupported()
-		}
+	if !runtimeextras.PlanStartReadonlyAllowed(p.PermissionMode, capsReadonly) {
+		return nil, nil, readonlyStartUnsupported()
 	}
 	// A remote companion owns its filesystem. For a fresh local start, check the
 	// requested directory on this node before the companion can spawn a worker.
@@ -519,7 +521,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			return nil, nil, readonlyStartUnsupported()
 		}
 	}
-	if enforceRO && !h.isDaemon() && s.PermissionMode != "" && s.PermissionMode != proto.ModeDefault {
+	if enforceRO && !h.isDaemon() && s.PermissionMode != "" && s.PermissionMode != p.PermissionMode {
 		return nil, nil, n.refusedAnswer(ctx, h, p, s.SessionID, beforeOwned, readonlyStartUnsupported())
 	}
 	acceptedTranscript := runtimeextras.StartTranscriptPath(s.SessionID, row.Transcript, namesTranscript, n.transcriptPath)

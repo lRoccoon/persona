@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"net/http"
@@ -95,9 +96,10 @@ func TestWebSettingApprovalWithDeadCallerWithdrawsBeforeFieldValidation(t *testi
 	}})
 	dead, cancel := context.WithCancel(context.Background())
 	cancel()
-	ft.s.fleet.mu.Lock()
-	ft.s.fleet.interactions["ix_dead_mail"].prepared.Caller = dead
-	ft.s.fleet.mu.Unlock()
+	live, _ := ft.s.fleet.cards.View("ix_dead_mail")
+	if joined, err := ft.s.fleet.cards.Join(dead, live.Ix(), nil, false); err != nil || joined.Joining() != cardbook.JoinWaits {
+		t.Fatalf("the caller could not be replaced by a gone one: %v, %v", joined.Joining(), err)
+	}
 	w := httptest.NewRecorder()
 	ft.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/interactions/ix_dead_mail/resolve", strings.NewReader(`{"allow":true}`)))
 	if w.Code != http.StatusGone {

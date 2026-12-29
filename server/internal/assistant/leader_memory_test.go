@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -84,9 +85,9 @@ func TestLeaderMemoryInjectsProjectExtensionAndUserDecisions(t *testing.T) {
 	}
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1" }) // conv1's card answer stayed out above; as main chat's it is global
 	// Compaction recovery for leader deterministically restores direction notes, project extension block, and scoped user decisions.
-	s.directions.mu.Lock()
-	s.directions.m["conv_lead"].Notes = "DIRECTION_REDLINE_RULE"
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead"].Notes = "DIRECTION_REDLINE_RULE"
+	})
 	rec := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "conv_lead", RecoveryID: "leader-compact-1"}).Recovery
 	for _, want := range []string{
 		"DIRECTION_REDLINE_RULE",

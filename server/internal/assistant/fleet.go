@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/agentprefs"
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
@@ -17,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistant/sessionspatch"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
@@ -44,24 +44,14 @@ import (
 // pushes to deliver) and keeps the last of them while the manager is away; it relays the apps' answers here
 // (fleetRoutes) and delivers the pushes (APNs, the relay, its apps' notify events).
 
-// interactionAdmission serializes first-create history checks and registration
-// for one interaction ID without keeping fleet.mu held across database reads.
-// refs includes both the holder and waiters, so an idle gate can be removed.
-type interactionAdmission struct {
-	mu   sync.Mutex
-	refs int
-}
-
 // fleetBook is what the manager keeps of it.
 type fleetBook struct {
 	batchDelivery actionbatchhost.Deliveries
 	custodyGate   supervisionstore.CustodyReadGate
 	mu            sync.Mutex
-	// cardOwnershipGen monotonic card supervisor/route-ownership changes (transfer, reviewer replacement); migrations
-	// resolve ownership off-lock and re-read it in the commit section to abort a destination that moved meanwhile.
-	cardOwnershipGen atomic.Uint64
-	interactions     map[string]*pending
-	admissions       map[string]*interactionAdmission
+	// cards is the pending cards with their lock, which comes before mu: whoever holds mu asks nothing of cards.
+	cards            cardbook.Book
+	admissions       cardbook.Admissions
 	cardBurst        *cardburst.Tracker
 	seen             map[[2]string]time.Time            // (machine, session) -> when the user last looked at it
 	seenRev          atomic.Uint64                      // bumped whenever seen is updated
@@ -75,15 +65,7 @@ type fleetBook struct {
 	cardTell sync.Mutex
 	// A card can be withdrawn while it is being told. Reconnect takes both locks to order its
 	// complete inventory with new cards and withdrawals on the same connection.
-	cardEnd        sync.Mutex
-	codexAnnounced map[string]time.Time // Codex card id -> when it was announced (fleet_ix_codex.go)
-	codexEnded     map[string]time.Time // Codex card id -> when the node stopped listing it (fleet_ix_codex.go)
-	// An exact occurrence can still be in an in-flight node inventory after its receipt.
-	codexAnswered map[string]time.Time
-	// screen owns the screen-card occurrence memory (answered holds, probe
-	// coalescing, detached and handed-back marks) with its own lock; the rules
-	// and records live in screencard.Book (fleet_ix_screen.go).
-	screen screencard.Book
+	cardEnd sync.Mutex
 	// handoffBy: hand-off card id -> the approval that claimed it, with the device the hub vouched for (secret_handoff.go:
 	// only such an approval counts).
 	handoffBy map[string]handoffClaim
@@ -160,11 +142,6 @@ type fleetBook struct {
 
 	askMu sync.Mutex
 	asked map[string]*askedOne // the assistant's own questions and cards on the phone (by interaction id)
-	// preparedEnded: when each prepared approval's card last left the pending map (under mu). A snapshot taken before
-	// the owner answered can still list the card; within askAgainAfter it must not put the answered card back
-	// (reconcilePhoneAsks, #21671).
-	preparedEnded map[string]time.Time
-
 	// reanswered: "Change answer" deliveries reserved or sent, by interaction and answers (fleet_delegate.go): each goes once.
 	reanswered reanswerReservations
 

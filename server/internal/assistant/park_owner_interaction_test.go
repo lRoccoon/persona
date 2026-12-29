@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -131,17 +132,17 @@ func TestParkEvidenceRefusesUnknownResolvedOrIneligibleInteractionIDs(t *testing
 			switch tc.name {
 			case "resolved":
 				ix := parkOwnerPrompt()
-				putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1), told: true})
+				pendCard(s, cardbooktest.Card{Ix: ix, Told: true})
 				if err := s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Allow read-only"}}); err != nil {
 					t.Fatal(err)
 				}
 			case "another workers prompt":
 				ix := parkOwnerPrompt()
 				ix.ID, ix.SessionID = tc.id, "another-worker"
-				putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1), told: true})
+				pendCard(s, cardbooktest.Card{Ix: ix, Told: true})
 			case "a person reply cannot borrow an owner prompt":
 				ix := parkOwnerPrompt()
-				putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1), told: true})
+				pendCard(s, cardbooktest.Card{Ix: ix, Told: true})
 			}
 			before := parkOwnerLedger(t, s, store, todo.ID)
 			pushes, notices, sends := len(f.pushed()), len(f.notices()), len(sentToAgent(f))
@@ -161,7 +162,7 @@ func TestParkEvidenceRefusesUnknownResolvedOrIneligibleInteractionIDs(t *testing
 func TestParkEvidenceRecordsTheVerifiedInteractionWithoutSendingAnotherPrompt(t *testing.T) {
 	s, f, todo, _ := newParkOwnerService(t)
 	ix := parkOwnerPrompt()
-	putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1), told: true})
+	pendCard(s, cardbooktest.Card{Ix: ix, Told: true})
 	// No active task work remains, but the exact pending request is still this parked task's existing request.
 	releaseParkWorker(t, s, todo.ID)
 	pushes, notices, sends, cards := len(f.pushed()), len(f.notices()), len(sentToAgent(f)), len(s.pendingInteractions())
@@ -184,13 +185,13 @@ func TestParkLinksSupervisorOwnerCardWithoutExternalEvidence(t *testing.T) {
 	s, _, todo, _ := newParkOwnerService(t)
 	ix := parkOwnerPrompt()
 	ix.MachineID, ix.SessionID = "server", supervisorOf(todo)
-	putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1)}) // not told: still on its way to the owner
+	pendCard(s, cardbooktest.Card{Ix: ix}) // not told: still on its way to the owner
 	args := map[string]any{"verdict": "parked", "waiting_on": "external_event", "reason": "Waiting for your approval",
 		"evidence": map[string]any{"kind": "external_event", "interaction_id": ix.ID, "next_actor": "owner"}}
 	if _, err := reviewErr(s, todo.ID, args); err == nil || !strings.Contains(err.Error(), "next_actor must be external") {
 		t.Fatalf("a card the owner does not have yet was linked as the wait: %v", err)
 	}
-	s.markTold(ix) // the owner has it now: the call the task_review description gives (#29829) parks on it
+	s.fleet.cards.NoteTold(ix) // the owner has it now: the call the task_review description gives (#29829) parks on it
 	if _, err := reviewErr(s, todo.ID, args); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func TestParkLinksSupervisorOwnerCardWithoutExternalEvidence(t *testing.T) {
 func TestParkedLinkedInteractionIsOneOwnerAskAndResolvesThroughTheExistingPath(t *testing.T) {
 	s, f, todo, store := newParkOwnerService(t)
 	ix := parkOwnerPrompt()
-	putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1), told: true})
+	pendCard(s, cardbooktest.Card{Ix: ix, Told: true})
 	s.record(ix)
 	releaseParkWorker(t, s, todo.ID)
 	if _, err := reviewErr(s, todo.ID, parkExternalInteractionArgs("external_event", ix.ID)); err != nil {

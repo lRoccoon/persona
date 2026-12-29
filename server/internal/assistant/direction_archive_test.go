@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -35,7 +37,7 @@ func TestArchiveEndsDirection(t *testing.T) {
 				t.Fatalf("archived=%v, leaders=%v", s.archive().Has("side1"), s.settings(ctx).Leaders)
 			}
 			s.directionsSync(ctx)
-			if d := s.directionOf("side1"); d == nil || d.EndedAt == nil {
+			if d := s.directions().Of("side1"); d == nil || d.EndedAt == nil {
 				t.Fatalf("direction record after archive: %+v", d)
 			}
 			if _, err := s.makeDirection(ctx, "side1", "", "", ""); err == nil {
@@ -68,12 +70,11 @@ func TestLegacyArchivedDirectionSlots(t *testing.T) {
 	f.mu.Lock()
 	f.offline["laptop"] = true
 	f.mu.Unlock()
-	b := &s.directions
-	b.mu.Lock()
-	s.directionsLocked(ctx)
-	b.m[active[0]] = &direction{MachineID: "laptop", By: directionByUser}
-	s.saveDirectionsLocked(ctx)
-	b.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m[active[0]] = &directionowner.Direction{MachineID: "laptop", By: directionowner.ByUser}
+	})
+	saved, _ := s.directions().All(ctx)
+	mustDo(t, s.store().PutSetting(ctx, settings.DirectionsKey, saved))
 	if err := s.commitConversationDeletion(ctx, deletedConversation{Machine: "other", ID: active[0]}); err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,7 @@ func TestOutsideDirectionReusesArchivedSlot(t *testing.T) {
 	if len(got) != leadersMost || got[0] != first.ID || got[len(got)-1] != next.ID || slices.Contains(got, "old") {
 		t.Fatalf("outside directions after repair: %q", got)
 	}
-	if _, err := e.s.createOutsideDirection(ctx, directionCreateInput{Name: "Too many", Project: "release"}); !errors.Is(err, errDirectionConflict) {
+	if _, err := e.s.createOutsideDirection(ctx, directionCreateInput{Name: "Too many", Project: "release"}); !errors.Is(err, directionowner.ErrConflict) {
 		t.Fatalf("real limit: %v", err)
 	}
 }

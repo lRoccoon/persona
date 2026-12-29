@@ -30,14 +30,21 @@ export interface LiveRateMachine {
   name?: string;
   online: boolean;
   supported: boolean;
+  total_tokens_supported?: boolean;
   state: LiveRateState;
   latest_tps: number;
   avg_tps: number;
   tpm: number;
+  latest_total_tpm?: number;
+  avg_total_tpm?: number;
+  latest_non_cache_tpm?: number;
+  avg_non_cache_tpm?: number;
   latest_rpm: number;
   avg_rpm: number;
   active_sessions: number;
   output: number;
+  total_tokens?: number;
+  non_cache_tokens?: number;
   requests: number;
   last_seen_at?: number;
 }
@@ -46,9 +53,14 @@ export interface LiveRateMachine {
 export interface LiveRateBreakdown {
   name: string;
   output: number;
+  total_tokens_supported?: boolean;
+  total_tokens?: number;
+  non_cache_tokens?: number;
   requests: number;
   tps: number;
   rpm: number;
+  total_tpm?: number;
+  non_cache_tpm?: number;
 }
 
 /** GET /api/v1/machines/live-rate response body (proto.LiveRateReport). */
@@ -60,14 +72,23 @@ export interface LiveRateReport {
   generated_at: number;
   state: LiveRateState;
   basis: LiveRateBasis;
+  total_tokens_supported?: boolean;
   latest_tps: number;
   avg_tps: number;
   tpm: number;
+  latest_total_tpm?: number;
+  avg_total_tpm?: number;
+  latest_non_cache_tpm?: number;
+  avg_non_cache_tpm?: number;
+  latest_cache_hit_rate?: number | null;
   latest_rpm: number;
   avg_rpm: number;
   active_sessions: number;
   points: number[];
   rpm_points: number[];
+  total_tpm_points?: number[];
+  non_cache_tpm_points?: number[];
+  cache_hit_points?: (number | null)[];
   sessions: number[];
   machines: LiveRateMachine[];
   models: LiveRateBreakdown[];
@@ -112,10 +133,15 @@ export function liveRatePath(options: LiveRateFilterOptions = {}): string {
 
 /** Normalizes nullable slices returned from Go JSON encoding so callers always get arrays. */
 export function normalizeLiveRateReport(raw: LiveRateReport): LiveRateReport {
+  const totalSupported = Boolean(raw.total_tokens_supported);
   return {
     ...raw,
+    total_tokens_supported: totalSupported,
     points: Array.isArray(raw.points) ? raw.points : [],
     rpm_points: Array.isArray(raw.rpm_points) ? raw.rpm_points : [],
+    total_tpm_points: Array.isArray(raw.total_tpm_points) ? raw.total_tpm_points : totalSupported ? [] : undefined,
+    non_cache_tpm_points: Array.isArray(raw.non_cache_tpm_points) ? raw.non_cache_tpm_points : totalSupported ? [] : undefined,
+    cache_hit_points: Array.isArray(raw.cache_hit_points) ? raw.cache_hit_points : totalSupported ? [] : undefined,
     sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
     machines: Array.isArray(raw.machines) ? raw.machines : [],
     models: Array.isArray(raw.models) ? raw.models : [],
@@ -126,6 +152,11 @@ export function normalizeLiveRateReport(raw: LiveRateReport): LiveRateReport {
 /** True when at least one machine in the report has sent live-rate telemetry. */
 export function hasLiveRateSupport(report: LiveRateReport | null): boolean {
   return Boolean(report && report.machines.some((m) => m.supported));
+}
+
+/** True when the report carries full-token rolling TPM telemetry (at least one upgraded node). */
+export function hasLiveTotalTokensSupport(report: LiveRateReport | null): boolean {
+  return Boolean(report?.total_tokens_supported);
 }
 
 /** True when a specific machine is online, supports live rate, and is currently active. */
@@ -140,6 +171,13 @@ export function formatTps(tps: number | undefined): string {
   if (tps < 10) return Number(tps.toFixed(1)).toString();
   if (tps < 1000) return String(Math.round(tps));
   return formatTokens(Math.round(tps));
+}
+
+/** Formats tokens per minute using the canonical token formatter ("0", "218K", "4.14M"). */
+export function formatTpm(tpm: number | undefined): string {
+  if (tpm === undefined || !Number.isFinite(tpm)) return "—";
+  if (tpm <= 0) return "0";
+  return formatTokens(Math.round(tpm));
 }
 
 /** Formats approximate requests per minute concisely ("0", "0.5", "3", "42", "1.2K"). */

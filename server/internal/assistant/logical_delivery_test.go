@@ -6,11 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -146,27 +145,18 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 	setupLead := func(t *testing.T, s *Service, f *fakeHub, sessions ...proto.Session) {
 		t.Helper()
 		setSettings(t, s, func(v *Settings) { v.Leaders = []string{"side-chat"} })
-		s.directions.mu.Lock()
-		s.directions.loaded = true
-		s.directions.m = map[string]*direction{"side-chat": {MachineID: "server", Name: "Ops", By: directionByUser}}
-		s.directions.mu.Unlock()
+		setDirections(t, s, map[string]*directionowner.Direction{"side-chat": {MachineID: "server", Name: "Ops", By: directionowner.ByUser}})
 		f.setSessions("server", sessions...)
 	}
 	notesEffect := func(s *Service) string {
-		s.directions.mu.Lock()
-		defer s.directions.mu.Unlock()
-		if d := s.directions.m["side-chat"]; d != nil && d.NotesInEffect != nil {
+		if d := s.directions().Of("side-chat"); d != nil && d.NotesInEffect != nil {
 			return *d.NotesInEffect
 		}
 		return ""
 	}
-	inflightCalls := func(s *Service) int {
-		s.directions.mu.Lock()
-		defer s.directions.mu.Unlock()
-		if f := s.directions.inflight["side-chat"]; f != nil {
-			return len(f.calls)
-		}
-		return 0
+	inFlight := func(s *Service, msg string) bool {
+		_, carry := s.directions().ResumeNotes(t.Context(), "side-chat", msg)
+		return carry != nil
 	}
 	saveNotes := func(t *testing.T, s *Service, notes string) {
 		t.Helper()
@@ -235,37 +225,37 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 		if s.a2aOwnerTurnActive("side-chat", time.Now()) {
 			t.Fatal("direct refusal left the owner turn armed")
 		}
-		if !strings.Contains(gotPolicy, "Notes v3") || !strings.Contains(notesEffect(s), "Notes v2") || inflightCalls(s) != 0 {
-			t.Fatalf("1B send_once rollback: got=%q effect=%q calls=%d", gotPolicy, notesEffect(s), inflightCalls(s))
+		if !strings.Contains(gotPolicy, "Notes v3") || !strings.Contains(notesEffect(s), "Notes v2") || inFlight(s, "once-1") {
+			t.Fatalf("1B send_once rollback: got=%q effect=%q", gotPolicy, notesEffect(s))
 		}
 		nodeErr = nil
 		if err := s.call(ctx, "server", DeviceSessionSendOnce, map[string]any{"session_id": "side-chat", "text": "h1", "client_msg_id": "once-1"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(gotPolicy, "Notes v3") || !strings.Contains(notesEffect(s), "Notes v3") || inflightCalls(s) != 0 {
-			t.Fatalf("1B send_once commit: got=%q effect=%q calls=%d", gotPolicy, notesEffect(s), inflightCalls(s))
+		if !strings.Contains(gotPolicy, "Notes v3") || !strings.Contains(notesEffect(s), "Notes v3") || inFlight(s, "once-1") {
+			t.Fatalf("1B send_once commit: got=%q effect=%q", gotPolicy, notesEffect(s))
 		}
 		// 1B: answer_again loopback via once_id.
 		saveNotes(t, s, "Notes v4")
 		if err := s.call(ctx, "server", assistantwire.DeviceAssistantAnswerAgain, map[string]any{"session_id": "side-chat", "client_msg_id": "aa-1"}, nil); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(gotPolicy, "Notes v4") || !strings.Contains(notesEffect(s), "Notes v4") || inflightCalls(s) != 0 {
-			t.Fatalf("1B answer_again: got=%q effect=%q calls=%d", gotPolicy, notesEffect(s), inflightCalls(s))
+		if !strings.Contains(gotPolicy, "Notes v4") || !strings.Contains(notesEffect(s), "Notes v4") || inFlight(s, "aa-1") {
+			t.Fatalf("1B answer_again: got=%q effect=%q", gotPolicy, notesEffect(s))
 		}
 		// 1B: owner SendParams loopback via f.owner.
 		saveNotes(t, s, "Notes v5")
-		octx, ocarry := s.notesOwnerCarry(ctx, "side-chat", "app-1")
+		octx, ocarry := s.directions().OwnerNotes(ctx, "side-chat", "app-1")
 		params, err := s.SendParams(octx, SendParams{MachineID: "server", SessionID: "side-chat", Params: map[string]any{"session_id": "side-chat", "text": "app", "client_msg_id": "app-1"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.notesOwnerSent(ctx, ocarry, "app-1")
+		s.directions().OwnerNotesSent(ctx, ocarry, "app-1")
 		raw, _ := json.Marshal(params)
 		if _, handled, err := s.logicalCall(context.Background(), "server", DeviceSessionSend, raw); !handled || err != nil {
 			t.Fatalf("1B owner loopback: handled=%v err=%v", handled, err)
 		}
-		s.notesOwnerOutcome(ctx, "side-chat", "app-1", true)
+		s.directions().OwnerNotesOutcome(ctx, 0, "side-chat", "app-1", true)
 		if !strings.Contains(gotPolicy, "Notes v5") || !strings.Contains(notesEffect(s), "Notes v5") {
 			t.Fatalf("1B owner: got=%q effect=%q", gotPolicy, notesEffect(s))
 		}
@@ -277,9 +267,9 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 		c := activatePair(t, d)
 		setupLead(t, s, f, proto.Session{SessionID: "side-chat", Assistant: true, Agent: "claude", Status: proto.StatusIdle}, proto.Session{SessionID: "target-chat", Assistant: true, Agent: "pi", Status: proto.StatusIdle})
 		v1 := "v1-baseline"
-		s.directions.mu.Lock()
-		s.directions.m["side-chat"].NotesInEffect = &v1
-		s.directions.mu.Unlock()
+		editDirections(t, s, func(m map[string]*directionowner.Direction) {
+			m["side-chat"].NotesInEffect = &v1
+		})
 		saveNotes(t, s, "Notes v2")
 		// 1C: enqueuing during active switch rolls back both manager call and owner carry.
 		if err := s.call(ctx, "server", DeviceSessionSend, map[string]any{"session_id": "side-chat", "client_msg_id": "q-1", "text": "first"}, nil); err != nil {
@@ -288,32 +278,24 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 		if notesEffect(s) != v1 {
 			t.Fatalf("1C manager enqueue did not roll back: %q", notesEffect(s))
 		}
-		octx, ocarry := s.notesOwnerCarry(ctx, "side-chat", "q-2")
+		octx, ocarry := s.directions().OwnerNotes(ctx, "side-chat", "q-2")
 		params, err := s.SendParams(octx, SendParams{MachineID: "server", SessionID: "side-chat", Params: map[string]any{"session_id": "side-chat", "text": "second", "client_msg_id": "q-2"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.notesOwnerSent(ctx, ocarry, "q-2")
+		s.directions().OwnerNotesSent(ctx, ocarry, "q-2")
 		raw, _ := json.Marshal(params)
 		if _, handled, err := s.logicalCall(context.Background(), "server", DeviceSessionSend, raw); !handled || err != nil {
 			t.Fatalf("1C owner enqueue: handled=%v err=%v", handled, err)
 		}
 		// P1-1: f.owner must be cleared immediately on 1C rollback so retries / expired timers / late events never ghost-commit.
-		s.directions.mu.Lock()
-		inflightAfter := s.directions.inflight["side-chat"]
-		s.directions.mu.Unlock()
-		if inflightAfter != nil {
-			t.Fatalf("1C owner rollback left inflight entry: %+v", inflightAfter)
+		if inFlight(s, "q-1") || inFlight(s, "q-2") {
+			t.Fatal("1C rollback left a send in flight")
 		}
-		if _, retryCarry := s.notesOwnerCarry(ctx, "side-chat", "q-2"); retryCarry != nil {
+		if _, retryCarry := s.directions().OwnerNotes(ctx, "side-chat", "q-2"); retryCarry != nil {
 			t.Fatalf("1C owner retry unexpectedly got live carry: %+v", retryCarry)
 		}
-		now := time.Now().Add(notesOwnerWait + time.Minute)
-		s.directions.mu.Lock()
-		s.directions.now = func() time.Time { return now }
-		s.notesOwnerExpireLocked(ctx, "side-chat")
-		s.directions.mu.Unlock()
-		s.notesOwnerOutcome(ctx, "side-chat", "q-2", true)
+		s.directions().OwnerNotesOutcome(ctx, 0, "side-chat", "q-2", true)
 		if notesEffect(s) != v1 {
 			t.Fatalf("1C owner enqueue confirmed rolled-back move: %q", notesEffect(s))
 		}
@@ -369,9 +351,9 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 				}
 			}
 			base := "base-v1"
-			s2.directions.mu.Lock()
-			s2.directions.m["side-chat"].NotesInEffect = &base
-			s2.directions.mu.Unlock()
+			editDirections(t, s2, func(m map[string]*directionowner.Direction) {
+				m["side-chat"].NotesInEffect = &base
+			})
 			saveNotes(t, s2, "Notes v3")
 			var seen string
 			f2.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
@@ -403,56 +385,24 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 		}
 	})
 
-	t.Run("1B/1C owner role rollback and concurrent notesSendOutcome vs recordSupervisionRole race", func(t *testing.T) {
+	t.Run("1B/1C owner role rollback", func(t *testing.T) {
 		s, f, _, _ := logicalPair(t, "pi")
 		ctx := t.Context()
 		setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "main-chat" })
 		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Agent: "claude", Status: proto.StatusIdle})
-		// Non-direction owner carry: rollback removes f.owner, rolls back supRoles, and leaves zero ghost commits on retry/expiry.
-		octx, ocarry := s.notesOwnerCarry(ctx, "main-chat", "m-1")
+		// Non-direction owner carry: rollback removes f.owner, rolls back its role, and leaves zero ghost commits on retry/expiry.
+		octx, ocarry := s.directions().OwnerNotes(ctx, "main-chat", "m-1")
 		if _, err := s.SendParams(octx, SendParams{MachineID: "server", SessionID: "main-chat", Params: map[string]any{"session_id": "main-chat", "text": "hi", "client_msg_id": "m-1"}}); err != nil {
 			t.Fatal(err)
 		}
-		s.notesOwnerSent(ctx, ocarry, "m-1")
-		s.notesSendOutcome(ctx, ocarry, false)
-		s.directions.mu.Lock()
-		dirFlight := s.directions.inflight["main-chat"]
-		s.directions.mu.Unlock()
-		s.supRoles.mu.Lock()
-		roleVal, roleFlight := s.supRoles.m[supervisionRoleKey("server", "main-chat")], len(s.supRoles.inflight)
-		s.supRoles.mu.Unlock()
-		if dirFlight != nil || roleVal != "" || roleFlight != 0 {
-			t.Fatalf("non-dir rollback leak: dir=%+v role=%q flight=%d", dirFlight, roleVal, roleFlight)
+		s.directions().OwnerNotesSent(ctx, ocarry, "m-1")
+		s.directions().SettleNotes(ctx, ocarry, false)
+		if role, ok := s.directions().WorkingRole(ctx, "server", "main-chat"); ok {
+			t.Fatalf("non-dir rollback kept the role %v", role)
 		}
-		if _, retryCarry := s.notesOwnerCarry(ctx, "main-chat", "m-1"); retryCarry != nil {
+		if _, retryCarry := s.directions().OwnerNotes(ctx, "main-chat", "m-1"); retryCarry != nil {
 			t.Fatalf("retry after rollback got live carry: %+v", retryCarry)
 		}
-		s.notesOwnerOutcome(ctx, "main-chat", "m-1", true)
-		// Concurrent race stress: notesSendOutcome vs recordSupervisionRole + notesInEffect sharing one carry.
-		for i := range 50 {
-			pctx, carry := withNotesCarry(ctx)
-			carry.msg = "race-msg"
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				s.notesSendOutcome(ctx, carry, false)
-			}()
-			go func() {
-				defer wg.Done()
-				_ = s.recordSupervisionRole(pctx, "server", "main-chat", supervisionrole.RoleMain())
-				s.notesInEffect(pctx, "main-chat", "", true, "main")
-			}()
-			wg.Wait()
-			s.supRoles.mu.Lock()
-			rv, rf := s.supRoles.m[supervisionRoleKey("server", "main-chat")], len(s.supRoles.inflight)
-			s.supRoles.mu.Unlock()
-			s.directions.mu.Lock()
-			df := len(s.directions.inflight)
-			s.directions.mu.Unlock()
-			if rv != "" || rf != 0 || df != 0 {
-				t.Fatalf("iter %d leaked state: role=%q supFlight=%d dirFlight=%d", i, rv, rf, df)
-			}
-		}
+		s.directions().OwnerNotesOutcome(ctx, 0, "main-chat", "m-1", true)
 	})
 }

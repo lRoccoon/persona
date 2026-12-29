@@ -223,7 +223,7 @@ func (s *Service) transferTaskLocked(ctx context.Context, t Todo, lead, requireS
 	}
 	if changed {
 		t.DirectionID, t.directionStored = direction, true
-		s.bumpCardOwnershipGen() // under fleet.mu: an off-lock migration must re-resolve after this move
+		s.fleet.cards.ChangeOwnership() // an off-lock migration must re-resolve after this move
 		s.taskCard(ctx, lead, t.ID, wakeActive)
 	}
 	if t.Origin == "" && !t.closedForGood() && lead != "" {

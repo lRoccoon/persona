@@ -80,6 +80,10 @@ func validComment(body string) error {
 }
 
 func describeAction(name string, raw json.RawMessage) (describeActionResult, error) {
+	return describeActionWithToken(name, raw, "")
+}
+
+func describeActionWithToken(name string, raw json.RawMessage, token string) (describeActionResult, error) {
 	var summary string
 	switch name {
 	case "gitea_approve":
@@ -90,7 +94,7 @@ func describeAction(name string, raw json.RawMessage) (describeActionResult, err
 		if err := validateTarget(in.Owner, in.Repo, in.Number); err != nil {
 			return describeActionResult{}, err
 		}
-		summary = fmt.Sprintf("Submit an APPROVED review for PR #%d in %s/%s", in.Number, in.Owner, in.Repo)
+		summary = fmt.Sprintf("Submit an APPROVED review for PR #%d in %s/%s", in.Number, redactedInline(in.Owner, token), redactedInline(in.Repo, token))
 	case "gitea_comment":
 		var in commentArgs
 		if err := decode(raw, &in); err != nil {
@@ -102,7 +106,7 @@ func describeAction(name string, raw json.RawMessage) (describeActionResult, err
 		if err := validComment(in.Body); err != nil {
 			return describeActionResult{}, err
 		}
-		summary = fmt.Sprintf("Comment on PR #%d in %s/%s\n\n%s", in.Number, in.Owner, in.Repo, in.Body)
+		summary = fmt.Sprintf("Comment on PR #%d in %s/%s\n\n%s", in.Number, redactedInline(in.Owner, token), redactedInline(in.Repo, token), redactedMultiline(in.Body, token))
 	default:
 		return describeActionResult{}, fmt.Errorf("unknown action %q", name)
 	}

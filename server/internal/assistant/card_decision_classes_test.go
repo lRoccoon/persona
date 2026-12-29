@@ -267,10 +267,8 @@ func TestAskEscalateWhyOwnerSplitsLedgerCategories(t *testing.T) {
 			ix := askQuestion("ix_esc_"+tc.whyOwner, "worker-1")
 			done := e.raise(ix)
 			waitFor(t, "routed to supervisor", func() bool {
-				e.s.fleet.mu.Lock()
-				defer e.s.fleet.mu.Unlock()
-				p := e.s.fleet.interactions[ix.ID]
-				return p != nil && p.route != nil
+				v, _ := e.s.fleet.cards.View(ix.ID)
+				return v.Routed()
 			})
 			raw, _ := json.Marshal(map[string]any{
 				"todo_id":        e.todo.ID,

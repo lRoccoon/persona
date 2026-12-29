@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/db"
@@ -44,24 +45,28 @@ func hasRelayFrom(s *Service, to, from, needle string) bool {
 			return true
 		}
 	}
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	for _, p := range s.fleet.interactions {
-		if p.route != nil && !p.route.StandaloneUntil().IsZero() && p.route.IsRung(to) && (needle == "" || strings.Contains("interaction_id="+p.ix.ID, needle)) && s.inputCardSource(p.ix, false) == from {
+	for _, ix := range s.fleet.cards.OnTheirWay() {
+		held, _, waits := s.fleet.cards.RungOf(ix.ID, to)
+		if !waits || needle != "" && !strings.Contains("interaction_id="+ix.ID, needle) || s.inputCardSource(ix, false) != from {
+			continue
+		}
+		// Only an internal reviewer's hold still carries the message that is bound to when its way began.
+		if _, _, carried := s.fleet.cards.LiveRung(cardbook.NewWake(ix.ID, "", ix.CreatedAt, held, false), time.Now()); carried {
 			return true
 		}
 	}
 	return false
 }
 
-// relayRouteDelivered reports whether an interaction's ask route has actually delivered its current rung to `to`.
+// relayRouteDelivered reports whether an interaction's ask route has actually delivered its first rung, `to`: a card
+// that waits there and still takes no fresh signal has reached it.
 // That flag stays set after the relay queue head is retired, so it catches a fast delivery that has already left
 // the queue/Later/interaction scans hasRelayFrom reads (#27846).
 func relayRouteDelivered(s *Service, id, to string) bool {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id]
-	return p != nil && p.route != nil && p.route.IsRung(to) && p.route.Delivered()
+	v, _ := s.fleet.cards.View(id)
+	_, _, waits := s.fleet.cards.RungOf(id, to)
+	_, signal, gone := s.fleet.cards.SignalFor(id, v.RouteTodo())
+	return v.Routed() && !v.Claimed() && !v.Told() && waits && !signal && !gone
 }
 
 func withTurn(t *testing.T, e *routeEnv, input proto.Item) {

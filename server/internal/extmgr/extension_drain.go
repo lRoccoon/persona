@@ -29,9 +29,6 @@ func (h *Manager) DrainExtensions(ctx context.Context, req ExtensionDrainRequest
 	if req.Action == "" {
 		req.Action = extension.DrainActionDrain
 	}
-	if req.RecordingWriter != "" {
-		return h.switchRecordingWriter(ctx, req)
-	}
 	budget := defaultDrainTimeout
 	if req.TimeoutMS > 0 {
 		budget = time.Duration(min(req.TimeoutMS, int(maxDrainTimeout.Milliseconds()))) * time.Millisecond

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/task/background"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -56,10 +57,7 @@ func roundAnswers(f *fakeHub, answer map[string]any) {
 
 // outgrownOf is why background supervisor id is to be replaced ("" when it is not).
 func outgrownOf(s *Service, id string) string {
-	r := &s.background.rounds
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.outgrown[id]
+	return s.background.Outgrown(id)
 }
 
 // By default each supervision message to the background supervisor is a round: rendered Fresh (the header, the
@@ -341,17 +339,17 @@ func TestBackgroundWithoutAnchorMovesLegacyWorkToMain(t *testing.T) {
 	}
 }
 
-// A transcript over backgroundTranscriptLimit moves legacy work to main at the next idle digest; one at the limit does
+// A transcript over background.TranscriptLimit moves legacy work to main at the next idle digest; one at the limit does
 // not, and background_supervisor_keeps_context keeps the existing long conversation instead.
 func TestBackgroundOversizedTranscriptMovesLegacyWorkToMain(t *testing.T) {
 	s, f, todo, _ := newRoundService(t)
 	ctx := context.Background()
 	bg := withBackgroundBG1(t, s, f)
-	s.superviseRoundAnswered(bg, superviseRoundReply{Context: "fresh", TranscriptBytes: backgroundTranscriptLimit})
+	s.superviseRoundAnswered(bg, superviseRoundReply{Context: "fresh", TranscriptBytes: background.TranscriptLimit})
 	if why := outgrownOf(s, bg); why != "" {
 		t.Fatalf("at the limit: %q", why)
 	}
-	roundAnswers(f, map[string]any{"context": "fresh", "transcript_bytes": backgroundTranscriptLimit + 1})
+	roundAnswers(f, map[string]any{"context": "fresh", "transcript_bytes": background.TranscriptLimit + 1})
 	wakeRound(s, superviseSignal{Todo: todo.ID, Kind: sigStalled, Key: "k1", Minutes: 50})
 	waitFor(t, "the answer noted", func() bool { return outgrownOf(s, bg) == "oversized" })
 
@@ -506,7 +504,7 @@ func TestBackgroundOutgrownKeepsExistingModelPick(t *testing.T) {
 	if err := s.models().SetModelPick(ctx, bg, &pick); err != nil {
 		t.Fatal(err)
 	}
-	roundAnswers(f, map[string]any{"context": "fresh", "transcript_bytes": backgroundTranscriptLimit + 1})
+	roundAnswers(f, map[string]any{"context": "fresh", "transcript_bytes": background.TranscriptLimit + 1})
 	wakeRound(s, superviseSignal{Todo: todo.ID, Kind: sigStalled, Key: "k1", Minutes: 50})
 	waitFor(t, "the answer noted", func() bool { return outgrownOf(s, bg) == "oversized" })
 	listRound(f, bg, proto.StatusIdle, false)

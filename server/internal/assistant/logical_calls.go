@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/larkagentmodel"
@@ -612,14 +613,9 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 				return err
 			}
 		}
-		var activeCarry *notesCarry
+		var activeCarry *directionowner.NotesCarry
 		if method == assistantwire.DeviceAssistantAnswerAgain || logicalSendMethod(method) {
-			if c, _ := ctx.Value(notesCarryKey{}).(*notesCarry); c != nil {
-				activeCarry = c
-			} else if found := s.notesInFlightCarry(ctx, id, notesCarryMsg(p)); found != nil {
-				activeCarry = found
-				ctx = context.WithValue(ctx, notesCarryKey{}, found)
-			}
+			ctx, activeCarry = s.directions().ResumeNotes(ctx, id, directionowner.NotesMessage(p))
 		}
 		if method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceAssistantResumeTurn {
 			if current.Switch != nil && (method != assistantwire.DeviceAssistantResumeTurn || current.Switch.Phase != "active") {
@@ -688,7 +684,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 							return logicalhistory.InputReceiptError("", e)
 						}
 					}
-					s.notesSendOutcome(ctx, activeCarry, false)
+					s.directions().SettleNotes(ctx, activeCarry, false)
 					reply := logicalhistory.LogicalQueuedReply{OK: true, Queued: seen != "accepted" && seen != "rejected", Duplicate: seen != "", SessionID: wireids.SessionID(id), ClientMsgID: wireids.ClientMsgID(client)}
 					if reply.Queued {
 						reply.QueuedDurable = true // EnqueueConversationInput succeeded or the store found the pending receipt.
@@ -778,7 +774,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 					return err
 				}
 				if applied {
-					s.notesSendOutcome(ctx, activeCarry, false)
+					s.directions().SettleNotes(ctx, activeCarry, false)
 					directPolicyStore = switches
 				}
 			}

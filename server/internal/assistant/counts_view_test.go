@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
@@ -134,13 +135,13 @@ func TestTheCountsViewIsToldWhenItChanges(t *testing.T) {
 	s.build = "1.2.3"
 	at := time.Now().Add(-time.Hour).UTC()
 	waiting := func(ids ...string) { // each session waits on a card of its own
-		s.fleet.mu.Lock()
-		clear(s.ixMapLocked())
-		s.fleet.mu.Unlock()
+		for _, v := range s.fleet.cards.Views() {
+			s.fleet.cards.TakeID(v.ID())
+		}
 		var list []proto.Session
 		for _, id := range ids {
 			list = append(list, proto.Session{SessionID: id, Cwd: "/home/user/project", Status: proto.StatusIdle, UpdatedAt: at})
-			putPending(s, &pending{ix: proto.Interaction{ID: "ix-" + id, MachineID: "mac", SessionID: id,
+			pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix-" + id, MachineID: "mac", SessionID: id,
 				Kind: proto.IxPermission, ToolName: "Bash", Summary: "npm test", CreatedAt: at}})
 		}
 		ft.d.setSessions("mac", list)

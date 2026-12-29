@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/testkit"
 	"net/http"
 	"net/http/httptest"
@@ -699,13 +700,9 @@ func TestDirectionClearFirstContext(t *testing.T) {
 	if status, out := clearTestPost(t, s, "lead-chat", ""); status != http.StatusOK {
 		t.Fatalf("clear HTTP %d: %v", status, out)
 	}
-	s.directions.mu.Lock()
-	if !s.directionsLocked(ctx) {
-		s.directions.mu.Unlock()
-		t.Fatal("direction settings unavailable")
-	}
-	s.directions.m["lead-chat"] = &direction{Notes: "Latest direction instruction"}
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["lead-chat"] = &directionowner.Direction{Notes: "Latest direction instruction"}
+	})
 	s.memoryEntries = &memEntrySource{entries: []proto.AssistantEntry{
 		{Type: "decision", By: "user", Trust: "user_verbatim", Status: "active", Text: "Respect the current decision", At: time.Now(), Scope: proto.AssistantEntryScope{Executor: "assistant", Personal: true}},
 		{Type: "decision", By: "user", Trust: "user_verbatim", Status: "active", Text: "Other project decision", At: time.Now(), Scope: proto.AssistantEntryScope{Executor: "assistant", Project: []string{"other-project"}, Personal: true}},

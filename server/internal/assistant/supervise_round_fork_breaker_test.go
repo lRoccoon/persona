@@ -3,7 +3,6 @@
 package assistant
 
 import (
-	"cmp"
 	"errors"
 	"slices"
 	"strings"
@@ -12,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/assistant/task/background"
+	"github.com/nwverse/persona/server/internal/assistant/task/background/backgroundtest"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -84,10 +85,7 @@ func TestBackgroundForkedRoundInheritsAuthAndSupervisionTools(t *testing.T) {
 	}
 
 	// Restart recovery: wiping in-memory fork state reloads the persisted manager-attested record from store.
-	r := &s.background.rounds
-	r.mu.Lock()
-	r.forks, r.forksLoaded = nil, false
-	r.mu.Unlock()
+	backgroundtest.Look(&s.background).ResetForks()
 	base, ok := s.backgroundForkBase(ctx, "other", forkFromRelay)
 	failSupervisionIf(t, !ok || base != "bg1", "after restart: fork base = %q, ok=%v", base, ok)
 	failSupervisionIf(t, !s.assistantCaller(ctx, "other", forkFromRelay), "after simulated restart, assistantCaller(other, %s) = false, want true", forkFromRelay)
@@ -193,14 +191,19 @@ func setupAllStoppedBackground(t *testing.T) (*Service, *fakeHub, Todo, string, 
 	return s, f, todo, bg, nextSignal
 }
 
-// Copy both windows under the same lock. For global authorization the reason is the denied tool.
-func backgroundBackoffs(s *Service, id string) (auth, task allStoppedBreakerState) {
-	r := &s.background.rounds
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	br := &r.breaker
-	task = *cmp.Or(br.byTodo[id], &allStoppedBreakerState{})
-	return allStoppedBreakerState{trips: br.authTrips, trippedUntil: br.authUntil, alerted: br.authAlerted, reason: br.lastDeniedTool}, task
+// backoffState is a backoff as a test compares it. For global authorization the reason is the denied tool.
+type backoffState struct {
+	noOps, trips int
+	trippedUntil time.Time
+	reason       string
+	alerted      bool
+}
+
+func backgroundBackoffs(s *Service, id string) (auth, task backoffState) {
+	look := backgroundtest.Look(&s.background)
+	auth.trips, auth.trippedUntil, auth.reason, auth.alerted = look.Auth()
+	task.noOps, task.trips, task.trippedUntil, task.reason, task.alerted = look.Task(id)
+	return auth, task
 }
 
 func TestBackgroundBreakerTripsOnAssistantDeniedAndFallsBackOnce(t *testing.T) {
@@ -214,12 +217,10 @@ func TestBackgroundBreakerTripsOnAssistantDeniedAndFallsBackOnce(t *testing.T) {
 				failSupervisionIf(t, f.sentTo(bg) != 1, "first wake: bg=%d", f.sentTo(bg))
 				s.noteAssistantDenied(ctx, "server", "unrelated-headless-agent", "task_review")
 				auth, _ := backgroundBackoffs(s, todo.ID)
-				failSupervisionIf(t, auth != (allStoppedBreakerState{}), "unrelated session tripped breaker: %+v", auth)
+				failSupervisionIf(t, auth != (backoffState{}), "unrelated session tripped breaker: %+v", auth)
 				resume := pauseBackgroundProgress(t, s, finishCall(session, "silent"))
-				r := &s.background.rounds
-				r.mu.Lock()
-				*r.breaker.ensureTaskBreaker(todo.ID) = allStoppedBreakerState{trips: 1, reason: "repeated_noop"}
-				r.mu.Unlock()
+				look := backgroundtest.Look(&s.background)
+				look.SetTask(todo.ID, 0, 1, time.Time{}, "repeated_noop", false)
 				if order == "reset-first" {
 					s.resetBackgroundBreakerForTodo(todo.ID)
 				}
@@ -232,16 +233,15 @@ func TestBackgroundBreakerTripsOnAssistantDeniedAndFallsBackOnce(t *testing.T) {
 				failSupervisionIf(t, task != want, "task backoff: %+v, want %+v", task, want)
 				checkBackgroundRound(t, s, todo.ID, 1, false, 0)
 				if order == "denial-first" {
-					r.mu.Lock()
-					r.breaker.byTodo[todo.ID].alerted, want.alerted = true, true
-					r.mu.Unlock()
+					want.alerted = true
+					look.SetTask(todo.ID, task.noOps, task.trips, task.trippedUntil, task.reason, true)
 					s.resetBackgroundBreakerForTodo(todo.ID)
 				}
 				_, before := backgroundBackoffs(s, todo.ID)
 				if before != want {
 					t.Errorf("review reset: %+v, want %+v", before, want)
 				}
-				s.backgroundRoundTurnEnded(ctx, bg, want.trippedUntil.Add(time.Minute-backgroundBreakerBackoff(1)))
+				s.backgroundRoundTurnEnded(ctx, bg, want.trippedUntil.Add(time.Minute-background.BreakerBase))
 				_, after := backgroundBackoffs(s, todo.ID)
 				want.noOps++
 				failSupervisionIf(t, after != want, "settlement: %+v, want %+v", after, want)
@@ -264,13 +264,10 @@ func checkBreakerFallback(t *testing.T, s *Service, f *fakeHub, bg string, next 
 
 func checkBackgroundRound(t *testing.T, s *Service, id string, seq uint64, progressed bool, noOps int) {
 	t.Helper()
-	r := &s.background.rounds
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	active := cmp.Or(r.breaker.active, &backgroundActiveRound{})
-	count := cmp.Or(r.breaker.byTodo[id], &allStoppedBreakerState{}).noOps
-	if active.seq != seq || active.progressed != progressed || count != noOps {
-		t.Errorf("round=%d progressed=%v noOps=%d, want %d %v %d", active.seq, active.progressed, count, seq, progressed, noOps)
+	gotSeq, gotProgressed := backgroundtest.Look(&s.background).Round()
+	_, task := backgroundBackoffs(s, id)
+	if gotSeq != seq || gotProgressed != progressed || task.noOps != noOps {
+		t.Errorf("round=%d progressed=%v noOps=%d, want %d %v %d", gotSeq, gotProgressed, task.noOps, seq, progressed, noOps)
 	}
 }
 
@@ -336,7 +333,7 @@ func TestBackgroundBreakerIdleEpoch(t *testing.T) {
 			failSupervisionIf(t, auth != want, "already alerted: %+v, want %+v", auth, want)
 			res := s.Tool(ctx, call)
 			auth, _ = backgroundBackoffs(s, todo.ID)
-			failSupervisionIf(t, res.IsError || auth != (allStoppedBreakerState{}), "recovery: %+v, auth=%+v", res, auth)
+			failSupervisionIf(t, res.IsError || auth != (backoffState{}), "recovery: %+v, auth=%+v", res, auth)
 			wakeRound(s, next(4))
 			failSupervisionIf(t, f.sentTo(bg) != 2, "background did not recover")
 		})
@@ -346,10 +343,9 @@ func TestBackgroundBreakerIdleEpoch(t *testing.T) {
 func TestBackgroundBreakerFinishTarget(t *testing.T) {
 	s, _, todo, bg, next := setupAllStoppedBackground(t)
 	other := supervisedTodo(t, s, "Unrelated task")
-	r := &s.background.rounds
-	r.mu.Lock()
-	r.breaker.byTodo = map[string]*allStoppedBreakerState{todo.ID: {noOps: 1}, other.ID: {noOps: 1}}
-	r.mu.Unlock()
+	for _, id := range []string{todo.ID, other.ID} {
+		backgroundtest.Look(&s.background).SetTask(id, 1, 0, time.Time{}, "", false)
+	}
 	wakeRound(s, next(1))
 	checkBackgroundRound(t, s, todo.ID, 1, false, 1)
 	result, failed := toolFrom(t, s, bg, "supervision_finish", map[string]string{"visibility": "silent", "summary": "Checked.", "todo_id": other.ID})
@@ -482,21 +478,18 @@ func TestOutgrownBackgroundKeepsForkAndBreakerStateWithoutReplacement(t *testing
 	s.noteAssistantDenied(ctx, "server", staleFork, "task_review")
 	s.superviseRoundAnswered(bg, superviseRoundReply{Context: "kept", Why: "no_anchor"})
 
-	r := &s.background.rounds
+	look := backgroundtest.Look(&s.background)
 	for _, err := range []error{errors.New("start failed"), nil} {
 		f.mu.Lock()
 		f.failAssistant = err
 		f.mu.Unlock()
 		id, gone := s.ensureBackground(ctx)
 		failSupervisionIf(t, id != "" || gone != bg, "legacy route returned (%q, %q), want old id to move", id, gone)
-		r.mu.Lock()
-		counts := [3]int{len(r.forks), len(r.breaker.byTodo), r.breaker.authTrips}
-		r.mu.Unlock()
+		auth, _ := backgroundBackoffs(s, "")
+		counts := [3]int{look.ForkCount(), look.ByTodoCount(), auth.trips}
 		failSupervisionIf(t, counts != [3]int{1, 1, 1}, "after start (%v), forks/tasks/auth trips: %v", err, counts)
 	}
-	r.mu.Lock()
-	r.forks, r.forksLoaded = nil, false
-	r.mu.Unlock()
+	look.ResetForks()
 	failSupervisionIf(t, !s.isBackgroundSession(ctx, staleFork), "the unchanged base lost its attested fork after reconstruction")
 
 	// The next wake follows the moved legacy work to main, not to a newly started background supervisor.

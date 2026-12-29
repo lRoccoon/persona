@@ -245,7 +245,7 @@ func (s *Service) resolveBackgroundReviewer(ctx context.Context, sourceID string
 		}
 		return id, err
 	}
-	id, err := s.background.reviewer.Resolve(ctx, &s.background.mu, backgroundStartCooldown, snapshot, start)
+	id, err := s.background.ResolveReviewer(ctx, backgroundStartCooldown, snapshot, start)
 	cfg := s.settings(context.Background())
 	if !cardpolicy.BackgroundStartSucceeded(err, id, sourceID) || cfg.BackgroundSupervisor != id {
 		return "", s.canonical(cfg.MachineID), false
@@ -259,7 +259,7 @@ func (s *Service) migrateReplacedBackground(ctx context.Context, oldBG string) {
 		return
 	}
 	// Concrete retirement evidence for the evidence-only backstop sweep.
-	s.background.reviewer.Retire(oldBG)
+	s.background.MarkRetired(oldBG)
 	b := &s.supervise
 	b.dedupMu.Lock()
 	defer b.dedupMu.Unlock()
@@ -285,20 +285,17 @@ func (s *Service) reconcileStaleBackgroundRungs(ctx context.Context, cfg Setting
 		}
 		stale[id] = true
 	}
-	for _, id := range s.background.reviewer.Retired() {
+	for _, id := range s.background.RetiredIDs() {
 		add(id)
 	}
-	// An explicit outgrown mark (rounds.outgrown) is retirement evidence too.
-	for _, id := range s.background.backgroundOutgrownIDs() {
+	// An explicit outgrown mark (background.Book.Outgrown) is retirement evidence too.
+	for _, id := range s.background.OutgrownIDs() {
 		add(id)
 	}
 	// The outgrown retirement reservation (relayBook.replacing[id] > 0) is concrete evidence too.
-	r := &s.relays
-	r.mu.Lock()
-	for _, id := range r.replacingRefs().KeysLocked() {
+	for _, id := range s.relays.replacingRefs().Keys() {
 		add(id)
 	}
-	r.mu.Unlock()
 	for old := range stale {
 		if s.supervisionRoleOf(ctx, old).IsLeader() {
 			continue

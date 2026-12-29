@@ -127,7 +127,6 @@ methodWorktreeSource
 methodWorktreeStatus
 prefix "assistant.segment."
 prefix "node.update."
-prefix "plugin.node."
 prefix "task.workspace."
 prefix methodGitBackendPrefix
 proto.MethodMachineCleanup

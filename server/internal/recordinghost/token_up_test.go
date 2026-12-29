@@ -3,6 +3,7 @@ package recordinghost
 import (
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/extension/host"
 )
 
@@ -11,11 +12,9 @@ import (
 // OnUp must observe the missing entry and skip activation rather than
 // dereference a nil credential.
 func TestOnUpAfterCredentialRevokedDoesNotPanic(t *testing.T) {
-	var activated []string
-	svc := New(moduleID, shortTempDir(t),
-		WithCandidateSelected(func() bool { return true }),
-		WithActivateRun(func(id, runID string) { activated = append(activated, id+"="+runID) }),
-		WithLogf(t.Logf))
+	h := runningHost()
+	svc := New(moduleID, shortTempDir(t), WithInstances(h), WithLogf(t.Logf),
+		WithWriter(meetingbook.NewRecordingRuntime(true, meetingbook.WriterCandidate, nil)))
 
 	var spec host.Spec
 	svc.BindRun(moduleID, &spec)
@@ -27,7 +26,7 @@ func TestOnUpAfterCredentialRevokedDoesNotPanic(t *testing.T) {
 	svc.clearCredential(moduleID)
 
 	spec.OnUp() // must not panic
-	if len(activated) != 0 {
-		t.Fatalf("activation after revocation = %v, want none", activated)
+	if runID, _ := svc.deps.Writer.RunIdentity(); runID != "" {
+		t.Fatalf("run %q was activated after its revocation", runID)
 	}
 }

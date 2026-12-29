@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Unified Settings › Appearance › Sidebar pages card (#44725):
-// - Default fresh state: built-in pages hidden in quiet Hidden section (no active switches), extension pages visible
+// - Default fresh state: all built-in and extension pages hidden in quiet Hidden section (no active switches)
 // - Built-in Hidden -> Sidebar / More -> Hidden on synced v2, synced v1-only, and local fallback hubs
 // - Extension Sidebar <-> More <-> Hidden without unnecessary visibility writes
 // - Failed synced patch surfaces error toast without mutating placement
@@ -254,18 +254,18 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
     // Reset button hidden when untouched
     expect(resetBtn()).toBeUndefined();
 
-    // Extension pages start visible (grouped extension in Sidebar, ungrouped extension in More)
-    expect(row("p:work-ext/wiki").dataset.pageState).toBe("sidebar");
-    expect(option("p:work-ext/wiki", "sidebar").getAttribute("aria-checked")).toBe("true");
-    expect(row("p:demo-ext/board").dataset.pageState).toBe("more");
-    expect(option("p:demo-ext/board", "more").getAttribute("aria-checked")).toBe("true");
-
-    // Built-in pages sit inside the Hidden section with Hidden selected
+    // Both built-in and extension pages start hidden inside the Hidden section with Hidden selected
     const hiddenSection = group().querySelector<HTMLElement>('[data-page-section="hidden"]')!;
     expect(hiddenSection).not.toBeNull();
     expect(hiddenSection.contains(row("home"))).toBe(true);
     expect(hiddenSection.contains(row("inbox"))).toBe(true);
     expect(hiddenSection.contains(row("settings"))).toBe(true);
+    expect(hiddenSection.contains(row("p:work-ext/wiki"))).toBe(true);
+    expect(hiddenSection.contains(row("p:demo-ext/board"))).toBe(true);
+    expect(row("p:work-ext/wiki").dataset.pageState).toBe("hidden");
+    expect(option("p:work-ext/wiki", "hidden").getAttribute("aria-checked")).toBe("true");
+    expect(row("p:demo-ext/board").dataset.pageState).toBe("hidden");
+    expect(option("p:demo-ext/board", "hidden").getAttribute("aria-checked")).toBe("true");
     expect(option("inbox", "hidden").getAttribute("aria-checked")).toBe("true");
 
     // Hidden section collapses and expands cleanly
@@ -310,29 +310,36 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
     expect(row("inbox").dataset.pageState).toBe("hidden");
   });
 
-  it("handles extension More <-> Sidebar <-> Hidden on synced v2 hub and surfaces error toast on failed PATCH", async () => {
+  it("handles extension Hidden -> More <-> Sidebar -> Hidden on synced v2 hub and surfaces error toast on failed PATCH", async () => {
     const hub = await connectHub({
       features: ["navigation_sidebar_visibility_v1", "navigation_sidebar_visibility_v2"],
+      initialOmitted: ["p:demo-ext/board"],
     });
     await renderCard();
+
+    // Hidden -> More enables page, clears prior omission, and places under More
+    await act(async () => option("p:demo-ext/board", "more").click());
+    await flush();
+    expect(hub.patchCalls).toEqual([
+      { op: "enable_page", page: "p:demo-ext/board" },
+      { op: "restore_page", page: "p:demo-ext/board" },
+    ]);
+    expect(row("p:demo-ext/board").dataset.pageState).toBe("more");
 
     // More -> Sidebar touches placement only (zero visibility PATCHes)
     await act(async () => option("p:demo-ext/board", "sidebar").click());
     await flush();
-    expect(hub.patchCalls).toEqual([]);
+    expect(hub.patchCalls).toHaveLength(2);
     expect(row("p:demo-ext/board").dataset.pageState).toBe("sidebar");
 
-    // Sidebar -> Hidden emits omit_page
+    // Sidebar -> Hidden emits disable_page
     await act(async () => option("p:demo-ext/board", "hidden").click());
     await flush();
-    expect(hub.patchCalls).toEqual([{ op: "omit_page", page: "p:demo-ext/board" }]);
+    expect(hub.patchCalls.slice(-2)).toEqual([
+      { op: "disable_page", page: "p:demo-ext/board" },
+      { op: "omit_page", page: "p:demo-ext/board" },
+    ]);
     expect(row("p:demo-ext/board").dataset.pageState).toBe("hidden");
-
-    // Hidden -> More emits restore_page and places under More
-    await act(async () => option("p:demo-ext/board", "more").click());
-    await flush();
-    expect(hub.patchCalls.at(-1)).toEqual({ op: "restore_page", page: "p:demo-ext/board" });
-    expect(row("p:demo-ext/board").dataset.pageState).toBe("more");
 
     // Failed synced PATCH shows error toast and does not mutate placement
     await act(async () => root.unmount());
@@ -402,13 +409,12 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
     await flush();
     expect(customGroup.contains(row("kb"))).toBe(true);
 
-    // Hide an extension page too so Reset covers both built-in enabled, extension omitted, and groups/order
-    await act(async () => option("p:demo-ext/board", "hidden").click());
+    // Opt into an extension page too so Reset covers built-in enabled, extension enabled, and groups/order
+    await act(async () => option("p:demo-ext/board", "sidebar").click());
     await flush();
-    expect(hub.getEnabled()).toEqual(expect.arrayContaining(["inbox", "kb"]));
-    expect(hub.getOmitted()).toContain("p:demo-ext/board");
+    expect(hub.getEnabled()).toEqual(expect.arrayContaining(["inbox", "kb", "p:demo-ext/board"]));
 
-    // Unified Reset restores #44445 defaults (built-ins hidden, extensions visible, arrangement cleared)
+    // Unified Reset restores all-pages-hidden defaults and clears arrangement
     await act(async () => resetBtn()!.click());
     await flush();
     expect(hub.getEnabled()).toEqual([]);
@@ -416,7 +422,7 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
     expect(getSidebarPrefs()).toEqual({ order: [], shown: [], hidden: [] });
     expect(row("inbox").dataset.pageState).toBe("hidden");
     expect(row("kb").dataset.pageState).toBe("hidden");
-    expect(row("p:demo-ext/board").dataset.pageState).toBe("more");
+    expect(row("p:demo-ext/board").dataset.pageState).toBe("hidden");
     expect(resetBtn()).toBeUndefined();
 
     // Undo restores BOTH visibility and custom group/arrangement
@@ -426,11 +432,46 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
     expect(undoBtn).toBeDefined();
     await act(async () => undoBtn.click());
     await flush();
-    expect(hub.getEnabled()).toEqual(expect.arrayContaining(["inbox", "kb"]));
-    expect(hub.getOmitted()).toContain("p:demo-ext/board");
+    expect(hub.getEnabled()).toEqual(expect.arrayContaining(["inbox", "kb", "p:demo-ext/board"]));
     expect(getSidebarPrefs().groups?.some((g) => g.title === "Focus")).toBe(true);
     expect(row("kb").dataset.pageState).toBe("sidebar");
-    expect(row("p:demo-ext/board").dataset.pageState).toBe("hidden");
+    expect(row("p:demo-ext/board").dataset.pageState).toBe("sidebar");
+  });
+
+  it("preserves raw legacy health opt-in when undoing Reset with p:health/home installed", async () => {
+    slotState.places = [
+      ...demoExtensions,
+      {
+        extension: "health",
+        extension_name: "Health",
+        id: "home",
+        title: "Health",
+        icon: "heart",
+        placement: "nav_page",
+      },
+    ];
+    const hub = await connectHub({
+      features: ["navigation_sidebar_visibility_v1", "navigation_sidebar_visibility_v2"],
+      initialEnabled: ["health"],
+      initialOmitted: [],
+    });
+    await renderCard();
+
+    // Projected onto p:health/home for rendering.
+    expect(row("p:health/home").dataset.pageState).toBe("more");
+
+    // Reset clears sidebar_enabled; Undo must PUT raw ["health"] (not projected ["p:health/home"]).
+    await act(async () => resetBtn()!.click());
+    await flush();
+    expect(hub.getEnabled()).toEqual([]);
+
+    const undoBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")]
+      .filter((b) => b.textContent?.trim() === t("settings.sidebar_groups_undo"))
+      .at(-1)!;
+    expect(undoBtn).toBeDefined();
+    await act(async () => undoBtn.click());
+    await flush();
+    expect(hub.getEnabled()).toEqual(["health"]);
   });
 
   it("handles local fallback (offline/legacy hub) and renders localized copy in en, zh-Hans, and ja", async () => {
@@ -486,6 +527,7 @@ describe("AppearancePagesCard (unified SidebarPagesGroup, #44725)", () => {
   it("supports drag-and-drop across groups and group rename/remove with Undo", async () => {
     await renderCard();
     await act(async () => option("inbox", "sidebar").click());
+    await act(async () => option("p:work-ext/wiki", "sidebar").click());
     await flush();
 
     // Drag inbox onto Team Wiki inside Work Suite group

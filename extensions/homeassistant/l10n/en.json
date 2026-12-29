@@ -21,6 +21,10 @@
       "title": "Hidden areas",
       "description": "Area names or ids. Neither the page nor the assistant sees anything in them"
     },
+    "camera_stream_links": {
+      "title": "Camera live stream links",
+      "description": "Enter one camera entity ID and HTTPS viewer URL per line, separated by a space. Leave out credentials and tokens. camera.porch https://cameras.example.com/porch"
+    },
     "watches": {
       "title": "Alert rules",
       "description": "One per line: target condition [for=duration] [do=notify|assistant|both] [level=time-sensitive] [cooldown=30m] [name=name] [message=note]. The target is an entity id (may contain *) or type@area; the condition is =state, >number, <number or offline. For example: binary_sensor.front_door =on for=1m; sensor.bathroom_humidity >75 for=10m do=assistant message=turn on the fan; switch.* offline"

@@ -24,16 +24,13 @@ func TestMachineDiagnosticRoutesRequireFullCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	concrete := strings.NewReplacer("{mid}", "m1", "{pid}", "4321")
+	concrete := strings.NewReplacer("{mid}", "m1", "{pid}", "4321", "{cli}", "claude")
 	for _, route := range []string{
-		"GET /api/v1/machines/{mid}/network",
-		"GET /api/v1/machines/{mid}/ports",
-		"GET /api/v1/machines/{mid}/processes",
-		"GET /api/v1/machines/{mid}/services",
-		"GET /api/v1/machines/{mid}/services/logs",
-		"GET /api/v1/machines/{mid}/storage",
-		"GET /api/v1/machines/{mid}/storage/hotspots",
-		"GET /api/v1/machines/{mid}/toolchain",
+		"GET /api/v1/machines/{mid}/agent-clis/install", "GET /api/v1/machines/{mid}/network",
+		"GET /api/v1/machines/{mid}/ports", "GET /api/v1/machines/{mid}/processes",
+		"GET /api/v1/machines/{mid}/services", "GET /api/v1/machines/{mid}/services/logs",
+		"GET /api/v1/machines/{mid}/storage", "GET /api/v1/machines/{mid}/storage/hotspots",
+		"GET /api/v1/machines/{mid}/toolchain", "POST /api/v1/machines/{mid}/agent-clis/{cli}/install",
 		"POST /api/v1/machines/{mid}/processes/{pid}/kill",
 		"POST /api/v1/machines/{mid}/services/action",
 		"POST /api/v1/machines/{mid}/storage/cleanup",

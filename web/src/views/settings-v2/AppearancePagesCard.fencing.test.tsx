@@ -77,7 +77,7 @@ vi.mock("../../lib/start-page-choice", () => ({
   useStartPageSynced: () => true,
 }));
 
-vi.mock("../../lib/start-page", () => ({
+vi.mock("../../lib/sidebar-visibility-write", () => ({
   patchSidebarEnabled: (op: string, key: string) =>
     new Promise<"saved" | "failed">((resolve, reject) => {
       harness.writes.push({
@@ -297,7 +297,7 @@ describe("AppearancePagesCard SidebarPagesGroup concurrency and scope fencing", 
 
   it("reconciles same-scope placement after local unmount without toasts while blocking cross-owner writes", async () => {
     harness.enabledBuiltIns = new Set();
-    harness.hiddenNavPages = new Set(["p:demo/board"]);
+    harness.hiddenNavPages = new Set();
 
     act(() => root.render(<SidebarPagesGroup />));
     await flush();
@@ -348,7 +348,7 @@ describe("AppearancePagesCard SidebarPagesGroup concurrency and scope fencing", 
       harness.undoResetCalls = 0;
       harness.toasts.length = 0;
       harness.enabledBuiltIns = new Set(["inbox"]);
-      harness.hiddenNavPages = new Set(["p:demo/board"]);
+      harness.hiddenNavPages = new Set();
 
       let mounted = true;
       let nextInstanceId = 1;

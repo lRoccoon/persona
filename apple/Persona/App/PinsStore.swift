@@ -1,11 +1,12 @@
 import SwiftUI
 import PersonaWire
 
-/// Pinned and muted spaces / agents. The hub keeps them; this keeps a copy in UserDefaults so the list orders right
-/// before the hub answers, and changes them optimistically: a change the hub does not save goes back to what the hub
-/// last accepted, with a message even when the request only timed out (#1866). Keys are "machine/space name" and
-/// "machine/session id" (`AppModel.pinKey`). Split out of AppModel (ARCH-PLAN step 9); AppModel forwards to it. One per group of hubs
-/// (docs/protocol/multi-hub.md): the default group's copy is where it always was ("dev.pins"), another group's has its id after.
+/// Pinned and muted spaces / agents. The hub keeps them; this keeps a copy in `StateCache` (migrating once from legacy
+/// `UserDefaults` keys) so the list orders right before the hub answers, and changes them optimistically: a change the
+/// hub does not save goes back to what the hub last accepted, with a message even when the request only timed out
+/// (#1866). Keys are "machine/space name" and "machine/session id" (`AppModel.pinKey`). Split out of AppModel
+/// (ARCH-PLAN step 9); AppModel forwards to it. One per group of hubs (docs/protocol/multi-hub.md): the default group's
+/// copy uses `"dev.pins"`, another group's appends its id.
 @Observable final class PinsStore {
     struct Deps {
         var api: () -> APIClient?
@@ -70,18 +71,25 @@ import PersonaWire
 
     /// A group that is gone: its copies go too.
     static func forget(suffix: String, defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: name("dev.pins", suffix))
-        defaults.removeObject(forKey: name("dev.mutes", suffix))
+        let pinsKey = name("dev.pins", suffix)
+        let mutesKey = name("dev.mutes", suffix)
+        StateCacheMigration.remove(cacheName: pinsKey, legacyKeys: [pinsKey], defaults: defaults)
+        StateCacheMigration.remove(cacheName: mutesKey, legacyKeys: [mutesKey], defaults: defaults)
     }
 
 
     private static func load(_ key: String, _ defaults: UserDefaults) -> Pins {
-        guard let data = defaults.data(forKey: key), let p = try? JSON.decoder.decode(Pins.self, from: data) else { return Pins() }
-        return p
+        StateCacheMigration.loadOrMigrate(
+            cacheName: key,
+            as: Pins.self,
+            legacyKeys: [key],
+            defaults: defaults,
+            legacyDecoder: JSON.decoder
+        ) ?? Pins()
     }
 
     private func save(_ p: Pins, _ key: String) {
-        if let data = try? JSON.encoder.encode(p) { deps.defaults.set(data, forKey: key) }
+        StateCacheMigration.save(p, cacheName: key, legacyKeys: [key], defaults: deps.defaults)
     }
 
     func isPinned(space: String) -> Bool { pins.spaces.contains(space) }

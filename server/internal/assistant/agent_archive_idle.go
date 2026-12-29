@@ -348,15 +348,13 @@ func (svc *Service) sessionHasPendingInteraction(machineID string, candidateIDs 
 }
 
 func (svc *Service) isOutsideDirectionLead(ctx context.Context, mid string, candidates []string) (bool, error) {
-	b := &svc.directions
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !svc.directionsLocked(ctx) {
+	records, loaded := svc.directions().All(ctx)
+	if !loaded {
 		return false, errors.New("could not load directions to verify session safety")
 	}
 	targetMachine := svc.canonical(mid)
-	for _, d := range b.m {
-		if d == nil || d.EndedAt != nil || d.Outside == nil || d.Outside.SessionID == "" {
+	for _, d := range records {
+		if d.EndedAt != nil || d.Outside == nil || d.Outside.SessionID == "" {
 			continue
 		}
 		if d.Outside.MachineID != "" && svc.canonical(d.Outside.MachineID) != targetMachine {

@@ -330,7 +330,7 @@ func (b *JournalBook) Finalized(ctx context.Context, st settingStore, entry Jour
 
 // AdoptRecoveredTerminal reconciles a stale restart-delivery entry with the
 // terminal outcome already durable for the same occurrence. The caller holds the
-// fleet mutex and has no matching live claimed card.
+// cards' lock and has no matching live claimed card.
 func (b *JournalBook) AdoptRecoveredTerminal(ctx context.Context, st settingStore, entry JournalEntry, ix proto.Interaction, status string, resolution *proto.Resolution) (JournalEntry, error) {
 	journalStatus := cardpolicy.RecoveredTerminalStatus(ix, status, resolution)
 	text := "The terminal outcome already recorded for this exact approval was preserved; restart recovery did not replace it."

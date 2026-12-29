@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -28,7 +29,7 @@ func doneTaskStartup(t *testing.T, done time.Time, row proto.Session, cards ...p
 	}
 	s.fleet.mu.Lock()
 	for _, ix := range cards {
-		s.ixMapLocked()[ix.ID] = &pending{ix: ix}
+		pendCard(s, cardbooktest.Card{Ix: ix})
 	}
 	s.fleet.mu.Unlock()
 	return s, f
@@ -182,7 +183,7 @@ func TestDoneTaskStartupStopKeepsNewPermissionCard(t *testing.T) {
 	f.answerNode(deviceSessionStop, func(_ string, _ json.RawMessage) (any, error) {
 		s.fleet.mu.Lock()
 		defer s.fleet.mu.Unlock()
-		s.ixMapLocked()["permission"] = &pending{ix: proto.Interaction{ID: "permission", MachineID: "box", SessionID: "s1", Kind: proto.IxPermission}}
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "permission", MachineID: "box", SessionID: "s1", Kind: proto.IxPermission}})
 		return map[string]bool{"stopped": true}, nil
 	})
 	s.closeDoneTaskAgents(t.Context(), taskCloseRefused{}, doneSeen{})

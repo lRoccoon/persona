@@ -17,6 +17,9 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -79,14 +82,7 @@ func startPreparedTest(t *testing.T, ft *fleetTest, id, replacement string, appl
 		done <- preparedTestResult{out: out, err: err}
 	}()
 	ft.waitPending(1)
-	t.Cleanup(func() {
-		ft.s.fleet.mu.Lock()
-		p := ft.s.fleet.interactions[id]
-		ft.s.fleet.mu.Unlock()
-		if p != nil {
-			resolveFlow.EndPreparedIfBy(resolvePortFor(ft.s), p, "cancelled", "", "test cleanup", nil, "")
-		}
-	})
+	t.Cleanup(func() { cancelPrepared(ft.s, id) })
 	return done
 }
 
@@ -231,14 +227,7 @@ func startPreparedInteraction(t *testing.T, ft *fleetTest, ix proto.Interaction,
 		done <- preparedTestResult{out: out, err: err}
 	}()
 	ft.waitPending(1)
-	t.Cleanup(func() {
-		ft.s.fleet.mu.Lock()
-		p := ft.s.fleet.interactions[ix.ID]
-		ft.s.fleet.mu.Unlock()
-		if p != nil {
-			resolveFlow.EndPreparedIfBy(resolvePortFor(ft.s), p, "cancelled", "", "test cleanup", nil, "")
-		}
-	})
+	t.Cleanup(func() { cancelPrepared(ft.s, ix.ID) })
 	return done
 }
 
@@ -321,10 +310,8 @@ func (a *askRig) askLater(t *testing.T, s *Service, input string) proto.Interact
 
 // heldBySupervisor reports whether card id is on its way to a supervising conversation (a route on the pending card).
 func heldBySupervisor(s *Service, id string) bool {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id]
-	return p != nil && p.route != nil
+	v, _ := s.fleet.cards.View(id)
+	return v.Routed()
 }
 
 func cardsToOwner(t *testing.T, s *Service, on bool) {
@@ -467,14 +454,9 @@ func newRouteEnvBuilt(t *testing.T, st Store, leaders bool, server func(convs []
 	t.Cleanup(func() {
 		env.raiseCancel()
 		env.raiseWG.Wait()
-		s.fleet.mu.Lock()
-		for _, p := range s.fleet.interactions {
-			if p.orphaned != nil {
-				p.orphaned.Stop()
-				p.orphaned = nil
-			}
+		for _, v := range s.fleet.cards.Views() {
+			s.fleet.cards.TakeID(v.ID()) // with its grace timer
 		}
-		s.fleet.mu.Unlock()
 		waitAnsweredCardHooks(t, s)
 	})
 	return env
@@ -567,6 +549,15 @@ func (e *routeEnv) noticeWith(to, want string) string {
 	return told[slices.IndexFunc(told, has)]
 }
 
+// noticeIn is noticeWith once the message has left the relay queue too. The fake records a send before that, and a turn
+// that ends with input still queued looks at no card wake.
+func (e *routeEnv) noticeIn(to, want string) string {
+	e.t.Helper()
+	n := e.noticeWith(to, want)
+	waitFor(e.t, to+"'s relay queue to empty", func() bool { return e.s.queuedFor(to) == 0 })
+	return n
+}
+
 // settleService waits until s's supervision messages due have gone out. Taking the digest lock for each observation
 // covers restoration as well as delivery and closes the window where a finishing delivery arms its retry.
 func settleService(t *testing.T, s *Service) {
@@ -591,7 +582,7 @@ func (e *routeEnv) settle() {
 // past its test logs through that test's T (a database already closed) after it ended. The route tests do not read
 // what they compare.
 func noDirectionsTimers(s *Service) {
-	s.directions.after = func(time.Duration, func()) {}
+	directionsOn(s, time.Now, directiontest.After(func(time.Duration, func()) {}))
 	s.dtree.after = func(time.Duration, func()) {}
 }
 
@@ -620,7 +611,6 @@ func newAskRig(t *testing.T) *askRig {
 	r := newNudgeRig(t)
 	mem := newFleetMem()
 	s := withSettings(t, r.f, New(Options{Hub: r.f, Store: func() Store { return mem }, Logf: testLogf(t), Devices: hookDevs(r.d, r)}))
-	s.fleet.interactions = map[string]*pending{}
 	s.setLarkNow(func() time.Time { return *r.now.Load() })
 	var mu sync.Mutex
 	updates := []string{}
@@ -946,13 +936,7 @@ func postOutboundSettingsCard(t *testing.T, s *Service, body string) proto.Inter
 		card.MachineID != "" || card.SessionID != "" || card.ExpiresAt.Sub(card.CreatedAt) <= 5*time.Minute {
 		t.Fatalf("missing durable settings card: %+v", card)
 	}
-	t.Cleanup(func() {
-		s.fleet.mu.Lock()
-		defer s.fleet.mu.Unlock()
-		if p := s.fleet.interactions[card.ID]; p != nil && p.orphaned != nil {
-			p.orphaned.Stop()
-		}
-	})
+	t.Cleanup(func() { s.fleet.cards.TakeID(card.ID) }) // with its timer
 	return card
 }
 
@@ -1059,4 +1043,28 @@ func (st *outboundMemoryStore) lastAudit() (db.SentAsUser, map[string]string) {
 	var lt map[string]string
 	_ = json.Unmarshal(st.audit[len(st.audit)-1].LetThrough, &lt)
 	return st.audit[len(st.audit)-1], lt
+}
+
+// pendCard has s hold card c.
+func pendCard(s *Service, c cardbooktest.Card) *cardbook.Card {
+	return cardbooktest.Pend(&s.fleet.cards, c)
+}
+
+// claimAnswer has card id take r as its answer, and stops where it would be carried out. saving keeps the claim open
+// until Saved, as for a card whose answer is stored first.
+func claimAnswer(t testing.TB, s *Service, id string, r proto.Resolution, saving bool) *cardbook.Card {
+	t.Helper()
+	who := cardbook.NewAnswerer("", cardbooktest.Any).Saving(func(proto.Interaction) bool { return saving })
+	got := s.fleet.cards.Answer(devicewire.WithOwnerAnswer(context.Background()), id, r, who, cardSessions{s}, nativeCardStore{s})
+	if got.Outcome() != cardbook.AnswerTaken {
+		t.Fatalf("the answer to %s came to %v (%v), want it taken", id, got.Outcome(), got.Err())
+	}
+	return got.Card()
+}
+
+// cancelPrepared ends the approval pending under id, if there still is one, as a test that is over does.
+func cancelPrepared(s *Service, id string) {
+	if card, _ := s.fleet.cards.PinNamed(id); card != nil {
+		resolveFlow.EndApproval(resolvePortFor(s), card, cardbook.NewEnding("cancelled", "", "test cleanup"))
+	}
 }

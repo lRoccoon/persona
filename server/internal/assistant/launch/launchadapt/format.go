@@ -219,7 +219,11 @@ func FormatFailureForModel(f launch.Fail, langCode, rawModel string) error {
 		case "not_ready":
 			text = i18n.T(lang, "assistant-execution.reason_channel_not_ready", i18n.Args{"runtime": cmp.Or(d.Runtime, d.Channel), "machine": string(d.Machine)})
 		case "unknown":
-			text = i18n.T(lang, "assistant-execution.reason_channel_unknown", i18n.Args{"channel": d.Channel})
+			if strings.TrimSpace(d.Channel) == "" {
+				text = i18n.T(lang, "assistant-execution.reason_channel_unconfigured")
+			} else {
+				text = i18n.T(lang, "assistant-execution.reason_channel_unknown", i18n.Args{"channel": d.Channel})
+			}
 		default:
 			text = fmt.Sprintf("launch refused (%s: %s)", d.Code, d.BlockReason)
 		}

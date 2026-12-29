@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { taskID, taskManagerID } from "../features/tasks/types";
 import { answeredLookup } from "./answered-lookup";
-import { decisionLaterKey } from "./assistant-entries";
+import { assistantEntries, decisionLaterKey } from "./assistant-entries";
 import {
   computeConversationSubtaskStatuses,
   createDirectionAgentWaitObserver,
@@ -9,6 +9,7 @@ import {
   mergeLeaderCountsWithSubtasks,
   stabilizeSubtaskStatuses,
 } from "./conversation-subtask-status";
+import { directUserWaiting, directWaitingCount } from "./direct-waiting";
 import {
   directionTreeReadState,
   normalizeTree,
@@ -24,7 +25,7 @@ import * as storeMod from "./store";
 import { taskSessionLookup, type AnsweredCard } from "./store";
 import { startConversationWaitObserver } from "../views/use-conversation-subtask-status";
 import { taskDetailToTodoRow, taskSummaryToTodo } from "./todo-domain-wire";
-import { makeSessionLookup, withInteractionLookup, type Todo } from "./todos";
+import { makeSessionLookup, withInteractionLookup, type Todo, type TodoDecisionLaterReceipt } from "./todos";
 import type { Interaction, Session } from "./types";
 
 const AT = "2026-12-22T10:00:00Z";
@@ -1695,6 +1696,251 @@ describe("computeConversationSubtaskStatuses", () => {
         knownConversationIds: homes, mainId: "main", now: NOW,
       }).get("dir-a");
       expect(childStatus).toMatchObject({ phase: "needs_you", needsYou: 1 });
+    });
+
+    it("counts multiple current sibling steps under a recheck parent as one parent rollup", () => {
+      const recheckParent = recheckLegacy({
+        id: "parent-recheck-multi",
+        view: {
+          phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0,
+          steps: { total: 2, done: 0 },
+        },
+      });
+      const stepA = makeTodo({
+        id: "step-current-a", title: "Current step A", origin: "dir-a", direction_id: "dir-a",
+        part_of: recheckParent.id, freshness: "current", ask_pending: true,
+        ask: { outcome: "decide", verdict: "Approve A?", asked_at: "2026-12-29T07:50:00Z" },
+        view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+      });
+      const stepB = makeTodo({
+        id: "step-current-b", title: "Current step B", origin: "dir-a", direction_id: "dir-a",
+        part_of: recheckParent.id, freshness: "current", ask_pending: true,
+        ask: { outcome: "decide", verdict: "Approve B?", asked_at: "2026-12-29T07:51:00Z" },
+        view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+      });
+      const namedTree: DirectionTree = {
+        directions: [{
+          id: "dir-a", name: "Direction A", running: false,
+          counts: { working: 0, needs_you: 1, stuck: 0, review: 0 },
+          tasks: [{ id: recheckParent.id, title: recheckParent.title, state: "needs_you" }],
+        }],
+      };
+      const namedStatus = computeConversationSubtaskStatuses({
+        todos: [recheckParent, stepA, stepB], directionTree: namedTree,
+        knownConversationIds: homes, mainId: "main", now: NOW,
+      }).get("dir-a");
+      expect(namedStatus).toMatchObject({ phase: "needs_you", needsYou: 1 });
+      expect(namedStatus?.items.map((item) => item.key)).toEqual([`task:${recheckParent.id}`]);
+
+      const unlistedTree: DirectionTree = {
+        directions: [{
+          id: "dir-a", name: "Direction A", running: false,
+          counts: { working: 0, needs_you: 1, stuck: 0, review: 0 },
+          tasks: [],
+        }],
+      };
+      const unlistedStatus = computeConversationSubtaskStatuses({
+        todos: [recheckParent, stepA, stepB], directionTree: unlistedTree,
+        knownConversationIds: homes, mainId: "main", now: NOW,
+      }).get("dir-a");
+      expect(unlistedStatus).toMatchObject({ phase: "needs_you", needsYou: 1 });
+
+      // Mixed direction tree: an unlisted recheck parent carrying two current children plus an unrelated
+      // listed working task must not double-count the anonymous needs_you slot (needsYou=1, not 2).
+      const workingOther = makeTodo({
+        id: "working-other", title: "Unrelated working task", origin: "dir-a", direction_id: "dir-a",
+        view: { phase: "working", section: "working", reason: "agent_running", rank: 0 },
+      });
+      const mixedTree: DirectionTree = {
+        directions: [{
+          id: "dir-a", name: "Direction A", running: true,
+          counts: { working: 1, needs_you: 1, stuck: 0, review: 0 },
+          tasks: [{ id: workingOther.id, title: workingOther.title, state: "working" }],
+        }],
+      };
+      const mixedStatus = computeConversationSubtaskStatuses({
+        todos: [workingOther, recheckParent, stepA, stepB], directionTree: mixedTree,
+        knownConversationIds: homes, mainId: "main", now: NOW,
+      }).get("dir-a");
+      expect(mixedStatus).toMatchObject({ phase: "needs_you", needsYou: 1, running: 1 });
+      expect(mixedStatus?.items.map((item) => item.key)).toEqual([`task:${recheckParent.id}`, `task:${workingOther.id}`]);
+
+      // Counter-case: a listed working task that acquires its own live ask must not consume an unrelated
+      // anonymous needs_you slot (needsYou=2).
+      const workingWorker = { machine_id: "box", session_id: "w-listed-live" };
+      const workingWithAsk = makeTodo({
+        id: "working-other", title: "Unrelated working task", origin: "dir-a", direction_id: "dir-a",
+        agents: [{ ...workingWorker, linked_at: AT }],
+        view: { phase: "working", section: "working", reason: "agent_running", rank: 0 },
+      });
+      const workingCard: Interaction = {
+        ...workingWorker, id: "ix-working-live", kind: "question", created_at: AT,
+        folded_under: "dir-a", folded_under_machine_id: "hub",
+      };
+      const listedLiveStatus = computeConversationSubtaskStatuses({
+        todos: [workingWithAsk], directionTree: mixedTree, interactions: [workingCard],
+        knownConversationIds: homes, mainId: "main", now: NOW,
+      }).get("dir-a");
+      expect(listedLiveStatus).toMatchObject({ phase: "needs_you", needsYou: 2 });
+
+      // Tray parity: assistantEntries -> directUserWaiting folds both current siblings under the recheck
+      // parent as one tray row (directWaitingCount=1), matching sidebar needsYou=1.
+      const trayEntries = assistantEntries({
+        conversation: "dir-a", main: "main", todos: [recheckParent, stepA, stepB],
+        sessions: [], interactions: [], plans: {}, feed: [], now: NOW,
+      });
+      const trayWaiting = directUserWaiting(trayEntries.needsYou);
+      expect(directWaitingCount(trayWaiting, [])).toBe(1);
+      expect(trayWaiting).toHaveLength(1);
+      expect(trayWaiting[0]).toMatchObject({
+        key: `task:${recheckParent.id}`,
+        steps: [{ key: `task:${stepA.id}` }, { key: `task:${stepB.id}` }],
+      });
+
+      // All-recheck sibling children under a recheck parent stay suppressed (0) in both sidebar and tray.
+      const recheckA = recheckLegacy({ id: "step-recheck-a", part_of: recheckParent.id });
+      const recheckB = recheckLegacy({ id: "step-recheck-b", part_of: recheckParent.id });
+      const suppressed = computeConversationSubtaskStatuses({
+        todos: [recheckParent, recheckA, recheckB], directionTree: namedTree,
+        knownConversationIds: homes, mainId: "main", now: NOW,
+      }).get("dir-a");
+      expect(suppressed?.needsYou ?? 0).toBe(0);
+      const suppressedTray = directUserWaiting(assistantEntries({
+        conversation: "dir-a", main: "main", todos: [recheckParent, recheckA, recheckB],
+        sessions: [], interactions: [], plans: {}, feed: [], now: NOW,
+      }).needsYou);
+      expect(directWaitingCount(suppressedTray, [])).toBe(0);
+    });
+
+    it("suppresses plain parents whose only child decision is dismissed or deferred in listed and unlisted trees", () => {
+      const plainParent = makeTodo({
+        id: "parent-plain-suppressed-child", title: "Plain parent", origin: "dir-a", direction_id: "dir-a",
+        view: {
+          phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0,
+          steps: { total: 1, done: 0 },
+          asks: [{ id: "step:step-suppressed/todo:decision", kind: "decision", home: "todo" }],
+        },
+      });
+      const baseStep = makeTodo({
+        id: "step-suppressed", title: "Child decision", origin: "dir-a", direction_id: "dir-a",
+        part_of: plainParent.id, freshness: "current", ask_pending: true,
+        ask: { outcome: "decide", verdict: "Pick option?", asked_at: "2026-12-29T07:50:00Z" },
+        view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+      });
+      const dismissedStep: Todo = {
+        ...baseStep,
+        decision_review: { review_at: "2026-12-29T07:55:00Z", dismissal_id: "dismiss-child" },
+      };
+      const serverDeferredStep: Todo = {
+        ...baseStep,
+        decision_later: {
+          round_at: "2026-12-29T07:50:00Z",
+          later_until: "2026-12-29T12:00:00Z",
+          receipt: "later-receipt-1" as TodoDecisionLaterReceipt,
+        },
+      };
+      const listedTree: DirectionTree = {
+        directions: [{
+          id: "dir-a", name: "Direction A", running: false,
+          counts: { working: 0, needs_you: 1, stuck: 0, review: 0 },
+          tasks: [{ id: plainParent.id, title: plainParent.title, state: "needs_you" }],
+        }],
+      };
+      const unlistedTree: DirectionTree = {
+        directions: [{
+          id: "dir-a", name: "Direction A", running: false,
+          counts: { working: 0, needs_you: 1, stuck: 0, review: 0 },
+          tasks: [],
+        }],
+      };
+
+      for (const tree of [listedTree, unlistedTree]) {
+        const dismissedStatus = computeConversationSubtaskStatuses({
+          todos: [plainParent, dismissedStep], directionTree: tree,
+          knownConversationIds: homes, mainId: "main", now: NOW,
+        }).get("dir-a");
+        expect(dismissedStatus?.needsYou ?? 0).toBe(0);
+
+        const serverLaterStatus = computeConversationSubtaskStatuses({
+          todos: [plainParent, serverDeferredStep], directionTree: tree,
+          knownConversationIds: homes, mainId: "main", now: NOW,
+        }).get("dir-a");
+        expect(serverLaterStatus?.needsYou ?? 0).toBe(0);
+
+        const localLaterStatus = computeConversationSubtaskStatuses({
+          todos: [plainParent, baseStep], directionTree: tree,
+          deferred: { [decisionLaterKey(baseStep)]: true },
+          knownConversationIds: homes, mainId: "main", now: NOW,
+        }).get("dir-a");
+        expect(localLaterStatus?.needsYou ?? 0).toBe(0);
+      }
+
+      // Counter-case: a dismissed child carrying a live direct agent question still alerts (needsYou=1).
+      const worker = { machine_id: "box", session_id: "w-dismissed-live" };
+      const dismissedWithLiveAsk: Todo = {
+        ...dismissedStep,
+        agents: [{ ...worker, linked_at: AT }],
+      };
+      const liveCard: Interaction = {
+        ...worker, id: "ix-dismissed-live", kind: "question", created_at: AT,
+        folded_under: "dir-a", folded_under_machine_id: "hub",
+      };
+      for (const tree of [listedTree, unlistedTree]) {
+        const liveStatus = computeConversationSubtaskStatuses({
+          todos: [plainParent, dismissedWithLiveAsk], directionTree: tree, interactions: [liveCard],
+          knownConversationIds: homes, mainId: "main", now: NOW,
+        }).get("dir-a");
+        expect(liveStatus).toMatchObject({ phase: "needs_you", needsYou: 1 });
+      }
+    });
+
+    it("suppresses anonymous inherited recheck rollups for unlisted parents without hiding live child asks", () => {
+      const plainParent = makeTodo({
+        id: "parent-unlisted-rollup", title: "Unlisted parent", origin: "dir-a", direction_id: "dir-a",
+        view: {
+          phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0,
+          steps: { total: 1, done: 0 },
+          asks: [{ id: "step:step-unlisted-recheck/todo:decision", kind: "decision", home: "todo" }],
+        },
+      });
+      const recheckStep = recheckLegacy({ id: "step-unlisted-recheck", part_of: plainParent.id });
+      const anonTree: DirectionTree = {
+        directions: [{
+          id: "dir-a", name: "Direction A", running: false,
+          counts: { working: 0, needs_you: 1, stuck: 0, review: 0 },
+          tasks: [],
+        }],
+      };
+      const suppressed = computeConversationSubtaskStatuses({
+        todos: [plainParent, recheckStep], directionTree: anonTree,
+        knownConversationIds: homes, mainId: "main", now: NOW,
+      }).get("dir-a");
+      expect(suppressed?.needsYou ?? 0).toBe(0);
+      expect(suppressed?.phase ?? "idle").toBe("idle");
+
+      // When the recheck step carries a live direct agent question alongside an unrelated anonymous slot,
+      // both remain counted (no double-deduction).
+      const worker = { machine_id: "box", session_id: "w-step-live" };
+      const liveStep = recheckLegacy({
+        id: "step-unlisted-recheck", part_of: plainParent.id,
+        agents: [{ ...worker, linked_at: AT }],
+      });
+      const liveCard: Interaction = {
+        ...worker, id: "ix-step-live", kind: "question", created_at: AT,
+        folded_under: "dir-a", folded_under_machine_id: "hub",
+      };
+      const anonTwoTree: DirectionTree = {
+        directions: [{
+          id: "dir-a", name: "Direction A", running: false,
+          counts: { working: 0, needs_you: 2, stuck: 0, review: 0 },
+          tasks: [],
+        }],
+      };
+      const preserved = computeConversationSubtaskStatuses({
+        todos: [plainParent, liveStep], directionTree: anonTwoTree, interactions: [liveCard],
+        knownConversationIds: homes, mainId: "main", now: NOW,
+      }).get("dir-a");
+      expect(preserved?.needsYou).toBe(2);
     });
   });
 });

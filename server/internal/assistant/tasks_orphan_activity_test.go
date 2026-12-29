@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/orphans"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -39,7 +40,7 @@ func TestOrphanWatchReconcilesClosedTabAgainstSessionActivity(t *testing.T) {
 		s1.Rev = 1
 		f.setSessions("box", s1)
 		s.orphanWatch(ctx, now)
-		if o := listedOrphan(t, s, todo.ID); o == nil || o.Reason != orphanClosed {
+		if o := listedOrphan(t, s, todo.ID); o == nil || o.Reason() != orphanClosed {
 			t.Fatalf("expected initial closed orphan on stale rollout, got %+v", o)
 		}
 
@@ -60,9 +61,9 @@ func TestOrphanWatchReconcilesClosedTabAgainstSessionActivity(t *testing.T) {
 			t.Fatalf("orphan returned while entries still advance: %+v", o)
 		}
 
-		// Once entries stop advancing past orphanActivityGrace, orphanClosed triggers cleanly.
-		s.orphanWatch(ctx, now.Add(2*time.Minute+orphanActivityGrace+time.Second))
-		if o := listedOrphan(t, s, todo.ID); o == nil || o.Reason != orphanClosed {
+		// Once entries stop advancing past orphans.ActivityGrace, orphanClosed triggers cleanly.
+		s.orphanWatch(ctx, now.Add(2*time.Minute+orphans.ActivityGrace+time.Second))
+		if o := listedOrphan(t, s, todo.ID); o == nil || o.Reason() != orphanClosed {
 			t.Fatalf("expected closed orphan after activity stopped, got %+v", o)
 		}
 	})

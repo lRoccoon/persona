@@ -63,5 +63,13 @@
   "env_no": "No",
   "env_none": "None detected",
   "env_path_show": "Show search PATH ({count})",
-  "env_path_hide": "Hide search PATH"
+  "env_path_hide": "Hide search PATH",
+  "cli_install": "Install",
+  "cli_installing": "Installing…",
+  "cli_retry_install": "Retry",
+  "cli_installed_notice": "Installed. Refreshing toolchain…",
+  "cli_install_failed": "Install failed: {error}",
+  "cli_install_old_node": "Persona on this computer does not support automatic CLI installation yet. Update it or install manually.",
+  "cli_install_old_hub": "This Persona server does not support automatic Agent CLI installation yet.",
+  "cli_install_forbidden": "Installing an Agent CLI requires full device access."
 }

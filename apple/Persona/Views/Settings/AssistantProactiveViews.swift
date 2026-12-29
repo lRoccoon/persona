@@ -463,8 +463,10 @@ struct AssistantRoutinesView: View {
                     .accessibilityIdentifier("task-chat-unresolved-\(t.id)")
                 }
             }
-            .padding(.leading, AppStyle.current.usesBeautifulUI ? Theme.Space.l : Theme.Size.wellM + Theme.Space.m)
-            .padding(.bottom, AppStyle.current.usesBeautifulUI ? Theme.Space.s : Theme.Space.xxs)
+            .stylePadding(
+                beautiful: EdgeInsets(top: 0, leading: Theme.Space.l, bottom: Theme.Space.s, trailing: 0),
+                plain: EdgeInsets(top: 0, leading: Theme.Size.wellM + Theme.Space.m, bottom: Theme.Space.xxs, trailing: 0)
+            )
         }
     }
 
@@ -492,7 +494,7 @@ struct AssistantTaskRow: View {
     var toggle: (Bool) -> Void
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI { capsule } else { plain }
+        StyleAdaptiveView { capsule } plain: { plain }
     }
 
     /// The BeautifulUI style: its task capsule. Its mark (red when it runs with Allow Everything), the title over the rule in
@@ -1143,17 +1145,8 @@ struct AssistantTaskEditor: View {
 
     @ViewBuilder private var whenSection: some View {
         Section {
-            Group {
-                if AppStyle.current.usesBeautifulUI {
-                    BUISegmented(repeatOptions.map { .init($0.value, $0.label) }, selection: repeats, fills: true)
-                } else {
-                    Picker("Repeat", selection: repeats) {
-                        ForEach(repeatOptions, id: \.value) { o in Text(o.label).tag(o.value) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
-            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+            SegmentedChoice(String(localized: "Repeat"), repeatOptions, selection: repeats)
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
             switch draft.repeats {
             case .once:
                 DatePicker("Time", selection: at, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
@@ -1682,17 +1675,7 @@ struct AssistantMemoryTag: View {
     var color: Color
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI {
-            BUIHueTag(title, base: color)
-        } else {
-            Text(title)
-                .font(Theme.Font.labelStrong)
-                .lineLimit(1)
-                .foregroundStyle(color)
-                .padding(.horizontal, Theme.Space.s)
-                .padding(.vertical, Theme.Space.xxs)
-                .background(Capsule().fill(color.opacity(0.14)))
-        }
+        ThemedHueTag(title: title, color: color)
     }
 }
 
@@ -1913,13 +1896,6 @@ struct AssistantNotesView: View {
 /// otherwise the list's row.
 private struct AssistantTaskRowLook: ViewModifier {
     func body(content: Content) -> some View {
-        if AppStyle.current.usesBeautifulUI {
-            content
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: Theme.Space.xs, leading: Theme.Space.l, bottom: Theme.Space.xs, trailing: Theme.Space.l))
-        } else {
-            content
-        }
+        content.floatingCardListRow()
     }
 }

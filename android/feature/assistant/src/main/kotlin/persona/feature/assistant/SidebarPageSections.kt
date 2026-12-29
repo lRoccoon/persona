@@ -217,6 +217,7 @@ internal fun visibleSidebarDisplay(
         topOf = { it.top },
         sidebarOmitted = navigation.omitted,
         sidebarEnabled = navigation.enabled,
+        legacySidebar = navigation.legacySidebar,
     )
     return navigation.takeIf { arranged.shown.isNotEmpty() || arranged.more.isNotEmpty() }
 }
@@ -234,11 +235,12 @@ internal fun LazyListScope.sidebarPageSections(
     iconMode: SidebarIconMode? = null,
     sidebarOmitted: List<String> = emptyList(),
     sidebarEnabled: List<String> = emptyList(),
+    legacySidebar: Boolean = false,
     narrowDrawer: Boolean = false,
     onToggleMore: () -> Unit,
 ) {
     if (narrowDrawer) {
-        sidebarNavGridSections(entries, prefs, moreExpanded, iconMode, sidebarOmitted, sidebarEnabled, onToggleMore)
+        sidebarNavGridSections(entries, prefs, moreExpanded, iconMode, sidebarOmitted, sidebarEnabled, legacySidebar, onToggleMore)
         return
     }
     val arranged = arrangeSidebarSections(
@@ -249,6 +251,7 @@ internal fun LazyListScope.sidebarPageSections(
         topOf = { it.top },
         sidebarOmitted = sidebarOmitted,
         sidebarEnabled = sidebarEnabled,
+        legacySidebar = legacySidebar,
     )
     val visibleSections = arranged.sections.filter { section ->
         section.pages.isNotEmpty() || (section.id == "" && arranged.more.isNotEmpty())

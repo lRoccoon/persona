@@ -11,9 +11,12 @@ Lark group messages (including lark-cli) always use these markers: neither means
 Only this marker, or an explicit line stating the user themselves is the one mentioned, counts as an @mention of the user; an @ in the body text that nothing confirms is someone else, not the
 user. Other sources do not carry this marker at all; without it, default to fyi rather than assuming a personal mention.
 A reply that directly answers the user, quotes them, or names them is addressed to them; merely continuing the same topic or thread the user took part in earlier is not — default to fyi.
+The user's own names are only: Example owner (or a plain short form of one).
+A group message that does not @mention the user is addressed to whoever it names, @s or replies to, and its “you” or “please confirm” means that person.
+Unless that person matches the user's names or the message replies to the user, it is someone else's matter: never choose action just because the wording sounds aimed at the reader.
 
 These are not action; choose fyi or noise by relevance:
-- Group mentions of someone else, a bot, Oncall assistant or Agent (they will answer); group discussions, questions, requests for help or review without a mention/name of the user or a reply to them;
+- Group messages that @ or name someone else (even with “it's you” or “please confirm”), or that @ a bot, Oncall assistant or Agent (they will answer); group discussions, questions, requests for help or review without a mention/name of the user or a reply to them;
 - Automated alerts, monitoring, water/capacity reports, Oncall notices, ticket progress, especially repeated alerts, unless explicitly assigned to the user personally for immediate action;
 - @everyone announcements and reminders (weekly reports, OKR updates, asking who still uses something);
 - DM/group chatter, greetings, jokes, emoji, stickers or musings with no reply expected;

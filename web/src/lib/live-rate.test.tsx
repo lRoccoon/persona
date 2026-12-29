@@ -7,11 +7,14 @@ import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } f
 import {
   formatRateAxis,
   formatRpm,
+  formatTpm,
   formatTps,
   hasLiveRateSupport,
+  hasLiveTotalTokensSupport,
   isMachineLive,
   LIVE_RATE_FEATURE,
   liveRatePath,
+  normalizeLiveRateReport,
   useLiveRate,
   type LiveRateOptions,
   type LiveRateReport,
@@ -125,6 +128,31 @@ describe("live-rate helpers", () => {
     expect(formatRateAxis(0.5)).toBe("0.5");
     expect(formatRateAxis(25)).toBe("25");
     expect(formatRateAxis(1500)).toBe("1.5K");
+
+    expect(formatTpm(undefined)).toBe("—");
+    expect(formatTpm(0)).toBe("0");
+    expect(formatTpm(850)).toBe("850");
+    expect(formatTpm(218_000)).toBe("218K");
+    expect(formatTpm(4_140_000)).toBe("4.14M");
+  });
+
+  it("normalizes total-token TPM support and series cleanly for new and legacy reports", () => {
+    const legacy = normalizeLiveRateReport(sampleReport());
+    expect(hasLiveTotalTokensSupport(legacy)).toBe(false);
+    expect(legacy.total_tpm_points).toBeUndefined();
+
+    const upgraded = normalizeLiveRateReport(sampleReport({
+      total_tokens_supported: true,
+      latest_total_tpm: 4_140_000,
+      latest_non_cache_tpm: 218_000,
+      latest_cache_hit_rate: 0.95,
+      total_tpm_points: [0, 2_000_000, 4_140_000],
+      non_cache_tpm_points: [0, 120_000, 218_000],
+      cache_hit_points: [null, 0.94, 0.95],
+    }));
+    expect(hasLiveTotalTokensSupport(upgraded)).toBe(true);
+    expect(upgraded.total_tpm_points).toEqual([0, 2_000_000, 4_140_000]);
+    expect(upgraded.cache_hit_points).toEqual([null, 0.94, 0.95]);
   });
 
   it("distinguishes supported live machines from idle or unsupported nodes", () => {

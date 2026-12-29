@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -313,7 +314,7 @@ func (f messageSendFlow) Apply(p MessageSendPort,
 		fail(vErr)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, vErr)
 	}
-	chosen, optErr := outboundvoice.ResolveMessageSendOptionForApprovalWithUserSender(meta.PrepOptions, res.SelectedSender, meta.DefaultSender, autonomousSend, allowUserAutonomous, ErrInvalidSenderSelection)
+	chosen, optErr := outboundvoice.ResolveMessageSendOptionForApprovalWithUserSender(meta.PrepOptions, res.SelectedSender, meta.DefaultSender, autonomousSend, allowUserAutonomous, cardanswer.ErrInvalidSenderSelection)
 	if optErr != nil {
 		fail(optErr)
 		return "", fmt.Errorf("%w: %w", approvalops.ErrNotApplied, optErr)
@@ -347,7 +348,7 @@ func (f messageSendFlow) Apply(p MessageSendPort,
 	}
 	finalEditableText, finalWireText, survivingMentions, edited, editErr := outboundvoice.ApplyMessageSendEdit(
 		prepared, baselineEditable, initialMentions, inline, res.EditedText,
-		res.Remembered, res.PlainAllowWithEditedText(), ErrInvalidEditedAnswer,
+		res.Remembered, res.PlainAllowWithEditedText(), cardanswer.ErrInvalidEditedAnswer,
 	)
 	if editErr != nil {
 		fail(editErr)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -49,9 +50,7 @@ func TestInteractionsQueue(t *testing.T) {
 	}
 	perm := proto.Interaction{ID: "ix_perm", MachineID: "mac", SessionID: "abcdef12-agent", Kind: proto.IxPermission, ToolName: "Bash",
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC()}
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[perm.ID] = &pending{ix: perm, done: make(chan proto.Resolution, 1)}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: perm})
 	for _, params := range []map[string]any{
 		{"machine_id": "mac", "session_id": "abcdef12-agent", "interaction_id": perm.ID, "answers": map[string]string{"x": "y"}},
 		{"machine_id": "mac", "session_id": "99999999-agent", "interaction_id": ix.ID, "answers": map[string]string{"发吗？": "发"}},
@@ -153,10 +152,7 @@ func TestResolveRouteRightAfterAnotherAnswer(t *testing.T) {
 		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/interactions/"+ix.ID+"/resolve", strings.NewReader(`{"answers":{"发吗？":"不发"}}`)))
 		return w
 	}
-	ft.s.fleet.mu.Lock()
-	p := ft.s.fleet.interactions[ix.ID]
-	p.claimed, p.resolution = true, &proto.Resolution{Answers: map[string]string{"发吗？": "发"}}
-	ft.s.fleet.mu.Unlock()
+	claimAnswer(t, ft.s, ix.ID, proto.Resolution{Answers: map[string]string{"发吗？": "发"}}, false)
 	if status, _, _ := ft.st.InteractionOutcome(context.Background(), ix.ID); status != "pending" {
 		t.Fatalf("the history has %q already", status)
 	}
@@ -170,9 +166,8 @@ func TestResolveRouteRightAfterAnotherAnswer(t *testing.T) {
 	if w.Code != http.StatusOK || !out.Already || out.Status != "resolved" || out.Resolution == nil || out.Resolution.Answers["发吗？"] != "发" {
 		t.Fatalf("right after another answer: %d %s", w.Code, w.Body)
 	}
-	ft.s.fleet.mu.Lock()
-	p.resolution = nil // claimed by its end instead
-	ft.s.fleet.mu.Unlock()
+	ft.s.fleet.cards.TakeID(ix.ID)
+	pendCard(ft.s, cardbooktest.Card{Ix: ix, Claimed: true}) // claimed by its end instead
 	if w := post(); w.Code != http.StatusGone {
 		t.Fatalf("right after it ended: %d %s", w.Code, w.Body)
 	}
@@ -181,7 +176,7 @@ func TestResolveRouteRightAfterAnotherAnswer(t *testing.T) {
 // The re-check of #10941: an extension's token that resolves a card over already is told it was answered, never the
 // answer (a health card's, or what was typed into a card's fields), right after the answer or from the history.
 func TestResolveRouteToAnExtension(t *testing.T) {
-	ft, ix, done := answerFleet(t)
+	ft, ix, _ := answerFleet(t)
 	h := ft.s.fleetHandler(http.NotFoundHandler())
 	post := func(role, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
@@ -199,14 +194,10 @@ func TestResolveRouteToAnExtension(t *testing.T) {
 			t.Fatalf("%s: %d %s", what, w.Code, w.Body)
 		}
 	}
-	ft.s.fleet.mu.Lock()
-	p := ft.s.fleet.interactions[ix.ID]
-	p.claimed, p.resolution = true, &proto.Resolution{Answers: map[string]string{"发吗？": "不发"}}
-	ft.s.fleet.mu.Unlock()
+	claimAnswer(t, ft.s, ix.ID, proto.Resolution{Answers: map[string]string{"发吗？": "不发"}}, false)
 	told("right after the answer", post(roleExtension, `{}`))
-	ft.s.fleet.mu.Lock()
-	p.claimed, p.resolution = false, nil
-	ft.s.fleet.mu.Unlock()
+	ft.s.fleet.cards.TakeID(ix.ID) // asked again, for the owner's answer
+	done := cardbooktest.AnswersTo(t, &ft.s.fleet.cards, pendCard(ft.s, cardbooktest.Card{Ix: ix}))
 	if w := post("", `{"answers":{"发吗？":"不发"}}`); w.Code != http.StatusOK {
 		t.Fatalf("the owner's answer: %d %s", w.Code, w.Body)
 	}

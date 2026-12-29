@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -625,12 +626,7 @@ func ownerActionPoll(t *testing.T, timeout time.Duration, check func() bool) boo
 }
 
 func putOwnerReplyPending(s *Service, ix proto.Interaction) {
-	s.fleet.mu.Lock()
-	if s.fleet.interactions == nil {
-		s.fleet.interactions = map[string]*pending{}
-	}
-	s.fleet.interactions[ix.ID] = &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix})
 }
 
 func ownerReplyBatchIX(batch ownerActionBatch) proto.Interaction {

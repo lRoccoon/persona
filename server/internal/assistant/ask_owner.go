@@ -171,16 +171,7 @@ func (s *Service) releaseOwnerAgentCards(ctx context.Context) {
 	if s.agentCardSupervision(ctx) == agentCardSupervisionAll {
 		return
 	}
-	var held []proto.Interaction
-	todos := map[string]string{}
-	s.fleet.mu.Lock()
-	for id, p := range s.fleet.interactions {
-		if p.route != nil && !p.claimed && !p.told && !p.ix.Private { // a private card keeps its App-only boundary
-			held = append(held, p.ix)
-			todos[id] = p.route.Todo()
-		}
-	}
-	s.fleet.mu.Unlock()
+	held, todos := s.fleet.cards.HeldFrom()
 	byTodo := map[string][]string{}
 	for _, ix := range held {
 		if s.ownerKeepsAgentCard(ctx, ix) {

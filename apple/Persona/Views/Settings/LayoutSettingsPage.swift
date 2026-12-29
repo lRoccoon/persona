@@ -40,7 +40,7 @@ struct LayoutSettingsPage: View {
             } header: {
                 Text("Agents List [Layout]")
             } footer: {
-                if AppStyle.current.usesBeautifulUI {
+                BeautifulUIOnly {
                     Text("The BeautifulUI style draws its agents as its own capsules; this choice shows in the other styles and in Compact List.")
                 }
             }

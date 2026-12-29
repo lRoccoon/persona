@@ -873,7 +873,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		}
 		s.push(withCard(ctx, planCardSource(step)), Notification{CardID: p.ID, Subtitle: machineName, DeviceID: here, SessionID: sessionID, Title: title, Body: body})
 		if lead != "" || s.supervisionRoleOf(ctx, sessionID).IsLeader() {
-			s.lreports.plansDue.Store(true)
+			s.directions().PlanMade()
 			s.directionsSoon()
 		}
 		return b.String(), nil
@@ -1536,7 +1536,7 @@ func (s *Service) hasPlanSupervisionRole(ctx context.Context, machine, sessionID
 		func() bool { _, g, err := s.guestOf(ctx, home, sessionID); return err != nil || g },
 		s.supervisionRoleOf(ctx, sessionID).IsLeader(), isMain, s.mainPlansWait, isBg,
 		func() (bool, bool) {
-			if r, ok := s.workingSupervisionRole(ctx, home, sessionID); ok {
+			if r, ok := s.directions().WorkingRole(ctx, home, sessionID); ok {
 				return true, r.IsMain()
 			}
 			return false, false

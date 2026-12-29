@@ -129,7 +129,7 @@ class AssistantDrawerShotsTest {
     @Test fun omissionsHideOnlyEntriesInBothDrawersAndLeaveInboxRoutesAvailable() {
         val record = NavigationWire.decode("""{
             "pages":{"hidden":["todos","kb"],"shown":["p:ext/notes"]},
-            "sidebar_enabled":["inbox","todos","kb","settings"],
+            "sidebar_enabled":["inbox","todos","kb","p:ext/notes","settings"],
             "sidebar_omitted":["inbox","kb","p:ext/notes","settings"]
         }""")
         val navigation = SidebarNavigationState(

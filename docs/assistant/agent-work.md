@@ -590,7 +590,7 @@ default, what to call something) the Agent can go on with its own judgment inste
   back to the terminal; the message names the minutes it actually waited. Both times are kept with the card, and a
   restart restores pending resumable cards with them, so the first check after a restart answers what came due
   meanwhile. Turning the setting on applies to questions already waiting too.
-- **Answers first win**: the timeout claims the card the way any answer does (`resolve`, under the fleet lock). An
+- **Answers first win**: the timeout claims the card the way any answer does (`resolve`, under the cards' lock). An
   answer from the owner, a supervisor or the assistant that came first stays, and a later one finds the card answered.
 
 Code: `server/internal/assistant/ask_timeout.go`; tests `ask_timeout_test.go`.

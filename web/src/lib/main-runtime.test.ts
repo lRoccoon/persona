@@ -25,8 +25,9 @@ describe("main conversation runtime", () => {
     expect(mainRuntimeSummary("main", undefined)).toBe("");
   });
 
-  it("separates no main from startup", () => {
-    expect(mainRuntimeSummary(undefined)).toBe("主对话尚未启动");
+  it("leaves out the summary when no main exists unless starting", () => {
+    expect(mainRuntimeSummary(undefined)).toBe("");
+    expect(mainRuntimeSummary(undefined, undefined, false)).toBe("");
     expect(mainRuntimeSummary(undefined, undefined, true)).toBe("主对话 · 启动中…");
   });
 

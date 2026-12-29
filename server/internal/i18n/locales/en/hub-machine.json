@@ -20,5 +20,6 @@
   "node_no_model_run": "Update Persona on this computer to answer model requests with a launcher",
   "node_no_task_input": "Update Persona on this computer to select files and skills for scheduled tasks.",
   "node_no_task_execution": "This computer cannot use task execution options yet. Update Persona on this computer and try again.",
-  "node_no_start_goal": "Update Persona on this computer to set a goal when an Agent starts"
+  "node_no_start_goal": "Update Persona on this computer to set a goal when an Agent starts",
+  "node_no_agent_cli_install": "Persona on this computer is too old to install Agent CLIs automatically. Update it or install manually"
 }

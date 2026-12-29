@@ -117,8 +117,8 @@ func TestSidebarDefaultHiddenFixture(t *testing.T) {
 	if fixture.Capability != "navigation_sidebar_visibility_v2" {
 		t.Fatalf("capability = %q", fixture.Capability)
 	}
-	if len(fixture.Cases) < 4 {
-		t.Fatalf("expected at least 4 cases, got %d", len(fixture.Cases))
+	if len(fixture.Cases) < 5 {
+		t.Fatalf("expected at least 5 cases, got %d", len(fixture.Cases))
 	}
 	for _, tc := range fixture.Cases {
 		if tc.Name == "" || tc.Description == "" || tc.Source == "" || len(tc.Input.Catalog) == 0 {

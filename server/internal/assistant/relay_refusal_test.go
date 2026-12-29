@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -561,13 +562,8 @@ func TestQuietNoticeRefusedForGoodSendsItsPush(t *testing.T) {
 				Questions: []proto.Question{{Question: "要不要合并？"}}}
 			if strings.HasPrefix(tc, "needs") {
 				agentTurn(s, f, proto.StatusBlocked, "", 2)
-				s.fleet.mu.Lock()
-				if s.fleet.interactions == nil {
-					s.fleet.interactions = map[string]*pending{}
-				}
-				s.fleet.interactions[asked.ID] = &pending{ix: asked}
-				s.fleet.interactions[newer.ID] = &pending{ix: newer}
-				s.fleet.mu.Unlock()
+				pendCard(s, cardbooktest.Card{Ix: asked})
+				pendCard(s, cardbooktest.Card{Ix: newer})
 			}
 			switch tc {
 			case "needs":
@@ -628,6 +624,51 @@ func TestRelayRefusedLineInTheOwnersLanguage(t *testing.T) {
 				t.Fatalf("the refusal notice is missing its delivery ID %q", id)
 			}
 			golden(t, tc.golden, strings.Replace(text, id, "relay-example", 1))
+		})
+	}
+}
+
+// The conversation that raised a card hears why the one it was handed to did not get it (#44214), however the card went
+// there: once, with the next message that goes in, and only of a card that still waited there.
+func TestCardNotDeliveredTellsWhoRaisedIt(t *testing.T) {
+	at := time.Now().UTC()
+	ix := proto.Interaction{ID: "ix_refused", MachineID: "server", SessionID: "conv2", Kind: proto.IxPermission, ToolName: "Bash", CreatedAt: at, ExpiresAt: at.Add(time.Hour)}
+	direct := routedCardRelay(ix, cardAgentPermission, at, prompts.RoutedCard{})
+	digest := relayMsg{From: superviseTool, Tool: superviseTool, Text: "📋 a card waits", At: at, Signals: encodeDigestSignals([]superviseSignal{{Todo: "todo_1", Kind: sigAsk, Key: ix.ID + "@0"}})}
+	older := direct
+	older.CardCreatedAt = at.Add(-time.Minute)
+	for name, tc := range map[string]struct {
+		msg  relayMsg
+		told int
+	}{"handed over": {direct, 1}, "in a supervision message": {digest, 1}, "an older card of the same ID": {older, 0}} {
+		t.Run(name, func(t *testing.T) {
+			s, f, _ := relayRefusalEnv(t, &rpc.Error{Code: "unheard_of", Message: "no"})
+			pendCard(s, cardbooktest.Card{Ix: ix, Route: cardbooktest.ReviewedBy("todo_1", "server", "side1", time.Hour, at)})
+			if tc.msg.Tool == superviseTool { // a drain drops one whose task is not there
+				s.refusedDirect(t.Context(), "server", "side1", tc.msg, &rpc.Error{Code: "unheard_of", Message: "no"})
+			} else {
+				s.queueRelay("side1", tc.msg)
+			}
+			for range 2 {
+				drainSettled(t, s, side1)
+			}
+			kept := func() []relayMsg {
+				s.relays.mu.Lock()
+				defer s.relays.mu.Unlock()
+				return slices.Clone(s.relays.st.Later["conv2"])
+			}
+			if tc.told > 0 {
+				waitFor(t, "why, kept for who raised the card", func() bool { return len(kept()) > 0 })
+			}
+			got := kept()
+			if len(got) != tc.told || f.sentTo("conv2") != 0 || s.queuedFor("side1") != 0 {
+				t.Fatalf("kept %+v, %d turns started, %d still queued: want %d kept and nothing else", got, f.sentTo("conv2"), s.queuedFor("side1"), tc.told)
+			}
+			for _, m := range got {
+				if !strings.Contains(m.Text, "unheard_of") || !strings.Contains(m.Text, "side1") || !strings.Contains(m.Text, "Bash") {
+					t.Errorf("the line does not say which card, to whom and why: %s", m.Text)
+				}
+			}
 		})
 	}
 }

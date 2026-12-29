@@ -56,6 +56,12 @@ func newMoreYouTrack(t *testing.T, full bool) *moreYouTrack {
 	return f
 }
 
+func (f *moreYouTrack) recordedPaths() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.paths, "\n")
+}
+
 func (f *moreYouTrack) app() *app {
 	return &app{client: newClient(f.srv.URL, testToken), receipts: newWriteStore("")}
 }
@@ -82,7 +88,7 @@ func TestLoadMoreRetainsEarlierIssues(t *testing.T) {
 	if err := wire.CheckView(result.View); err != nil {
 		t.Fatal(err)
 	}
-	if paths := strings.Join(f.paths, "\n"); !strings.Contains(paths, "%24skip=0") || !strings.Contains(paths, "%24skip=50") {
+	if paths := f.recordedPaths(); !strings.Contains(paths, "%24skip=0") || !strings.Contains(paths, "%24skip=50") {
 		t.Fatalf("skip requests: %s", paths)
 	}
 }
@@ -99,7 +105,7 @@ func TestLoadMoreStopsAtViewLimit(t *testing.T) {
 	if err := wire.CheckView(v); err != nil {
 		t.Fatal(err)
 	}
-	paths := strings.Join(f.paths, "\n")
+	paths := f.recordedPaths()
 	// One bounded probe at skip=250 distinguishes a real extra page from an
 	// exact 250-item result; pagination must never continue past that probe.
 	if strings.Contains(paths, "%24skip=300") {

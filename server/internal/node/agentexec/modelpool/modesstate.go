@@ -155,6 +155,18 @@ func guestModeEscalation(replyMode string) bool {
 	return replyMode != "" && replyMode != proto.ModeDefault
 }
 
+// ReadonlyModeAllowed permits a continuation to echo its enforced mode. A
+// session.modes request cannot set a mode, even to the current value.
+func ReadonlyModeAllowed(requested, enforced string, modesCall bool) bool {
+	return requested == "" || !modesCall && requested == enforced && (enforced == proto.ModeDefault || enforced == proto.ModePlan)
+}
+
+// ReadonlyModesReplyAllowed accepts an omitted or unchanged mode on a model
+// or effort update. An explicit permission change is never such an update.
+func ReadonlyModesReplyAllowed(requested, reply, enforced string) bool {
+	return requested == "" && ReadonlyModeAllowed(reply, enforced, false)
+}
+
 // reconcileRuntimeMode applies the two post-call rules to a runtime session.modes reply: an inbox reply may not land
 // on auto/plan/bypass (the sanitized reply is ignored), and an auto request that comes back bypass on a normal
 // (non-inbox, non-guest) runtime is recorded as a degradation. It returns the effective mode to record (the current

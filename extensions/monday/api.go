@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -49,10 +51,7 @@ func (c *client) query(ctx context.Context, query string, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
-			return context.Canceled
-		}
-		return fmt.Errorf("%w: %w", errUnavailable, err)
+		return sanitizeTransportError(ctx, err, c.token)
 	}
 	defer res.Body.Close()
 	defer func() {
@@ -60,10 +59,7 @@ func (c *client) query(ctx context.Context, query string, out any) error {
 	}()
 	data, err = io.ReadAll(io.LimitReader(res.Body, maxGraphQLBytes+1))
 	if err != nil {
-		if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
-			return context.Canceled
-		}
-		return errUnavailable
+		return sanitizeTransportError(ctx, err, c.token)
 	}
 	if len(data) > maxGraphQLBytes {
 		return errors.New("monday returned an oversized response")
@@ -87,7 +83,7 @@ func (c *client) query(ctx context.Context, query string, out any) error {
 		return errors.New("monday returned invalid GraphQL JSON")
 	}
 	if len(envelope.Errors) > 0 {
-		return errors.New("monday GraphQL rejected the operation: " + clipText(envelope.Errors[0].Message, 300))
+		return errors.New("monday GraphQL rejected the operation: " + clipText(redactSecrets(envelope.Errors[0].Message, c.token), 300))
 	}
 	if len(envelope.Data) == 0 || string(envelope.Data) == "null" {
 		return errors.New("monday returned no GraphQL data")
@@ -230,9 +226,39 @@ func (c *client) updateStatusColumn(ctx context.Context, boardID, itemID int64, 
 	return out.ChangeMultipleColumnValues, nil
 }
 
-func safeBoardLink(raw string) string {
+// safeBoardLink returns raw only when it is a clean HTTPS monday.com link that
+// carries no credentials, secret, or redaction trace. The optional token is
+// the configured monday API token; when present the link must be unchanged by
+// the shared redaction pipeline, and links containing userinfo, credential
+// query parameters, bare credentials or a redaction marker are always dropped.
+func safeBoardLink(raw string, tokens ...string) string {
+	token := ""
+	if len(tokens) > 0 {
+		token = tokens[0]
+	}
+	if raw == "" || len(raw) > 2048 || !utf8.ValidString(raw) || strings.TrimSpace(raw) != raw || strings.ContainsRune(raw, '\\') {
+		return ""
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || isBiDiControl(r) || isInvisibleFormat(r) || isRemovableFormat(r) {
+			return ""
+		}
+	}
+	if cleanInlineText(raw) != raw || containsRedactionTrace(raw) {
+		return ""
+	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || (u.Hostname() != "monday.com" && !strings.HasSuffix(u.Hostname(), ".monday.com")) || u.User != nil {
+	if err != nil || u == nil || u.Opaque != "" || u.Scheme != "https" || u.User != nil || u.Host == "" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "monday.com" && !strings.HasSuffix(host, ".monday.com") {
+		return ""
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return ""
+	}
+	if redactSecrets(raw, token) != raw {
 		return ""
 	}
 	return raw

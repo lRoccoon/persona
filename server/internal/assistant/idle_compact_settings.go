@@ -79,7 +79,7 @@ func (s *Service) pendingInteractionSessionsFor(machine string) []string {
 		return []string{}
 	}
 	seen := map[string]struct{}{}
-	for _, v := range s.fleet.activeCardViews() {
+	for _, v := range s.fleet.cards.Views() {
 		if !v.Claimed() && v.MachineID() == machine && v.SessionID() != "" {
 			seen[v.SessionID()] = struct{}{}
 		}

@@ -128,6 +128,10 @@ so row menus and active-group delete protection stay consistent during search. F
 pins separately. These are Assistant profile pins, not Agent session pins (`preferences.pins.sessions`).
 `RealAssistantRepository` refreshes them on `assistant_settings` for that manager.
 
+Inside an expanded sidebar group, each chat omits the tag that exactly matches the heading (#48944). Other tags
+keep their order. If none remain, the row reserves no space for labels. Search results and rows outside a group
+still show all tags. This only affects display, so editing and filtering use the full tag list.
+
 With `conversation_pins_supported: true` and `conversation_groups_conditional: true`, **Pin** / **Unpin** and direct
 **Pinned ↔ custom group** moves (**New group…**, **Move to group**, **Remove from group**) act immediately with no
 unpin-first hold or direction-membership modal: pinning a grouped chat optimistically clears its sidebar group tags

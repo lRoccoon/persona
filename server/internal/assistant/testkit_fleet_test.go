@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -475,7 +476,7 @@ func (m *fleetMem) InsertInteraction(ctx context.Context, ix proto.Interaction) 
 		if m.recs[i].Interaction.ID != ix.ID {
 			continue
 		}
-		same := sameDurableApprovalOccurrence(ix, m.recs[i].Interaction)
+		same := askround.SameDurableOccurrence(ix, m.recs[i].Interaction)
 		startupRelist := same && !ix.Resumable && m.recs[i].Status == "cancelled" && m.recs[i].Resolution == nil
 		if ix.CreatedAt.After(m.recs[i].Interaction.CreatedAt) || startupRelist {
 			m.recs[i] = db.InteractionRecord{Interaction: ix, Status: "pending"}
@@ -708,7 +709,7 @@ func (m *fleetMem) FinishInteractionOccurrence(ctx context.Context, ix proto.Int
 		if m.recs[i].Interaction.ID != ix.ID {
 			continue
 		}
-		if !sameDurableApprovalOccurrence(ix, m.recs[i].Interaction) {
+		if !askround.SameDurableOccurrence(ix, m.recs[i].Interaction) {
 			return false, m.status[ix.ID] != "pending", nil
 		}
 		if m.status[ix.ID] == "pending" {
@@ -1441,7 +1442,7 @@ func (e *unpinEnv) delivered() {
 		return strings.Contains(all, "interaction_id="+unpinCard) && strings.Contains(all, unpinReport)
 	})
 	settleService(e.t, e.s)
-	if _, ok := e.s.routedTo(unpinCard, "conv1", false); !ok {
+	if _, ok := e.s.fleet.cards.AnswersFrom(unpinCard, "conv1", false); !ok {
 		e.t.Error("the card kept its route to lead1")
 	}
 	all := strings.Join(e.f.noticesTo("conv1"), "\n")

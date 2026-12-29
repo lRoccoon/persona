@@ -43,10 +43,21 @@ func (a *assistantFake) CallHTTP(_ context.Context, _, path string, _ http.Heade
 	return http.StatusOK, nil, nil, a.err
 }
 
-func admitted(r *http.Request) (*http.Request, func(), bool) { return r, func() {}, true }
-
+// entryService is recording with its writer open.
 func entryService(t testing.TB, classifier *classifierFake, assistant AssistantHTTP) *Service {
-	return New(moduleID, t.TempDir(), WithProvider(func() HostPorts { return classifier }), WithAssistantHTTP(assistant))
+	h := runningHost()
+	svc := New(moduleID, t.TempDir(), WithProvider(func() HostPorts { return classifier }), WithAssistantHTTP(assistant),
+		WithInstances(h), WithWriter(meetingbook.NewRecordingRuntime(true, meetingbook.WriterCandidate, nil)))
+	openWriter(svc, h.program)
+	return svc
+}
+
+// request serves "METHOD /path" with a small body as extension id's.
+func request(svc *Service, id, route string, next func(*http.Request)) *httptest.ResponseRecorder {
+	method, path, _ := strings.Cut(route, " ")
+	w := httptest.NewRecorder()
+	svc.ServeExtension(w, httptest.NewRequest(method, path, strings.NewReader("{}")), id, host.Caller{}, next)
+	return w
 }
 
 // An upload's body is whole for whichever writer the classification picks.
@@ -57,7 +68,7 @@ func TestServeExtensionRestoresUploadBody(t *testing.T) {
 		assistant := &assistantFake{}
 		var proxied []byte
 		entryService(t, &classifierFake{owner: owner}, assistant).ServeExtension(httptest.NewRecorder(),
-			httptest.NewRequest(http.MethodPut, path, bytes.NewReader(body)), moduleID, host.Caller{}, admitted,
+			httptest.NewRequest(http.MethodPut, path, bytes.NewReader(body)), moduleID, host.Caller{},
 			func(r *http.Request) { proxied, _ = io.ReadAll(r.Body) })
 		got, other := proxied, assistant.body
 		if forwarded {
@@ -76,7 +87,7 @@ func TestServeExtensionRestoresUploadBody(t *testing.T) {
 func TestForwardedUploadTellsTheAssistantIsOffline(t *testing.T) {
 	w := httptest.NewRecorder()
 	entryService(t, &classifierFake{owner: meetingbook.UploadSpace}, &assistantFake{err: errors.New("no connection")}).ServeExtension(w,
-		httptest.NewRequest(http.MethodPut, "/api/v1/recordings/rec-1", strings.NewReader("{}")), moduleID, host.Caller{}, admitted,
+		httptest.NewRequest(http.MethodPut, "/api/v1/recordings/rec-1", strings.NewReader("{}")), moduleID, host.Caller{},
 		func(*http.Request) { t.Error("an Assistant-owned upload went to the extension") })
 	want := httptest.NewRecorder()
 	apierr.WriteCode(want, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, i18n.Err("hub-assistant_link.offline"))
@@ -87,10 +98,9 @@ func TestForwardedUploadTellsTheAssistantIsOffline(t *testing.T) {
 }
 
 func TestUploadWithoutAClassifierFailsClosed(t *testing.T) {
-	w := httptest.NewRecorder()
-	New(moduleID, t.TempDir(), WithProvider(func() HostPorts { return &bridgeProviderFake{} })).ServeExtension(w,
-		httptest.NewRequest(http.MethodPut, "/api/v1/recordings/rec-1", strings.NewReader("{}")), moduleID, host.Caller{}, admitted,
-		func(*http.Request) { t.Error("an unclassified upload went to the extension") })
+	svc := entryService(t, nil, nil)
+	svc.deps.Provider = func() HostPorts { return &bridgeProviderFake{} }
+	w := request(svc, moduleID, "PUT /api/v1/recordings/rec-1", func(*http.Request) { t.Error("an unclassified upload went to the extension") })
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "recording_ownership_unavailable") {
 		t.Errorf("answer = %d %s", w.Code, w.Body)
 	}
@@ -102,7 +112,7 @@ func uploadTreatment(t testing.TB, method, path, id string) (locked bool, classi
 	r := httptest.NewRequest(method, path, strings.NewReader("{}"))
 	unlock, locked := lockUpload(r)
 	unlock()
-	entryService(t, classifier, nil).ServeExtension(httptest.NewRecorder(), r, id, host.Caller{}, admitted, func(*http.Request) {})
+	entryService(t, classifier, nil).ServeExtension(httptest.NewRecorder(), r, id, host.Caller{}, func(*http.Request) {})
 	return locked, classifier.ids
 }
 
@@ -145,33 +155,34 @@ func TestUploadPathProperty(t *testing.T) {
 	})
 }
 
-// Admission waits for the upload lock and is given back at the end; a refusal stops the request.
+// Admission waits for the upload lock: an upload that still waits is not running work, so a freeze does not wait for it
+// and it is refused afterwards.
 func TestAdmissionFollowsTheUploadLock(t *testing.T) {
 	svc := entryService(t, &classifierFake{owner: meetingbook.UploadKB}, nil)
-	events := make(chan string, 8)
-	serve := func(ok bool) {
-		svc.ServeExtension(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/api/v1/recordings/rec-1", strings.NewReader("{}")),
-			moduleID, host.Caller{}, func(r *http.Request) (*http.Request, func(), bool) {
-				events <- "admit"
-				return r, func() { events <- "release" }, ok
-			}, func(*http.Request) { events <- "next" })
-		events <- "end"
-	}
 	unlock := kb.LockRecordingUpload("rec-1")
-	go serve(true)
+	code := make(chan int, 1)
+	go func() {
+		code <- request(svc, moduleID, "PUT /api/v1/recordings/rec-1", func(*http.Request) { t.Error("admitted before it had the lock") }).Code
+	}()
 	select {
-	case e := <-events:
-		t.Errorf("%s while another upload held the lock", e)
-	case <-time.After(100 * time.Millisecond):
+	case got := <-code:
+		t.Errorf("answered %d while another upload held the lock", got)
 		unlock()
-		for _, want := range []string{"admit", "next", "release", "end"} {
-			if got := <-events; got != want {
-				t.Errorf("event %s, want %s", got, want)
-			}
+	case <-time.After(100 * time.Millisecond):
+		if err := svc.deps.Writer.Freeze(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-		serve(false)
-		if first, second := <-events, <-events; first != "admit" || second != "end" {
-			t.Errorf("a refused request went on: %s, %s", first, second)
+		unlock()
+		if got := <-code; got != http.StatusServiceUnavailable {
+			t.Errorf("answered %d after the freeze, want 503", got)
 		}
+	}
+	// Without an extension the assistant's own writer takes the lock: taking it here too would never end.
+	unlock = kb.LockRecordingUpload("rec-1")
+	defer unlock()
+	svc = New(moduleID, t.TempDir(), WithWriter(meetingbook.NewRecordingRuntime(true, meetingbook.WriterLegacy, nil)))
+	reached := false
+	if request(svc, "", "PUT /api/v1/recordings/rec-1", func(*http.Request) { reached = true }); !reached {
+		t.Error("the assistant's own upload was not passed on")
 	}
 }

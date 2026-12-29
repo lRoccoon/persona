@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -555,17 +556,16 @@ func TestAGYRuntimeAlwaysAllowLifecycleAndRevocation(t *testing.T) {
 		t.Fatal("keepAlways persisted a grant from a ConfirmOutbound source card")
 	}
 
-	s.fleet.mu.Lock()
-	mWait := s.ixMapLocked()
-	waitPending := &pending{ix: legacyWaiting, done: make(chan proto.Resolution, 1), resolved: make(chan struct{})}
-	mWait[legacyWaiting.ID] = waitPending
-	s.fleet.mu.Unlock()
+	waiting, err := s.fleet.cards.Await(pendCard(s, cardbooktest.Card{Ix: legacyWaiting}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { s.finishInteraction(legacyWaiting.ID) })
 
 	// Trigger keepAlways from a non-space sibling card with the same session & key.
 	s.keepAlways(nonSpaceSibling, proto.Resolution{Allow: &yes, Always: true})
 	select {
-	case <-waitPending.resolved:
+	case <-waiting.Resolved():
 		t.Fatal("keepAlways woke a waiting ConfirmOutbound legacy card")
 	default:
 	}

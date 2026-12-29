@@ -591,5 +591,7 @@
   "meet_minutes_pending": "Writing minutes",
   "meet_minutes_failed": "Minutes failed",
   "meet_linked_event": "Calendar event",
-  "meet_linked_event_time": "Event {time}"
+  "meet_linked_event_time": "Event {time}",
+  "meet_jump_latest": "Jump to latest",
+  "meet_jump_latest_new": "New updates · Jump to latest"
 }

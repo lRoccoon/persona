@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -46,6 +47,26 @@ func Framed(ctx context.Context, name string, cmd *exec.Cmd, detail func(...stri
 	return catalog, nil
 }
 
+// dialogError is a failed Dialog run carrying its raw stderr and exit code (when the process exited on its own
+// before cancellation), so callers can recognize structured failures such as a missing CLI binary.
+type dialogError struct {
+	err      error
+	stderr   string
+	exitCode int
+}
+
+func (e *dialogError) Error() string { return e.err.Error() }
+func (e *dialogError) Unwrap() error { return e.err }
+
+// DialogFailure extracts the raw stderr and exit code from a Dialog error, if present.
+func DialogFailure(err error) (stderr string, exitCode int, ok bool) {
+	var de *dialogError
+	if !errors.As(err, &de) {
+		return "", 0, false
+	}
+	return de.stderr, de.exitCode, true
+}
+
 // Dialog starts a CLI that is asked for its models over stdin and stdout, and stops it once ask has its answer: the
 // CLI would sit waiting for a message.
 func Dialog(ctx context.Context, name string, cmd *exec.Cmd, detail func(...string) string,
@@ -63,10 +84,16 @@ func Dialog(ctx context.Context, name string, cmd *exec.Cmd, detail func(...stri
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", name, err)
 	}
-	defer func() {
+	waited := false
+	finish := func() error {
+		if waited {
+			return nil
+		}
+		waited = true
 		_ = cmd.Cancel() // the whole group
-		_ = cmd.Wait()
-	}()
+		return cmd.Wait()
+	}
+	defer func() { _ = finish() }()
 	type result struct {
 		models []proto.AgentModel
 		err    error
@@ -79,10 +106,26 @@ func Dialog(ctx context.Context, name string, cmd *exec.Cmd, detail func(...stri
 	select {
 	case r := <-done:
 		if r.err != nil {
-			if text := detail(stderr.String()); text != "" {
-				return nil, fmt.Errorf("%s 没有给出模型列表：%w（%s）", name, r.err, text)
+			exitCode := 0
+			if errors.Is(r.err, io.ErrUnexpectedEOF) || errors.Is(r.err, io.EOF) {
+				// Process closed stdout without answering: collect its exit status and flush stderr before reading it.
+				_ = stdin.Close()
+				waited = true
+				if waitErr := cmd.Wait(); waitErr != nil {
+					var ee *exec.ExitError
+					if errors.As(waitErr, &ee) {
+						exitCode = ee.ExitCode()
+					}
+				}
 			}
-			return nil, fmt.Errorf("%s 没有给出模型列表：%w", name, r.err)
+			rawStderr := stderr.String()
+			var base error
+			if text := detail(rawStderr); text != "" {
+				base = fmt.Errorf("%s 没有给出模型列表：%w（%s）", name, r.err, text)
+			} else {
+				base = fmt.Errorf("%s 没有给出模型列表：%w", name, r.err)
+			}
+			return nil, &dialogError{err: base, stderr: rawStderr, exitCode: exitCode}
 		}
 		return r.models, nil
 	case <-ctx.Done():

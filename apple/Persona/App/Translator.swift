@@ -6,15 +6,16 @@ import Observation
 // (its small-task model). The scope is mail (on by default) and the Feishu chats picked in settings (none by default:
 // there are too many messages). Whether a text needs it is decided here, on the device, with NaturalLanguage.
 
-/// The translation settings, as `@AppStorage` keys and plain reads for code outside views.
+/// The translation settings, exposed as typed `PrefKey` definitions for `@StoredValue` and plain reads outside views.
 nonisolated enum TranslationPrefs {
-    static let enabledKey = "translate.enabled"
-    static let targetKey = "translate.target"
-    static let mailKey = "translate.mail"
-    static let chatsKey = "translate.larkChats"
+    static let enabledKey = PrefKey.translationEnabled.name
+    static let targetKey = PrefKey.translationTarget.name
+    static let mailKey = PrefKey.translationMail.name
+    static let chatsKey = PrefKey.translationChats.name
     /// How a reply's translation shows the first time (`ReplyTranslationMode`): the menu beside Translate sets it too.
     static let replyModeKey = "translate.replyMode"
-    static let defaultTarget = "zh-Hans"
+    static let replyModePref = PrefKey<ReplyTranslationMode>(replyModeKey, default: .bilingual)
+    static let defaultTarget = PrefKey.translationTarget.defaultValue
 
     struct Language: Identifiable, Hashable {
         var code: String
@@ -47,14 +48,14 @@ nonisolated enum TranslationPrefs {
     }
 
     private static var defaults: UserDefaults { .standard }
-    static var enabled: Bool { defaults.bool(forKey: enabledKey) }
-    static var target: String { defaults.string(forKey: targetKey) ?? defaultTarget }
-    static var mail: Bool { defaults.object(forKey: mailKey) as? Bool ?? true }
-    static var chatIDs: Set<String> { Set(chats(defaults.string(forKey: chatsKey) ?? "").map(\.id)) }
+    static var enabled: Bool { defaults.pref(.translationEnabled) }
+    static var target: String { defaults.pref(.translationTarget) }
+    static var mail: Bool { defaults.pref(.translationMail) }
+    static var chatIDs: Set<String> { Set(chats(defaults.pref(.translationChats)).map(\.id)) }
     /// The way a reply's translation shows the first time: Original and Translation unless the user picked the other.
     static var replyMode: ReplyTranslationMode {
-        get { ReplyTranslationMode(rawValue: defaults.string(forKey: replyModeKey) ?? "") ?? .bilingual }
-        set { defaults.set(newValue.rawValue, forKey: replyModeKey) }
+        get { defaults.pref(replyModePref) }
+        set { defaults.setPref(newValue, for: replyModePref) }
     }
 
     /// Mail gets translated now.

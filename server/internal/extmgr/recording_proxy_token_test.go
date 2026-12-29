@@ -10,9 +10,9 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/host"
 )
 
-func TestRecordingProxyInjectsSeamsTokenOnlyWhenTrusted(t *testing.T) {
-	hp := &hubExtension{id: recordingExtensionID}
-	hp.setProxy(recordingExtensionID)
+func TestProxySendsOnlyTheRuntimesCredential(t *testing.T) {
+	hp := &hubExtension{id: "notes"}
+	hp.setProxy("notes")
 	var got []string
 	hp.proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		got = append(got, r.Header.Get("Authorization"))
@@ -31,8 +31,8 @@ func TestRecordingProxyInjectsSeamsTokenOnlyWhenTrusted(t *testing.T) {
 			t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
 		}
 	}
-	serve(recordingExtensionID, true)
-	serve(recordingExtensionID, false)
+	serve("notes", true)
+	serve("notes", false)
 	want := []string{"Bearer run-token", ""}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("authorization headers = %q, want %q", got, want)

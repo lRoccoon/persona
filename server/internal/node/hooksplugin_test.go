@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -139,7 +140,7 @@ func TestClaudePluginWorktreeStartSettingsWithHooksPlugin(t *testing.T) {
 	})
 	withLauncherSettings(t, map[string]string{"work": "project-settings.json"})
 	ctx := context.Background()
-	cwd := mkdir(t, filepath.Join(n.dir, nodePluginsDir, "plugin", "worktree"))
+	cwd := mkdir(t, filepath.Join(n.dir, program.DirName, "plugin", "worktree"))
 	writeFile(t, filepath.Join(cwd, "project-settings.json"), `{"model":"custom-model"}`)
 	repo := mkdir(t, filepath.Join(home, "project"))
 	wantExcludes := pluginWorktreeHomeExcludes(t, home)

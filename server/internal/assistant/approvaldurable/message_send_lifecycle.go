@@ -12,6 +12,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1021,7 +1022,7 @@ func (c *Component) WithdrawMessageSend(
 	aliases func(string) []string,
 	liveIx *proto.Interaction,
 	releaseAdmission func(),
-	acquireLive func() (action string, ix proto.Interaction, hasDurable bool, wait <-chan struct{}, commit func(), rollback func()),
+	p ResolvePort,
 	abortJournal func(context.Context, proto.Interaction),
 	onNonLiveFinalized func(proto.Interaction, proto.Resolution),
 ) (string, error) {
@@ -1030,11 +1031,12 @@ func (c *Component) WithdrawMessageSend(
 		return "", err
 	}
 	for {
-		action, ix, hasDurable, wait, commit, rollback := acquireLive()
-		switch action {
-		case "none":
+		held := p.Cards().HoldToWithdraw(id)
+		wait := held.Wait()
+		switch held.Found() {
+		case cardbook.WithdrawNone:
 			return c.WithdrawNonLiveMessageSend(ctx, id, reason, rec, time.Now().UTC(), abortJournal, onNonLiveFinalized)
-		case "settled":
+		case cardbook.WithdrawSettled:
 			if releaseAdmission != nil {
 				releaseAdmission()
 			}
@@ -1063,20 +1065,18 @@ func (c *Component) WithdrawMessageSend(
 				rowPtr = &row
 			}
 			return c.ClassifyEndedMessageSend(ctx, id, rowPtr, rec, time.Now().UTC())
-		case "wait":
+		case cardbook.WithdrawWait:
 			select {
 			case <-wait:
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
-		case "owner_engaged":
+		case cardbook.WithdrawEngaged:
 			return FormatWithdrawOutcome(id, WithdrawStatusOwnerEngaged, "", "", false), nil
-		case "fenced":
-			won, casRow, casFound, casErr := c.WithdrawLive(ctx, id, ix, hasDurable, reason, time.Now().UTC())
+		case cardbook.WithdrawHeld:
+			won, casRow, casFound, casErr := c.WithdrawLive(ctx, id, held.Interaction(), held.Durable(), reason, time.Now().UTC())
 			if casErr != nil || !won {
-				if rollback != nil {
-					rollback()
-				}
+				p.Cards().KeepAsked(held)
 				if casErr != nil {
 					return "", casErr
 				}
@@ -1086,10 +1086,9 @@ func (c *Component) WithdrawMessageSend(
 				}
 				return c.ClassifyEndedMessageSend(ctx, id, rowPtr, rec, time.Now().UTC())
 			}
-			c.ClearCardNotice(id, ix.CreatedAt)
-			if commit != nil {
-				commit()
-			}
+			c.ClearCardNotice(id, held.Interaction().CreatedAt)
+			card := p.Cards().WithdrawNow(held, WithdrawnPreparedOutcomeText(id, reason))
+			_ = ResolveFlow{}.Publish(p, card, "cancelled")
 			return FormatWithdrawOutcome(id, WithdrawStatusWithdrawn, reason, "", false), nil
 		default:
 			return "", fmt.Errorf("interaction %s is not a withdrawable message_send card", id)

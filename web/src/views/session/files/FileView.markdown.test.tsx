@@ -14,6 +14,7 @@ vi.hoisted(() => {
 
 const requested: string[] = [];
 let markdownFile: FileContent;
+let pendingSign: Promise<void> | undefined;
 let referencedFile: FileContent | undefined;
 const referencedFiles = new Map<string, FileContent | (() => FileContent | Promise<FileContent>)>();
 vi.mock("../../../lib/api", async (original) => {
@@ -22,7 +23,10 @@ vi.mock("../../../lib/api", async (original) => {
     ...(await original<typeof import("../../../lib/api")>()),
     getToken: () => "tok",
     api: async (route: string, init?: { json?: unknown }) => {
-      if (route === "/auth/url-sign") return mockUrlSignResponse(init);
+      if (route === "/auth/url-sign") {
+        await pendingSign;
+        return mockUrlSignResponse(init);
+      }
       requested.push(route);
       const path = new URL(route, "https://hub.invalid").searchParams.get("path");
       if (path === markdownFile.path) return markdownFile;
@@ -101,6 +105,7 @@ afterEach(() => {
   forgetMarkdown();
   FakeWorker.instances = [];
   FakeWorker.handler = null;
+  pendingSign = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -308,4 +313,30 @@ describe("FileView Markdown links", () => {
     expect(event.defaultPrevented).toBe(false);
     expect(onOpenPath).not.toHaveBeenCalled();
   });
+});
+
+it.each([["image/png", "img"], ["application/pdf", "iframe"]])("versions the signed %s preview URL on change", async (mime, selector) => {
+  const { fsLive } = await import("../../../lib/fs-live");
+  let change: () => void;
+  vi.spyOn(fsLive, "watch").mockImplementation((opts, notify) => {
+    change = () => notify({ dirs: opts.paths, git: false });
+    return { stop: vi.fn(), update: vi.fn() };
+  });
+  markdownFile = file({ mime, stream: true, revision: "one" });
+  await act(async () => root.render(<FileView mid={`preview-${selector}`} path={markdownFile.path} onClose={() => {}} onOpenPath={() => {}} />));
+  await flush();
+  const src = () => host.querySelector(selector)?.getAttribute("src");
+  expect(src()).toContain("revision=one&sig=");
+  const original = host.querySelector(selector);
+  let release!: () => void;
+  pendingSign = new Promise<void>((resolve) => { release = resolve; });
+  markdownFile = { ...markdownFile, revision: "two" };
+  act(() => change());
+  await flush();
+  expect(host.querySelector(selector)).toBe(original);
+  expect(src()).toContain("revision=one&sig=");
+  await act(async () => release());
+  await flush();
+  expect(host.querySelector(selector)).toBe(original);
+  expect(src()).toContain("revision=two&sig=");
 });

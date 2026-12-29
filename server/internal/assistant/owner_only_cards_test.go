@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -106,6 +110,16 @@ func TestScopedResolveOfOwnerOnlyQuestions(t *testing.T) {
 	}
 }
 
+// An outward send is allowed one at a time: an "Always" for it is refused as not permitted, not as a failed call, and the
+// card stays.
+func TestAlwaysForAnOutwardSendIsForbidden(t *testing.T) {
+	ft := newFleetTest(t)
+	pendCard(ft.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_send", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission, ToolName: "collab_send"}})
+	if w := postResolveAs(ft, "ix_send", `{"allow":true,"always":true}`, ""); w.Code != http.StatusForbidden || !ft.s.fleet.cards.Has("ix_send") {
+		t.Fatalf("answered %d %s, pending %v: want 403 and the card kept", w.Code, w.Body, ft.s.fleet.cards.Has("ix_send"))
+	}
+}
+
 func TestExtensionAlwaysMakesNoStandingGrant(t *testing.T) {
 	ft := newFleetTest(t)
 	s, ordinary, ownerOnly := ft.s, alwaysIx("ix_ls", "conv", "tool:Bash"), alwaysIx("ix_rm", "conv", "tool:Bash")
@@ -144,37 +158,43 @@ func TestOpenForAnswerSkipsTakenCards(t *testing.T) {
 		Questions: []proto.Question{{Question: "Renew the plan?", Options: []proto.QuestionOption{{Label: "Yes"}, {Label: "No"}}}}}
 	go func() { _, _ = ft.s.waitInteraction(context.Background(), ix) }()
 	ft.waitPending(1)
-	if _, open := ft.s.openForAnswer(ix.ID); !open {
+	if _, open := ft.s.fleet.cards.ForAnswer(ix.ID); !open {
 		t.Fatal("a waiting card is not open for an answer")
 	}
-	if _, open := ft.s.openForAnswer("ix_unknown"); open {
+	if _, open := ft.s.fleet.cards.ForAnswer("ix_unknown"); open {
 		t.Fatal("an unknown card is open for an answer")
 	}
-	set := func(edit func(*pending)) {
-		ft.s.fleet.mu.Lock()
-		edit(ft.s.fleet.interactions[ix.ID])
-		ft.s.fleet.mu.Unlock()
+	yes := proto.Resolution{Answers: map[string]string{"Renew the plan?": "Yes"}}
+
+	card := claimAnswer(t, ft.s, ix.ID, yes, true)
+	if _, open := ft.s.fleet.cards.ForAnswer(ix.ID); open {
+		t.Fatal("being recorded: still open for an answer")
 	}
-	for _, tc := range []struct {
-		name       string
-		take, undo func(*pending)
-	}{
-		{"queued", func(p *pending) { p.answerDelivery = proto.QueueAnswer(time.Now()) }, func(p *pending) { p.answerDelivery = proto.AnswerDelivery{} }},
-		{"being recorded", func(p *pending) { p.persisting = &questionPersistence{done: make(chan struct{})} }, func(p *pending) { p.persisting = nil }},
-		{"claimed", func(p *pending) {
-			p.claimed, p.resolution = true, &proto.Resolution{Answers: map[string]string{"Renew the plan?": "Yes"}}
-		}, func(p *pending) { p.claimed, p.resolution = false, nil }},
-	} {
-		set(tc.take)
-		if _, open := ft.s.openForAnswer(ix.ID); open {
-			t.Fatalf("%s: still open for an answer", tc.name)
-		}
-		if tc.name == "claimed" {
-			if w := postResolve(ft, ix.ID, `{"answers":{"Renew the plan?":"Yes"}}`, true); w.Code == http.StatusForbidden {
-				t.Fatalf("an answer to a claimed card was refused as owner-only: %s", w.Body)
-			}
-		}
-		set(tc.undo)
+	ft.s.fleet.cards.Saved(card, errors.New("not recorded"))
+	if _, open := ft.s.fleet.cards.ForAnswer(ix.ID); !open {
+		t.Fatal("a card whose answer could not be recorded is not open again")
+	}
+
+	claimAnswer(t, ft.s, ix.ID, yes, false)
+	if _, open := ft.s.fleet.cards.ForAnswer(ix.ID); open {
+		t.Fatal("claimed: still open for an answer")
+	}
+	if w := postResolve(ft, ix.ID, `{"answers":{"Renew the plan?":"Yes"}}`, true); w.Code == http.StatusForbidden {
+		t.Fatalf("an answer to a claimed card was refused as owner-only: %s", w.Body)
+	}
+
+	queued := ix // a Codex question, whose answer waits until Codex takes it
+	queued.ID, queued.Agent, queued.CanQueueAnswer = "ix_money_queued", "codex", true
+	ft.s.fleet.cards.Register(cardbook.NewNodeDraft(queued, ft.s.answerNodeCard), nil)
+	if _, open := ft.s.fleet.cards.ForAnswer(queued.ID); !open {
+		t.Fatal("a listed question is not open for an answer")
+	}
+	got := ft.s.fleet.cards.Answer(devicewire.WithOwnerAnswer(context.Background()), queued.ID, yes, cardbook.NewAnswerer("", cardbooktest.Any), cardSessions{ft.s}, nativeCardStore{ft.s})
+	if got.Outcome() != cardbook.AnswerQueued || !got.Deliver() {
+		t.Fatalf("the answer was not queued: %v, %v", got.Outcome(), got.Err())
+	}
+	if _, open := ft.s.fleet.cards.ForAnswer(queued.ID); open {
+		t.Fatal("queued: still open for an answer")
 	}
 }
 

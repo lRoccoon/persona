@@ -95,6 +95,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
     const { defaultRuns, rows } = followDefault(e.list, kind, l.name, configuredModel);
     const p: PanelProvider = { id: l.name, name: providerTitle(l), engine: kind, models: null, isDefault, defaultModel: defaultRuns || undefined };
     if (e.error) p.error = e.error;
+    if (e.errorCode) p.errorCode = e.errorCode;
     if (e.loading || (e.list === undefined && !e.error)) p.loading = true;
     if (e.list !== undefined) {
       let models = rows;
@@ -132,7 +133,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
     const models = e.list ? followDefault(e.list, engine, setup.provider).rows : setup.model ? [{ id: setup.model, name: modelLabel(setup.model), efforts: [] }] : [];
     providers.unshift({
       id: setup.provider, name: providerTitle({ name: setup.provider }), engine, models: claude && e.list === undefined && !e.error ? null : models,
-      ...(claude ? { loading: e.loading || (e.list === undefined && !e.error), error: e.error } : { unavailable: t("chat-modelpill.provider_gone") }),
+      ...(claude ? { loading: e.loading || (e.list === undefined && !e.error), error: e.error, ...(e.errorCode ? { errorCode: e.errorCode } : {}) } : { unavailable: t("chat-modelpill.provider_gone") }),
     });
   }
   // what can't run it, a Paseo provider among them: that provider is its engine, never "paseo" (#8142); a direct API
@@ -145,6 +146,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
     let models: PanelModel[] | null = null;
     let loading: boolean | undefined;
     let error: string | undefined;
+    let errorCode: string | undefined;
     if (notLoggedIn && u.name === setup.provider) {
       const e = listOf(u.name);
       const rows = e.list
@@ -155,6 +157,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       models = e.list === undefined && !e.error && !setup.model ? null : rows;
       loading = e.loading;
       error = e.error;
+      errorCode = e.errorCode;
     }
     providers.push({
       id: u.name,
@@ -163,6 +166,7 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
       models,
       ...(loading ? { loading } : {}),
       ...(error ? { error } : {}),
+      ...(errorCode ? { errorCode } : {}),
       unavailable: u.reason,
       ...(notLoggedIn ? { notLoggedIn: true } : {}),
       ...(u.resets_at ? { unavailableUntil: u.resets_at } : {}),

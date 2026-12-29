@@ -11,199 +11,20 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/serve"
 	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
 	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
-
-// Identity tests use only a temporary node directory and the test child process.
-func TestPluginIdentitySlotPersistenceAndStaleOperations(t *testing.T) {
-	n, _ := pluginTestNode(t)
-	ph := n.plugins()
-	if err := ph.own("notes"); err != nil {
-		t.Fatal(err)
-	}
-	data := ph.dataDir("notes")
-	if err := os.MkdirAll(data, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(data, "sentinel"), []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyProg, legacyPackage := testPackage(t, "1.0.0")
-	if err := put(t, n, legacyProg, legacyPackage); err != nil {
-		t.Fatal(err)
-	}
-	if st, err := ph.start(context.Background(), startParams("1.0.0", "rpc")); err != nil || st.State != "running" {
-		t.Fatalf("old run: %+v %v", st, err)
-	}
-	ph.mu.Lock()
-	oldRun := ph.running["notes"]
-	ph.mu.Unlock()
-	identity := proto.PluginNodeIdentity{ID: "renamed-notes", StorageID: "notes", Revision: 2}
-	t.Cleanup(func() { ph.stop(identity.ID.String()) })
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{identity}); err != nil {
-		t.Fatal(err)
-	}
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{identity}); err != nil {
-		t.Fatalf("retry: %v", err)
-	}
-	prog, pkg := testPackage(t, "1.1.0")
-	prog.ID, prog.StorageID, prog.Revision = identity.ID, identity.StorageID, identity.Revision
-	if err := put(t, n, prog, pkg); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(ph.versionDir("notes", "1.1.0")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(ph.dir, identity.ID.String())); !os.IsNotExist(err) {
-		t.Fatalf("second slot created: %v", err)
-	}
-	if st, _ := oldRun.proc.Status(); st != "stopped" {
-		t.Fatalf("old runtime still alive: %s", st)
-	}
-	start := startParams("1.1.0", "rpc")
-	start.ID, start.StorageID, start.Revision = identity.ID, identity.StorageID, identity.Revision
-	if st, err := ph.start(context.Background(), start); err != nil || st.State != "running" {
-		t.Fatalf("new run: %+v %v", st, err)
-	}
-	out, err := ph.call(context.Background(), proto.PluginNodeCall{ID: identity.ID, Method: "demo.env"})
-	var env map[string]string
-	if err != nil || json.Unmarshal(out, &env) != nil || env["data"] != data {
-		t.Fatalf("new run data slot: %s %v", out, err)
-	}
-	if _, err := ph.call(context.Background(), proto.PluginNodeCall{ID: "notes", Method: "demo.env"}); err == nil {
-		t.Fatal("retired runtime still routed")
-	}
-	ph.sync(proto.PluginNodeSync{Identity: true, Revision: identity.Revision, InstalledSlots: []proto.PluginNodeIdentity{identity}})
-	if !ph.has(prog) {
-		t.Fatal("disabled migrated slot lost rollback package")
-	}
-	// A legacy or older-revision sync must not delete the committed slot.
-	ph.sync(proto.PluginNodeSync{Installed: []string{identity.ID.String()}})
-	ph.sync(proto.PluginNodeSync{Identity: true, InstalledSlots: []proto.PluginNodeIdentity{{ID: "notes", StorageID: "notes", Revision: 1}}})
-	if _, err := os.Stat(filepath.Join(data, "sentinel")); err != nil {
-		t.Fatal(err)
-	}
-	stale := prog
-	stale.ID, stale.Revision = "notes", 1
-	if ph.has(stale) {
-		t.Fatal("retired identity can access successor package")
-	}
-	if _, err := ph.begin(proto.PluginNodePutBegin{PluginNodeProgram: stale, Size: int64(len(pkg))}); err == nil {
-		t.Fatal("stale upload accepted")
-	}
-	if _, err := ph.start(context.Background(), proto.PluginNodeStart{ID: "notes", StorageID: "notes", Version: "1.1.0", Revision: 1}); err == nil {
-		t.Fatal("stale start accepted")
-	}
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{{ID: "notes", StorageID: "notes", Revision: 1}}); err == nil {
-		t.Fatal("stale identity applied")
-	}
-	// Restarting a host reads the persisted binding before touching packages.
-	restarted := &pluginHost{dir: ph.dir}
-	restarted.lifecycle.Lock()
-	err = restarted.checkIdentity("notes", "notes", 0)
-	restarted.lifecycle.Unlock()
-	if err == nil {
-		t.Fatal("restart reopened the retired legacy identity")
-	}
-	// An explicit rollback is a newer committed revision, not another directory.
-	rollback := proto.PluginNodeIdentity{ID: "notes", StorageID: "notes", Revision: 3}
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{rollback}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(data, "sentinel")); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPluginIdentityUninstallThenFreshCanonicalReinstall(t *testing.T) {
-	n, _ := pluginTestNode(t)
-	ph := n.plugins()
-	old := proto.PluginNodeIdentity{ID: "renamed-notes", StorageID: "notes", Revision: 2, InstalledAt: 1}
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{old}); err != nil {
-		t.Fatal(err)
-	}
-	prog, pkg := testPackage(t, "1.1.0")
-	prog.ID, prog.StorageID, prog.Revision = old.ID, old.StorageID, old.Revision
-	if err := put(t, n, prog, pkg); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ph.syncRequest(proto.PluginNodeSync{Identity: true, Revision: old.Revision}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(ph.dir, "notes")); !os.IsNotExist(err) {
-		t.Fatalf("uninstalled slot remains: %v", err)
-	}
-	fresh := proto.PluginNodeIdentity{ID: old.ID, StorageID: proto.PluginNodeStorageID(old.ID), Revision: 4, InstalledAt: 3}
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{fresh}); err != nil {
-		t.Fatal(err)
-	}
-	prog.StorageID, prog.Revision = fresh.StorageID, fresh.Revision
-	if err := put(t, n, prog, pkg); err != nil {
-		t.Fatal(err)
-	}
-	start := startParams("1.1.0", "rpc")
-	start.ID, start.StorageID, start.Revision = fresh.ID, fresh.StorageID, fresh.Revision
-	t.Cleanup(func() { ph.stop(fresh.ID.String()) })
-	if st, err := ph.start(context.Background(), start); err != nil || st.State != "running" {
-		t.Fatalf("fresh canonical run: %+v %v", st, err)
-	}
-	data := ph.dataDir(fresh.StorageID.String())
-	if err := os.WriteFile(filepath.Join(data, "new-sentinel"), []byte("fresh"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{old}); err == nil {
-		t.Fatal("old binding superseded fresh installation")
-	}
-	if _, err := ph.syncRequest(proto.PluginNodeSync{Identity: true, InstalledSlots: []proto.PluginNodeIdentity{old}}); err == nil {
-		t.Fatal("old sync revision accepted")
-	}
-	if _, err := ph.syncRequest(proto.PluginNodeSync{Identity: true, Revision: old.Revision}); err == nil {
-		t.Fatal("late empty uninstall snapshot accepted after fresh reinstall")
-	}
-	if _, err := os.Stat(filepath.Join(data, "new-sentinel")); err != nil {
-		t.Fatal(err)
-	}
-	if ph.has(proto.PluginNodeProgram{ID: old.ID, StorageID: old.StorageID, Revision: old.Revision, Version: prog.Version, Digest: prog.Digest}) {
-		t.Fatal("retired slot became available again")
-	}
-}
-
-func TestPluginIdentityRejectsForeignSlotAndLateRun(t *testing.T) {
-	n, events := pluginTestNode(t)
-	ph := n.plugins()
-	if err := os.MkdirAll(filepath.Join(ph.dir, "foreign"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := ph.applyIdentities([]proto.PluginNodeIdentity{{ID: "renamed", StorageID: "foreign", Revision: 1}}); err == nil {
-		t.Fatal("foreign slot adopted")
-	}
-	if err := ph.own("foreign"); err == nil {
-		t.Fatal("foreign directory marked as owned")
-	}
-	old := &pluginRun{spec: proto.PluginNodeStart{ID: "notes"}}
-	current := &pluginRun{spec: proto.PluginNodeStart{ID: "notes"}}
-	ph.mu.Lock()
-	ph.running["notes"] = current
-	ph.mu.Unlock()
-	ph.sendRun(old, "plugin.node.state", proto.PluginNodeState{ID: "notes", State: "error"})
-	if events() != "" {
-		t.Fatal("late old run event forwarded")
-	}
-	ph.mu.Lock()
-	delete(ph.running, "notes")
-	ph.mu.Unlock()
-}
 
 // runTestPlugin is the test binary as a plugin's program on a computer (NODE_TEST_PLUGIN, from TestMain):
 // demo.echo, demo.secrets (what initialize brought), demo.env; "broken" exits at once.
@@ -261,15 +82,52 @@ func runTestPlugin(mode string) {
 			case "secrets":
 				return init.Secrets, nil
 			case "env":
-				return map[string]string{"data": os.Getenv("PERSONA_PLUGIN_DATA"), "hub": os.Getenv("PERSONA_HUB_TOKEN"), "mode": os.Getenv("NODE_TEST_PLUGIN")}, nil
+				// Only presence booleans leave the child: never the concrete privacy program path.
+				return map[string]string{
+					"data":              os.Getenv("PERSONA_PLUGIN_DATA"),
+					"hub":               os.Getenv("PERSONA_HUB_TOKEN"),
+					"mode":              os.Getenv("NODE_TEST_PLUGIN"),
+					"pid":               strconv.Itoa(os.Getpid()),
+					"privacyProgramSet": strconv.FormatBool(os.Getenv("PERSONA_NODE_PRIVACY_PROGRAM") != ""),
+					"privacyViaSet":     strconv.FormatBool(os.Getenv("PERSONA_NODE_VIA") != ""),
+				}, nil
 			}
 			return nil, nil
 		}}})
 	exitNodeTest(0)
 }
 
-// pluginTestNode is a node with its own directory, its events kept; the returned func reads them, one per line.
-// The host sends events from several goroutines, so they are kept and read under a lock.
+// pluginEventWriter reads the connection's JSON-lines event frames and records them in the same
+// "event params" form the old direct notify closure did.
+type pluginEventWriter struct {
+	mu     *sync.Mutex
+	buf    []byte
+	events *[]string
+}
+
+func (w *pluginEventWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := w.buf[:i]
+		w.buf = w.buf[i+1:]
+		var msg struct {
+			Event  string          `json:"event"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(line, &msg) == nil && msg.Event != "" {
+			*w.events = append(*w.events, msg.Event+" "+string(msg.Params))
+		}
+	}
+	return len(p), nil
+}
+
+// pluginTestNode is a node with its own directory, its hub connection events kept and read one per line.
 func pluginTestNode(t *testing.T) (*Node, func() string) {
 	t.Helper()
 	// Not t.TempDir(): a program's socket, <home>/.persona/node-plugins/<id>/run.sock, must fit sun_path, which is
@@ -285,20 +143,9 @@ func pluginTestNode(t *testing.T) (*Node, func() string) {
 		eventsMu sync.Mutex
 		events   []string
 	)
-	ph := n.plugins()
-	ph.mu.Lock()
-	ph.notify = func(event string, params any) {
-		b, _ := json.Marshal(params)
-		eventsMu.Lock()
-		events = append(events, event+" "+string(b))
-		eventsMu.Unlock()
-	}
-	ph.mu.Unlock()
+	n.peer = rpc.New("test", &pluginEventWriter{mu: &eventsMu, events: &events})
 	t.Cleanup(func() {
-		ph.stop("notes")
-		pluginHosts.Lock()
-		delete(pluginHosts.byDir, n.dir)
-		pluginHosts.Unlock()
+		_, _ = n.handle(context.Background(), "plugin.node.stop", json.RawMessage(`{"id":"notes"}`))
 	})
 	return n, func() string {
 		eventsMu.Lock()
@@ -315,7 +162,9 @@ func testPackage(t *testing.T, version string) (proto.PluginNodeProgram, []byte)
 	_ = os.MkdirAll(filepath.Join(root, "node"), 0o755)
 	fakeexe.Write(t, filepath.Join(root, "node", "helper"), "#!/bin/sh\nexec "+shellQuote(bin)+" \"$@\"\n") // helper.exe on Windows (#32726)
 	_ = os.WriteFile(filepath.Join(root, "README"), []byte("notes "+version), 0o644)
-	m := &extension.Manifest{ID: "notes", Node: &extension.NodeRuntime{Command: extension.Command{ByPlatform: map[string]string{"darwin-arm64": "node/helper", "linux-amd64": "node/helper"}}}}
+	m := &extension.Manifest{ID: "notes", Node: &extension.NodeRuntime{Command: extension.Command{ByPlatform: map[string]string{
+		"darwin-arm64": "node/helper", "darwin-amd64": "node/helper", "linux-amd64": "node/helper",
+	}}}}
 	var buf bytes.Buffer
 	if err := extension.NodePackage(m, root, "linux-amd64", &buf); err != nil {
 		t.Fatal(err)
@@ -353,6 +202,15 @@ func pluginCall(t *testing.T, n *Node, method string, params any) (any, error) {
 	return n.handle(context.Background(), method, b)
 }
 
+func pluginStatus(t *testing.T, n *Node) proto.PluginNodeStates {
+	t.Helper()
+	res, err := pluginCall(t, n, "plugin.node.status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.(proto.PluginNodeStates)
+}
+
 // A package arrives in chunks and is checked; the program starts with its secrets in initialize, answers calls,
 // tells the hub its events; the same start again changes nothing; it stops when the hub's lease runs out.
 func TestPluginProgramOnThisComputer(t *testing.T) {
@@ -381,7 +239,7 @@ func TestPluginProgramOnThisComputer(t *testing.T) {
 	if !call("plugin.node.have", prog).(proto.PluginNodeHave).Have {
 		t.Fatal("no package after it came")
 	}
-	if _, err := os.Stat(filepath.Join(n.dir, nodePluginsDir, "notes", "1.0.0", "README")); err != nil {
+	if _, err := os.Stat(filepath.Join(n.dir, program.DirName, "notes", "1.0.0", "README")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -396,34 +254,35 @@ func TestPluginProgramOnThisComputer(t *testing.T) {
 	out = call("plugin.node.call", proto.PluginNodeCall{ID: "notes", Method: "demo.env"})
 	var env map[string]string
 	_ = json.Unmarshal(out.(json.RawMessage), &env)
-	if env["hub"] != "" || env["data"] != filepath.Join(n.dir, nodePluginsDir, "notes", "data") || env["mode"] != "rpc" {
+	if env["hub"] != "" || env["data"] != filepath.Join(n.dir, program.DirName, "notes", "data") || env["mode"] != "rpc" {
 		t.Fatalf("no hub token, its data directory, its own variables: %v", env)
 	}
 	waitFor(t, "the program's event", func() bool {
 		return strings.Contains(events(), `plugin.node.event {"id":"notes","event":"notes.ready"`)
 	})
 
-	// The same start (another lease) leaves it running: the same process.
-	ph := n.plugins()
-	ph.mu.Lock()
-	first := ph.running["notes"].proc
-	ph.mu.Unlock()
-	again.LeaseSeconds = 60
+	// The same start (a shorter lease) leaves it running: the same process, observed through its own receipt.
+	again.LeaseSeconds = 2
+	pidBefore := env["pid"]
+	if pidBefore == "" {
+		t.Fatal("the program's first demo.env receipt has no pid")
+	}
 	call("plugin.node.start", again)
-	ph.mu.Lock()
-	same := ph.running["notes"].proc == first
-	ph.notify = nil // lose the expiry notification
-	ph.running["notes"].leaseUntil = time.Time{}
-	ph.mu.Unlock()
-	if !same {
+	out = call("plugin.node.call", proto.PluginNodeCall{ID: "notes", Method: "demo.env"})
+	var renewedEnv map[string]string
+	_ = json.Unmarshal(out.(json.RawMessage), &renewedEnv)
+	if renewedEnv["pid"] != pidBefore {
 		t.Fatal("restarted for a renewal")
 	}
 
-	// A successful renew cannot restart an expired process.
-	ph.expireLeases()
+	// At the deadline the run is expired; status and calls reap it.
+	waitFor(t, "the lease to expire", func() bool {
+		st := pluginStatus(t, n)
+		return len(st.Programs) == 1 && st.Programs[0].State == program.StateLeaseExpired
+	})
 	renew := proto.PluginNodeRenew{IDs: []proto.PluginNodeExtensionID{"notes"}, LeaseSeconds: 1800}
 	call("plugin.node.renew", renew)
-	if st := call("plugin.node.status", nil).(proto.PluginNodeStates).Programs; len(st) != 1 || st[0].State != pluginLeaseExpired {
+	if st := pluginStatus(t, n).Programs; len(st) != 1 || st[0].State != program.StateLeaseExpired {
 		t.Fatalf("status after renew: %+v", st)
 	}
 	if _, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "notes", Method: "demo.echo"}); err == nil {
@@ -435,7 +294,7 @@ func TestPluginProgramOnThisComputer(t *testing.T) {
 	}
 	call("plugin.node.sync", proto.PluginNodeSync{Installed: []string{"notes"}})
 	call("plugin.node.renew", renew)
-	if st := ph.status().Programs; len(st) != 0 {
+	if st := pluginStatus(t, n).Programs; len(st) != 0 {
 		t.Fatalf("late renew after withdrawal: %+v", st)
 	}
 }
@@ -457,7 +316,7 @@ func TestPluginProgramUpgradeRollbackAndSync(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "退回了 1.1.0") {
 		t.Fatalf("a version that does not come up: %v", err)
 	}
-	st := n.plugins().status().Programs
+	st := pluginStatus(t, n).Programs
 	if len(st) != 1 || st[0].Version != "1.1.0" {
 		t.Fatalf("back on 1.1.0: %+v", st)
 	}
@@ -466,26 +325,26 @@ func TestPluginProgramUpgradeRollbackAndSync(t *testing.T) {
 	}
 
 	// Should run: 2.0.0's version (as the hub says); 1.1.0 stays as the one to fall back to, 1.0.0 goes.
-	_ = os.WriteFile(filepath.Join(n.dir, nodePluginsDir, "notes", "data", "kept"), []byte("x"), 0o600)
+	_ = os.WriteFile(filepath.Join(n.dir, program.DirName, "notes", "data", "kept"), []byte("x"), 0o600)
 	pluginCall(t, n, "plugin.node.sync", proto.PluginNodeSync{Programs: []proto.PluginNodeProgram{{ID: "notes", Version: "2.0.0"}}, Installed: []string{"notes"}})
-	if st := n.plugins().status().Programs; len(st) != 0 {
+	if st := pluginStatus(t, n).Programs; len(st) != 0 {
 		t.Fatalf("1.1.0 runs on though the hub wants 2.0.0: %+v", st)
 	}
 	for v, want := range map[string]bool{"1.0.0": false, "1.1.0": true, "2.0.0": true} {
-		if _, err := os.Stat(filepath.Join(n.dir, nodePluginsDir, "notes", v)); (err == nil) != want {
+		if _, err := os.Stat(filepath.Join(n.dir, program.DirName, "notes", v)); (err == nil) != want {
 			t.Errorf("version %s there: %v", v, err == nil)
 		}
 	}
 	// Switched off here, still installed: packages go, data stays; not installed any more: all of it goes.
 	pluginCall(t, n, "plugin.node.sync", proto.PluginNodeSync{Programs: []proto.PluginNodeProgram{}, Installed: []string{"notes"}})
-	if _, err := os.Stat(filepath.Join(n.dir, nodePluginsDir, "notes", "data", "kept")); err != nil {
+	if _, err := os.Stat(filepath.Join(n.dir, program.DirName, "notes", "data", "kept")); err != nil {
 		t.Fatal("the data of a plugin still installed:", err)
 	}
-	if _, err := os.Stat(filepath.Join(n.dir, nodePluginsDir, "notes", "2.0.0")); err == nil {
+	if _, err := os.Stat(filepath.Join(n.dir, program.DirName, "notes", "2.0.0")); err == nil {
 		t.Fatal("a package of a plugin switched off here")
 	}
 	pluginCall(t, n, "plugin.node.sync", proto.PluginNodeSync{Programs: []proto.PluginNodeProgram{}, Installed: []string{}})
-	if _, err := os.Stat(filepath.Join(n.dir, nodePluginsDir, "notes")); err == nil {
+	if _, err := os.Stat(filepath.Join(n.dir, program.DirName, "notes")); err == nil {
 		t.Fatal("a plugin not installed any more left something")
 	}
 }
@@ -503,9 +362,9 @@ func TestPluginSyncLeavesTheHubsPluginsAlone(t *testing.T) {
 		"plugins/markets/0123456789/persona-extensions.json",
 		"plugins/node-packages/notes/1.0.0-linux-amd64.tgz",
 		"plugins/example-chat.sock",
-		"plugins/notes/1.0.0/.persona-digest",  // a #1921 node's package, where it put them
-		nodePluginsDir + "/stray/1.0.0/README", // made by something else: no mark
-		nodePluginsDir + "/installed/" + pluginOwnMark,
+		"plugins/notes/1.0.0/.persona-digest",   // a #1921 node's package, where it put them
+		program.DirName + "/stray/1.0.0/README", // made by something else: no mark
+		program.DirName + "/installed/.persona-node",
 	}
 	for _, f := range hubs {
 		p := filepath.Join(n.dir, filepath.FromSlash(f))
@@ -523,7 +382,7 @@ func TestPluginSyncLeavesTheHubsPluginsAlone(t *testing.T) {
 	if res, _ := pluginCall(t, n, "plugin.node.start", startParams("1.0.0", "rpc")); res.(proto.PluginNodeState).State != "running" {
 		t.Fatalf("%+v", res)
 	}
-	if _, err := os.Stat(filepath.Join(n.dir, nodePluginsDir, "notes", pluginOwnMark)); err != nil {
+	if _, err := os.Stat(filepath.Join(n.dir, program.DirName, "notes", ".persona-node")); err != nil {
 		t.Fatal("the node's own directory is not marked:", err)
 	}
 	for _, installed := range [][]string{{"notes", "example-chat"}, {}} { // switched off here, then uninstalled
@@ -534,7 +393,7 @@ func TestPluginSyncLeavesTheHubsPluginsAlone(t *testing.T) {
 			t.Errorf("%s: %v", f, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(n.dir, nodePluginsDir, "notes")); err == nil {
+	if _, err := os.Stat(filepath.Join(n.dir, program.DirName, "notes")); err == nil {
 		t.Fatal("the node's own plugin, uninstalled, stayed")
 	}
 }
@@ -542,7 +401,7 @@ func TestPluginSyncLeavesTheHubsPluginsAlone(t *testing.T) {
 // What the hub may not say: a start without the package, a bad keep, a command out of the package, a bad id.
 func TestPluginProgramRefuses(t *testing.T) {
 	n, _ := pluginTestNode(t)
-	if res, _ := pluginCall(t, n, "plugin.node.start", startParams("1.0.0", "rpc")); res.(proto.PluginNodeState).State != pluginStateMissing {
+	if res, _ := pluginCall(t, n, "plugin.node.start", startParams("1.0.0", "rpc")); res.(proto.PluginNodeState).State != program.StateMissing {
 		t.Fatalf("no package: %+v", res)
 	}
 	prog, pkg := testPackage(t, "1.0.0")

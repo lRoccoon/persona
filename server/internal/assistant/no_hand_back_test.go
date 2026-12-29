@@ -8,6 +8,8 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -208,10 +210,10 @@ func TestPermissionNoHandBackIsTheManagersWord(t *testing.T) {
 	awaitDetachedTest(t, doneDetached)
 	ft.waitPending(0)
 
-	// Codex TUI cards clear any forged NoHandBack both in codexPending and in syncCodexInteractions broadcasts/records.
-	codexP := s.codexPending("mac", proto.Interaction{ID: "cx_1", MachineID: "mac", SessionID: "cx", Kind: proto.IxPermission, NoHandBack: true})
-	if codexP.ix.NoHandBack {
-		t.Fatal("codexPending must clear NoHandBack for terminal TUI cards")
+	// Codex TUI cards clear any forged NoHandBack both in a node's draft and in syncCodexInteractions broadcasts/records.
+	codexP := cardbook.NewNodeDraft(proto.Interaction{ID: "cx_1", MachineID: "mac", SessionID: "cx", Kind: proto.IxPermission, NoHandBack: true}, s.answerNodeCard)
+	if codexP.Interaction().NoHandBack {
+		t.Fatal("a node's draft must clear NoHandBack for terminal TUI cards")
 	}
 	listCodex(s, proto.Interaction{
 		ID: "cx_sync_forged", MachineID: "mac", SessionID: "cx", Kind: proto.IxPermission, Secret: true,
@@ -325,16 +327,13 @@ func TestPermissionNoHandBackIsTheManagersWord(t *testing.T) {
 
 	// Reclaiming a resumable card that flips NoHandBack from false to true broadcasts the updated card immediately.
 	reclaimCreatedAt := time.Now().UTC()
-	s.fleet.mu.Lock()
-	s.ixMapLocked()["ix_reclaim_hb"] = &pending{
-		ix: proto.Interaction{
+	pendCard(s, cardbooktest.Card{
+		Ix: proto.Interaction{
 			ID: "ix_reclaim_hb", MachineID: "mac", SessionID: "agy-custom", Cwd: "/work/repo",
 			Kind: proto.IxPermission, ToolName: "Bash", Agent: "agy", Resumable: true, Secret: true,
 			NoHandBack: false, CreatedAt: reclaimCreatedAt, ExpiresAt: exp,
 		},
-		done: make(chan proto.Resolution, 1),
-	}
-	s.fleet.mu.Unlock()
+	})
 	reclaimedReady := make(chan struct{})
 	reclaimedDone := make(chan struct{})
 	go func() {

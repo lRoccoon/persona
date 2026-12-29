@@ -29,6 +29,7 @@ import persona.core.contracts.api.NavigationWire
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SidebarPrefs
 import persona.core.contracts.api.SocketHello
+import persona.core.domain.navigation.isSidebarPageVisible
 import persona.core.domain.navigation.sidebarDisplay
 import java.io.IOException
 
@@ -101,7 +102,10 @@ class SidebarNavigationRepositoryTest {
         val initial = withTimeout(5000) { repo.state.first { it.legacySidebar && it.syncStatus == NavigationSyncStatus.Synced } }
         assertEquals(prefs, initial.prefs)
         assertTrue(initial.sidebarEnabled.isEmpty())
-        assertTrue("home" in initial.sidebarDisplay().enabled)
+        val initialDisplay = initial.sidebarDisplay()
+        assertTrue(initialDisplay.legacySidebar)
+        assertTrue("home" in initialDisplay.enabled)
+        assertTrue(isSidebarPageVisible("p:markets/watchlist", initialDisplay.enabled.toSet(), initialDisplay.omitted.toSet(), legacySidebar = initialDisplay.legacySidebar))
         assertTrue(repo.setEnabled("home", false))
         assertFalse("home" in repo.state.value.sidebarDisplay().enabled)
         connection.currentHello.value = null
@@ -135,7 +139,10 @@ class SidebarNavigationRepositoryTest {
         assertFalse(repo.setEnabled("home", false))
         connection.currentHello.value = SocketHello(2, v2)
         val next = withTimeout(5000) { repo.state.first { !it.legacySidebar } }
-        assertTrue(next.sidebarDisplay().enabled.isEmpty())
+        val nextDisplay = next.sidebarDisplay()
+        assertFalse(nextDisplay.legacySidebar)
+        assertTrue(nextDisplay.enabled.isEmpty())
+        assertFalse(isSidebarPageVisible("p:markets/watchlist", nextDisplay.enabled.toSet(), nextDisplay.omitted.toSet(), legacySidebar = nextDisplay.legacySidebar))
         api.fetch = { NavigationFetchResult.Loaded(SidebarPrefs.Empty, emptyList(), listOf("kb")) }
         repo.refresh()
         assertEquals(listOf("kb"), repo.state.value.sidebarDisplay().enabled)

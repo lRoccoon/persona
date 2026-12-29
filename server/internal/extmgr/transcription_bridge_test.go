@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -1085,18 +1086,6 @@ func tokenFromEnv(env []string, key string) string {
 // using a fictional id also proves no hardcoded id is required.
 const stopTestID = "generation-stop-plugin"
 
-// testRuntimeInstances adapts the manager's live process generation to the
-// module runtime for the stop-path tests.
-type testRuntimeInstances struct{ h *Manager }
-
-func (i testRuntimeInstances) InstanceGeneration(id string) uint64 {
-	return i.h.InstanceGeneration(id)
-}
-func (i testRuntimeInstances) InstanceStorageKey(id string) string { return id }
-func (i testRuntimeInstances) InstanceScopeGranted(string, string) bool {
-	return false
-}
-
 // revokeRecorder records generation-scoped RevokeRun calls and leaves the rest
 // to the real recording runtime.
 type revokeRecorder struct {
@@ -1139,7 +1128,7 @@ func newStopGenerationHarness(t *testing.T) *stopHarness {
 	res := &c2cResolver{}
 	svc := recordinghost.New(stopTestID, h.cfg.dir,
 		recordinghost.WithRelay(h),
-		recordinghost.WithInstances(testRuntimeInstances{h: h}),
+		recordinghost.WithInstances(h), recordinghost.WithWriter(meetingbook.NewRecordingRuntime(true, meetingbook.WriterCandidate, nil)),
 		recordinghost.WithProvider(func() recordinghost.HostPorts {
 			return c2cHostPorts{target: res.resolve}
 		}))
@@ -1237,7 +1226,7 @@ func TestStaleGenerationStopDoesNotRevokeNewRun(t *testing.T) {
 	x := newStopGenerationHarness(t)
 	token := x.grantToken(t)
 	rec := x.attachRecorder(t)
-	current := x.h.InstanceGeneration(stopTestID)
+	current := x.h.Instance(stopTestID).Program().Generation()
 
 	hp := x.h.extensions.get(stopTestID)
 	if ok := hp.stopGeneration(current + 1); ok {

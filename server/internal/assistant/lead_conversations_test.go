@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -36,13 +38,9 @@ func TestProfileKeepsCurrentLeads(t *testing.T) {
 	f := newFakeHub().withMachine()
 	s := newTestService(t, f)
 	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "main-1", []string{"main-1", "lead-a", "lead-b"} })
-	b := &s.directions
-	b.mu.Lock()
-	if !s.directionsLocked(ctx) {
-		t.Fatal("directions unreadable")
-	}
-	b.m["lead-a"] = &direction{MachineID: "box", By: directionByUser, At: time.Now()} // lead-b has no record yet
-	b.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["lead-a"] = &directionowner.Direction{MachineID: "box", By: directionowner.ByUser, At: time.Now()} // lead-b has no record yet
+	})
 	s.publish(ctx)
 	want := []SessionRef{{MachineID: "server", SessionID: "main-1"}, {MachineID: "box", SessionID: "lead-a"},
 		{MachineID: "server", SessionID: "lead-b"}}
@@ -180,11 +178,11 @@ func TestDirectionNotesSaveChecksNotesAt(t *testing.T) {
 		t.Fatalf("first save's time: %+v", first)
 	}
 	stale := putNotesAnswer(t, s, `{"notes":"Never deploy on Fridays.","notes_at":null}`, http.StatusConflict)
-	if stale.Code != codeNotesChanged || stale.Error != i18n.T(i18n.Default, "assistant-direction_notes.changed") ||
+	if stale.Code != convpins.CodeNotesChanged || stale.Error != i18n.T(i18n.Default, "assistant-direction_notes.changed") ||
 		stale.Notes != "Readings: the store build number." || stale.NotesAt == nil || !stale.NotesAt.Equal(*first.NotesAt) {
 		t.Fatalf("stale null: %+v", stale)
 	}
-	if d := s.directionOf("conv_lead"); d.Notes != "Readings: the store build number." || !d.NotesAt.Equal(*first.NotesAt) {
+	if d := s.directions().Of("conv_lead"); d.Notes != "Readings: the store build number." || !d.NotesAt.Equal(*first.NotesAt) {
 		t.Fatalf("a refused save changed the notes: %+v", d)
 	}
 	// The value as listed, and the same instant written again at millisecond precision in another zone.
@@ -206,9 +204,9 @@ func TestDirectionNotesSaveChecksNotesAt(t *testing.T) {
 	putNotesAnswer(t, s, `{"notes":"x","notes_at":"yesterday"}`, http.StatusBadRequest)
 	// A record from before (a finer time) still matches the value a client wrote again at millisecond precision.
 	fine := time.Date(2026, 11, 20, 1, 2, 3, 456789123, time.UTC)
-	s.directions.mu.Lock()
-	s.directions.m["conv_lead"].NotesAt = &fine
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead"].NotesAt = &fine
+	})
 	putNotesAnswer(t, s, `{"notes":"Readings: v5.","notes_at":"2026-11-20T01:02:03.456Z"}`, http.StatusOK)
 	// Cleared: an editor that still holds a time is refused with no notes (null).
 	cleared := putNotesAnswer(t, s, `{"notes":""}`, http.StatusOK)
@@ -220,10 +218,10 @@ func TestDirectionNotesSaveChecksNotesAt(t *testing.T) {
 	}
 	// Two saves in the same millisecond never share a time.
 	at := time.Date(2026, 11, 20, 1, 2, 3, 0, time.UTC)
-	if next := nextNotesAt(&at, at.Add(300*time.Microsecond)); !next.Equal(at.Add(time.Millisecond)) {
+	if next := convpins.NextNotesAt(&at, at.Add(300*time.Microsecond)); !next.Equal(at.Add(time.Millisecond)) {
 		t.Fatalf("next = %v", next)
 	}
-	if _, _, err := s.setDirectionNotes(ctx, "nope", "x", nil); err != errNoDirection {
+	if _, _, err := s.setDirectionNotes(ctx, "nope", "x", nil); err != directionowner.ErrNoDirection {
 		t.Fatalf("unknown: %v", err)
 	}
 }
@@ -457,11 +455,7 @@ func TestDirectionRoleBaselineFollowsLeaderCommit(t *testing.T) {
 		stored, _ := v.(storedSettings) // read below as cfg.Leaders, the reference archguard/testdata/supervision_sites.txt freezes
 		if cfg := stored.Value(); key == settingsKey && slices.Contains(cfg.Leaders, "conv_side") {
 			checked = true
-			s.directions.mu.Lock()
-			d := s.directions.m["conv_side"]
-			moved := d != nil && d.RoleInEffect != ""
-			s.directions.mu.Unlock()
-			if moved {
+			if d := s.directions().Of("conv_side"); d != nil && d.RoleInEffect != "" {
 				t.Error("old-role baseline moved before the leader commit")
 			}
 		}
@@ -472,7 +466,7 @@ func TestDirectionRoleBaselineFollowsLeaderCommit(t *testing.T) {
 	if _, err := s.makeDirection(ctx, "conv_side", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if record := s.directionOf("conv_side"); !checked || record == nil || record.RoleInEffect != "side" {
+	if record := s.directions().Of("conv_side"); !checked || record == nil || record.RoleInEffect != "side" {
 		t.Fatal("the leader commit did not preserve the working conversation's side role")
 	}
 }
@@ -492,10 +486,10 @@ func TestDirectionNotesFirstSaveWhileTheLeadWorks(t *testing.T) {
 	ctx := context.Background()
 	plain := mustSupervisionRole(t, supervisionrole.RoleLeader())
 	at := time.Now().UTC()
-	s.directions.mu.Lock()
-	s.directions.m["conv_other"].Notes, s.directions.m["conv_other"].NotesAt = "Infra rule: back up first.", &at
-	s.directions.m["conv_lead"].RoleInEffect, s.directions.m["conv_other"].RoleInEffect = "leader", "leader"
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_other"].Notes, m["conv_other"].NotesAt = "Infra rule: back up first.", &at
+		m["conv_lead"].RoleInEffect, m["conv_other"].RoleInEffect = "leader", "leader"
+	})
 	withOld := plain + "\n\n" + prompts.RenderDirectionNotes(s.directionPrompt(ctx, "conv_other"))
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking}, proto.Session{SessionID: "conv_other", Status: proto.StatusWorking})
 	saveLeadNotes(t, s, "Readings: v1.")
@@ -525,11 +519,11 @@ func TestNotesAtIsNeverIssuedTwiceAcrossAClear(t *testing.T) {
 		t.Fatalf("stale editor: %+v", stale)
 	}
 	old := clock.Add(time.Hour)
-	s.directions.mu.Lock()
-	d := s.directions.m["conv_lead"]
-	d.Notes, d.NotesAt, d.NotesLastAt = "Readings: old.", &old, nil
-	s.directions.now = func() time.Time { return old }
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		d := m["conv_lead"]
+		d.Notes, d.NotesAt, d.NotesLastAt = "Readings: old.", &old, nil
+	})
+	setClock(s, old)
 	putNotesAnswer(t, s, `{"notes":""}`, http.StatusOK)
 	if again := putNotesAnswer(t, s, `{"notes":"Readings: D."}`, http.StatusOK); !again.NotesAt.After(old) {
 		t.Fatalf("older record issued again: %v", again.NotesAt)
@@ -706,10 +700,14 @@ func saveLeadNotes(t *testing.T, s *Service, notes string) {
 	}
 }
 
+// directionNotesWait is how long an owner's message waits for its notice (conversation/direction).
+const directionNotesWait = 10 * time.Minute
+
+// setClock sets the clock notesEnv's directions run on.
 func setClock(s *Service, at time.Time) {
-	s.directions.mu.Lock()
-	s.directions.now = func() time.Time { return at }
-	s.directions.mu.Unlock()
+	s.placementSched.mu.Lock()
+	s.placementSched.now = func() time.Time { return at }
+	s.placementSched.mu.Unlock()
 }
 
 func notesEnvV1(t *testing.T, msg string, at *time.Time) (*Service, *fakeHub, string) {
@@ -873,9 +871,9 @@ func TestDirectionNotesRetryAnsweredFromTheRecordMovesNothing(t *testing.T) {
 	setClock(s, at.Add(time.Minute))
 	wantOwnerEq(t, s, "m-1", v2, "retry carries")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	setClock(s, at.Add(notesOwnerWait))
+	setClock(s, at.Add(directionNotesWait))
 	wantNodePolicy(t, s, nil, v1, "while a notice can still come")
-	setClock(s, at.Add(time.Minute+notesOwnerWait))
+	setClock(s, at.Add(time.Minute+directionNotesWait))
 	wantNodePolicy(t, s, nil, v2, "once none can")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	wantOwnerSub(t, s, "m-2", "Readings: v3.")
@@ -985,7 +983,7 @@ func TestDirectionNotesRetryRefusedSettlesNothing(t *testing.T) {
 		t.Fatal("a bad model was taken")
 	}
 	wantNodePolicy(t, s, f, v1, "while the first attempt waits")
-	setClock(s, at.Add(notesOwnerWait))
+	setClock(s, at.Add(directionNotesWait))
 	wantNodePolicy(t, s, nil, v2, "once its notice can no longer come")
 }
 
@@ -1021,9 +1019,9 @@ func TestDirectionNotesKeptWhenTheOutcomeIsNeverLearned(t *testing.T) {
 	saveLeadNotes(t, s, "Readings: v2.")
 	v2 := ownerMessage(t, s, "conv_lead", "m-2")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusWorking})
-	setClock(s, at.Add(notesOwnerWait-time.Second))
+	setClock(s, at.Add(directionNotesWait-time.Second))
 	wantNodePolicy(t, s, nil, v1, "while its notice can still come")
-	setClock(s, at.Add(notesOwnerWait))
+	setClock(s, at.Add(directionNotesWait))
 	wantNodePolicy(t, s, nil, v2, "once it can no longer come")
 	listLeads(f, proto.Session{SessionID: "conv_lead", Status: proto.StatusIdle})
 	saveLeadNotes(t, s, "Readings: v3.")
@@ -1068,7 +1066,7 @@ func TestEndDirectionPreservesDisplayedTitle(t *testing.T) {
 	if _, err := s.makeDirection(ctx, leadCustom, "", "", ""); err != nil {
 		t.Fatalf("makeDirection custom: %v", err)
 	}
-	if err := s.setDirectionName(ctx, leadCustom, "滚动升级", directionByUser); err != nil {
+	if err := s.setDirectionName(ctx, leadCustom, "滚动升级", directionowner.ByUser); err != nil {
 		t.Fatalf("setDirectionName: %v", err)
 	}
 	if _, err := s.makeDirection(ctx, leadPrefixed, "", "", ""); err != nil {

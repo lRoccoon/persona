@@ -12,6 +12,8 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -163,20 +165,22 @@ func TestPreparedApproval24hExpiryAndStrictDeadlineCheck(t *testing.T) {
 				applies.Add(1)
 				return "unexpected", nil
 			})
-			elapse(76 * time.Second)
-			awaitPreparedTest(t, done)
-
-			// Simulate a delayed timer callback: deadline has already elapsed while timer is stopped.
-			ft.s.fleet.mu.Lock()
-			p := ft.s.fleet.interactions["ix_deadline_race"]
-			p.prepared.DecisionTimer.Stop()
-			p.prepared.DecisionDeadline = time.Now().Add(-time.Second).UTC()
-			ft.s.fleet.mu.Unlock()
+			// The card is kept for the owner for a second, and the timer that ends it is late.
+			v, _ := ft.s.fleet.cards.View("ix_deadline_race")
+			late := lateTimerPort{resolvePort: resolvePortFor(ft.s), left: time.Second}
+			if !clarifyFlow.KeepForOwner(late, cardbooktest.Pending(t, &ft.s.fleet.cards, "ix_deadline_race"), v.PreparedGen(), true) {
+				t.Fatal("the card was not kept for the owner")
+			}
+			if first := awaitPreparedTest(t, done); first.err != nil || first.out.Text != approvalops.WaitingText {
+				t.Fatalf("kept for the owner = %+v, %v", first.out, first.err)
+			}
+			elapse(2 * time.Second)
+			ft.waitPending(1)
 
 			allow := true
 			err := ft.s.resolve("ix_deadline_race", proto.Resolution{Allow: &allow})
-			if !errors.Is(err, errNotPending) {
-				t.Fatalf("resolve past deadline err = %v, want errNotPending", err)
+			if !errors.Is(err, cardanswer.ErrNotPending) {
+				t.Fatalf("resolve past deadline err = %v, want cardanswer.ErrNotPending", err)
 			}
 			if applies.Load() != 0 {
 				t.Fatalf("past-deadline card applied %d times", applies.Load())
@@ -258,3 +262,12 @@ func TestPreparedApprovalExecutionErrorSurfacesUncertainWithoutRetry(t *testing.
 		}
 	})
 }
+
+// lateTimerPort keeps a card for the owner for left only, while the timer that ends it still runs the usual window: a
+// deadline whose timer is late.
+type lateTimerPort struct {
+	resolvePort
+	left time.Duration
+}
+
+func (p lateTimerPort) WaitingWindow() time.Duration { return p.left }

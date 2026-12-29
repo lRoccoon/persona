@@ -157,8 +157,9 @@ function ownerRequestElsewhere(todo: TodoWorkspaceItem, conversation: string, is
 }
 
 function todoScopeHome(todo: TodoWorkspaceItem): string {
-  const candidates: string[] = [todo.directionId, todo.effectiveDirectionId, Wire.text(todo.data(), 'conversation_id'),
-    todo.origin, Wire.text(todo.supervision, 'supervisor')];
+  const candidates: string[] = [todo.effectiveDirectionId, todo.directionId, todo.origin,
+    Wire.text(todo.supervision, 'supervisor'),
+    todo.id.startsWith('todo_ask_') ? Wire.text(todo.ask, 'ask_conversation') : ''];
   for (const candidate of candidates) {
     const trimmed = candidate.trim();
     if (trimmed) return trimmed;
@@ -168,15 +169,16 @@ function todoScopeHome(todo: TodoWorkspaceItem): string {
 
 function belongsToOtherScope(todo: TodoWorkspaceItem, conversation: string): boolean {
   const home = todoScopeHome(todo);
-  return !!home && home !== conversation;
+  return !!home && home !== conversation.trim();
 }
 
 export function todoBelongsToConversation(todo: TodoWorkspaceItem, conversation: string): boolean {
-  if (!conversation) return false;
-  if (todo.origin === conversation) return true;
-  if (Wire.text(todo.supervision, 'supervisor').trim() === conversation) return true;
-  if (todo.effectiveDirectionId === conversation || todo.directionId === conversation) return true;
-  return todo.id.startsWith('todo_ask_') && Wire.text(todo.ask, 'ask_conversation').trim() === conversation;
+  const scope = conversation.trim();
+  if (!scope) return false;
+  if (todo.origin.trim() === scope) return true;
+  if (Wire.text(todo.supervision, 'supervisor').trim() === scope) return true;
+  if (todo.effectiveDirectionId.trim() === scope || todo.directionId.trim() === scope) return true;
+  return todo.id.startsWith('todo_ask_') && Wire.text(todo.ask, 'ask_conversation').trim() === scope;
 }
 
 function isRolePipelineVisible(todo: TodoWorkspaceItem): boolean {
@@ -280,15 +282,19 @@ function todoDirectDecision(todo: TodoWorkspaceItem, review: string, ask: boolea
 }
 
 function canCarryParent(parent: TodoWorkspaceItem, includedById: Map<string, TodoWorkspaceItem>, conversation: string, main: string,
-  isMain: boolean, home: Map<string,string>, asking: Map<string,number>): boolean {
+  isMain: boolean, home: Map<string,string>, asking: Map<string,number>, directAsking: Map<string,number>): boolean {
   if (parent.isDone() || !!parent.cancelledAt || isParkedTask(parent)) return false;
   if (ownerRequestElsewhere(parent, conversation, isMain)) return false;
   if (parent.quiet && !todoHeldDelivery(parent)) return false;
-  if (!ownerWaitEligible(parent, home, asking)) return false;
-  const liveAsk = liveAgentQuestion(parent, home, asking);
-  if (rolePipelineDockOwnsCount(parent, liveAsk)) return false;
-  const inCurrentOrMain = includedById.has(parent.id) || (!isMain && !!main && parent.origin === main);
-  if (!inCurrentOrMain) return false;
+  const scopeHome = todoScopeHome(parent);
+  const otherScope = !!scopeHome && scopeHome !== conversation.trim();
+  const needsYou = hubNeedsYouSection(parent) === true;
+  const nonDirectInOtherScope = otherScope || (!isMain && !scopeHome && needsYou && !!main);
+  const currentAsking = nonDirectInOtherScope ? directAsking : asking;
+  if (!ownerWaitEligible(parent, home, isMain ? directAsking : currentAsking)) return false;
+  const liveAskCurrent = liveAgentQuestion(parent, home, currentAsking);
+  const liveAskMain = liveAgentQuestion(parent, home, directAsking);
+  if (rolePipelineDockOwnsCount(parent, isMain ? liveAskMain : liveAskCurrent)) return false;
   const review = Wire.text(parent.supervision, 'state');
   const ask = !!Wire.text(parent.ask, 'verdict') && !!Wire.text(parent.ask, 'asked_at');
   const outcome = Wire.text(parent.ask, 'outcome');
@@ -296,19 +302,22 @@ function canCarryParent(parent: TodoWorkspaceItem, includedById: Map<string, Tod
   const pipeline = rolePipelineNeedsOwner(parent);
   const canWait = heldForBriefing(parent) && parent.hubView?.section === 'can_wait';
   const held = todoHeldDelivery(parent);
-  const needsYou = hubNeedsYouSection(parent) === true;
   const failed = !!parent.startError;
   const mainConv = isMain ? conversation : main;
   const needsYouInMain = needsYou && !belongsToOtherScope(parent, mainConv);
-  const mainRoutesOut = failed ? parent.origin !== mainConv : (!held && !direct && !pipeline && !canWait && !liveAsk && !needsYouInMain);
-  if ((isMain || (!isMain && !!main && parent.origin === main)) && mainRoutesOut) return false;
-  return true;
+  const nonDirect = !held && !direct && !pipeline && !canWait;
+  const mainRoutesOut = failed ? scopeHome !== mainConv.trim() : (nonDirect && !liveAskMain && !needsYouInMain);
+  const nonMainRoutesOut = failed ? otherScope : (nonDirect && !liveAskCurrent && nonDirectInOtherScope);
+  const visibleInCurrent = includedById.has(parent.id) && !(isMain ? mainRoutesOut : nonMainRoutesOut);
+  const visibleInMain = !isMain && !!main && (parent.origin.trim() === main.trim() || scopeHome === main.trim() || (!scopeHome && needsYou)) && !mainRoutesOut;
+  return visibleInCurrent || visibleInMain;
 }
 
 function visibleWaitingParentId(step: TodoWorkspaceItem, byId: Map<string, TodoWorkspaceItem>, includedById: Map<string, TodoWorkspaceItem>,
-  conversation: string, main: string, isMain: boolean, home: Map<string,string>, asking: Map<string,number>): string {
+  conversation: string, main: string, isMain: boolean, home: Map<string,string>, asking: Map<string,number>, directAsking: Map<string,number>): string {
   if (!step.partOf || step.partOf === step.id || step.id.startsWith('todo_od_') || step.isDone()) return '';
-  if (!ownerWaitEligible(step, home, asking)) return '';
+  const stepAsking = (belongsToOtherScope(step, conversation) || (!isMain && !todoScopeHome(step) && hubNeedsYouSection(step) === true && !!main)) ? directAsking : asking;
+  if (!ownerWaitEligible(step, home, stepAsking)) return '';
   const seen = new Set<string>();
   seen.add(step.id);
   let root: string = '';
@@ -318,7 +327,7 @@ function visibleWaitingParentId(step: TodoWorkspaceItem, byId: Map<string, TodoW
     const parent = byId.get(id);
     if (!parent) break;
     if (parent.isDone()) break;
-    if (canCarryParent(parent, includedById, conversation, main, isMain, home, asking)) root = id;
+    if (canCarryParent(parent, includedById, conversation, main, isMain, home, asking, directAsking)) root = id;
     if (id.startsWith('todo_od_')) break;
     id = parent.partOf;
   }
@@ -578,16 +587,22 @@ export function assistantTrayRows(directory:Fields[], sessions:ResourceRow[], it
       if (!home.has(key) || (linked && Wire.text(Wire.object(linked.data(),'todo'),'id')===t.id)) home.set(key,t.id);
     }
   }
-  const asking=new Map<string,number>(), routed=new Set<string>(), userCards=new Set<string>();
+  const asking=new Map<string,number>(), directAsking=new Map<string,number>(), routed=new Set<string>(), userCards=new Set<string>();
   for (const req of requests) {
     const key=pair(req.machine,req.session); routed.add(key);
     if (req.delegating) continue;
     userCards.add(key);
     if (!isMain || req.direct) asking.set(key,Math.min(asking.get(key) ?? req.at,req.at));
+    if (req.direct) directAsking.set(key,Math.min(directAsking.get(key) ?? req.at,req.at));
   }
   for (const todo of included) {
     const active=todo.isDone() ? [] : todo.activeAgents(), own=active.filter((a:TodoWorkspaceAgent) => home.get(pair(a.machineId,a.sessionId))===todo.id);
-    if (visibleWaitingParentId(todo,todosById,includedById,conversation,main,isMain,home,asking)) {
+    const scopeHome = todoScopeHome(todo);
+    const otherScope = !!scopeHome && scopeHome !== conversation.trim();
+    const needsYouSection = hubNeedsYouSection(todo) === true;
+    const nonDirectInOtherScope = otherScope || (!isMain && !scopeHome && needsYouSection && !!main);
+    const taskAsking = nonDirectInOtherScope ? directAsking : asking;
+    if (visibleWaitingParentId(todo,todosById,includedById,conversation,main,isMain,home,asking,directAsking)) {
       for (const agent of active) folded.add(pair(agent.machineId,agent.sessionId));
       continue;
     }
@@ -600,7 +615,7 @@ export function assistantTrayRows(directory:Fields[], sessions:ResourceRow[], it
     if (status==='needs_you' && own.length<active.length) {
       const ownStatus=statusOf(todo,own,lookup); status=ownStatus==='not_started' ? 'working' : ownStatus;
     }
-    const nowAsks=own.map((a:TodoWorkspaceAgent) => asking.get(pair(a.machineId,a.sessionId))).filter((at:number|undefined):boolean => at!==undefined);
+    const nowAsks=own.map((a:TodoWorkspaceAgent) => taskAsking.get(pair(a.machineId,a.sessionId))).filter((at:number|undefined):boolean => at!==undefined);
     const held=todoHeldDelivery(todo);
     const ask=!todo.isDone() && !!Wire.text(todo.ask,'verdict') && !!Wire.text(todo.ask,'asked_at');
     const ownRequest=own.some((a:TodoWorkspaceAgent): boolean => userCards.has(pair(a.machineId,a.sessionId)));
@@ -643,10 +658,11 @@ export function assistantTrayRows(directory:Fields[], sessions:ResourceRow[], it
     else if (legacyWaits || held || decide || pipelineTray || canWaitListed) {
       // These entries belong to Needs You in a regular conversation. Its main supervisor only shows direct decisions,
       // its own failed starts, and cardless pipeline owner actions.
-      const needsYouSection=hubNeedsYouSection(todo) === true;
-      const needsYouInMain=needsYouSection && !belongsToOtherScope(todo, conversation);
-      const mainRoutesOut=failed ? todo.origin!==conversation : (!deliveryApproval && !directDecision && !pipelineTray && !canWaitListed && !needsYouInMain);
-      if (isMain && mainRoutesOut) {
+      const needsYouInMain=needsYouSection && !otherScope;
+      const nonDirect=!deliveryApproval && !directDecision && !pipelineTray && !canWaitListed;
+      const mainRoutesOut=failed ? scopeHome!==conversation.trim() : (nonDirect && !needsYouInMain);
+      const nonMainRoutesOut=failed ? otherScope : (nonDirect && nonDirectInOtherScope);
+      if ((isMain && mainRoutesOut) || (!isMain && nonMainRoutesOut)) {
         for (const agent of active) folded.add(pair(agent.machineId,agent.sessionId));
         continue;
       }

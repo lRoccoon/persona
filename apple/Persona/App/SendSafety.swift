@@ -19,7 +19,7 @@ struct SendRefusal: Identifiable {
 }
 
 /// The same operation can have a check-only Retry first and a send-anyway Retry later.
-nonisolated struct HeldActionTarget: Hashable, Codable {
+nonisolated struct HeldActionTarget: Hashable, Codable, Sendable {
     let session: SessionKey
     let id: String
     let manager: String?
@@ -27,7 +27,7 @@ nonisolated struct HeldActionTarget: Hashable, Codable {
     let credential: String
 }
 
-nonisolated struct HeldRetryOffer: Hashable, Codable {
+nonisolated struct HeldRetryOffer: Hashable, Codable, Sendable {
     let target: HeldActionTarget
     let instruction: String
 
@@ -38,24 +38,25 @@ nonisolated struct HeldRetryOffer: Hashable, Codable {
         self.instruction = DeviceCredentialTrade.fingerprint(message.error ?? "")
     }
 
-    private static let name = "held-retry-receipts"
+    static let name = "held-retry-receipts"
 
-    static func read(in folder: URL?) -> Set<Self> {
-        let data: Data?
-        if let folder { data = try? Data(contentsOf: folder.appending(path: name)) }
-        else { data = UserDefaults.standard.data(forKey: name) }
-        return data.flatMap { try? JSONDecoder().decode(Set<Self>.self, from: $0) } ?? []
+    static func read(in folder: URL?, defaults: UserDefaults = .standard) -> Set<Self> {
+        StateCacheMigration.loadOrMigrate(
+            cacheName: name,
+            as: Set<Self>.self,
+            legacyKeys: folder == nil ? [name] : [],
+            defaults: defaults,
+            folder: folder,
+            legacyDecoder: JSON.plainDecoder
+        ) ?? []
     }
 
-    static func save(_ receipts: Set<Self>, in folder: URL?) {
-        guard let data = try? JSONEncoder().encode(receipts) else { return }
-        if let folder {
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? data.write(to: folder.appending(path: name), options: .atomic)
-        } else if receipts.isEmpty {
-            UserDefaults.standard.removeObject(forKey: name)
+    static func save(_ receipts: Set<Self>, in folder: URL?, defaults: UserDefaults = .standard) {
+        let legacy = folder == nil ? [name] : []
+        if receipts.isEmpty {
+            StateCacheMigration.remove(cacheName: name, legacyKeys: legacy, defaults: defaults, folder: folder, synchronous: folder != nil)
         } else {
-            UserDefaults.standard.set(data, forKey: name)
+            StateCacheMigration.save(receipts, cacheName: name, legacyKeys: legacy, defaults: defaults, folder: folder, synchronous: folder != nil)
         }
     }
 }

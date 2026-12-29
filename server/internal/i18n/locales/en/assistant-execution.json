@@ -3,6 +3,7 @@
   "reason_channel_unhealthy": "The channel {channel} is currently unavailable on {machine}.",
   "reason_channel_rechecking": "The last start on {machine} with \"{channel}\" failed and is being rechecked, so this message was not sent. Please send it again in a moment.",
   "reason_channel_unknown": "Channel \"{channel}\" is not known.",
+  "reason_channel_unconfigured": "No model channel is configured yet.",
   "reason_no_common_protocol": "\"{runtime}\" speaks {needs}, but channel \"{channel}\" only offers {offers}, so they can't connect.",
   "reason_model_not_offered": "Channel \"{channel}\" does not offer model {model}.",
   "reason_machine_unknown": "Computer {machine} is not known.",

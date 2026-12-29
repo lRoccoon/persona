@@ -177,6 +177,8 @@ describe("Sidebar nav_page and NavPageIcon per-assistant isolation", () => {
       if (scheme === "dark") document.documentElement.classList.add("dark");
       const { initI18n } = await import("../i18n");
       await initI18n("en");
+      const { restoreLocalEnabledNavPages } = await import("../lib/sidebar-display");
+      restoreLocalEnabledNavPages(["p:example-home/today", "p:example-brand/home"]);
       const managers = await import("../lib/manager-choice");
       managers.resetManagerChoice();
       managers.setRosterDefault("home");
@@ -215,6 +217,8 @@ describe("Sidebar nav_page and NavPageIcon per-assistant isolation", () => {
   it("fetches NavPageIcon from the owning assistant when both assistants share the same nav_icon_url", async () => {
     const { initI18n } = await import("../i18n");
     await initI18n("en");
+    const { restoreLocalEnabledNavPages } = await import("../lib/sidebar-display");
+    restoreLocalEnabledNavPages(["p:example-home/today", "p:example-brand/home"]);
     const managers = await import("../lib/manager-choice");
     managers.resetManagerChoice();
     managers.setRosterDefault("home");

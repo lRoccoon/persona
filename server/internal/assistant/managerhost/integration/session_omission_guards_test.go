@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	orphanbook "github.com/nwverse/persona/server/internal/assistant/task/orphans"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
@@ -344,20 +345,20 @@ func TestOrphanWatchFailsClosedOnIncompleteSnapshotAndReusesFallback(t *testing.
 	seedTodo("todo_alive", "worker-alive-1")
 	seedTodo("todo_gone", "worker-gone-2")
 
-	readOrphans := func() map[string]*assistant.TodoOrphan {
+	readOrphans := func() map[string]*orphanbook.Observation {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		svc.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/todos", nil))
 		var resp struct {
 			Todos []struct {
-				ID       string                `json:"id"`
-				Orphaned *assistant.TodoOrphan `json:"orphaned"`
+				ID       string                  `json:"id"`
+				Orphaned *orphanbook.Observation `json:"orphaned"`
 			} `json:"todos"`
 		}
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil {
 			t.Fatalf("GET /api/v1/todos: %d %s", rec.Code, rec.Body.String())
 		}
-		out := map[string]*assistant.TodoOrphan{}
+		out := map[string]*orphanbook.Observation{}
 		for _, item := range resp.Todos {
 			out[item.ID] = item.Orphaned
 		}
@@ -393,7 +394,7 @@ func TestOrphanWatchFailsClosedOnIncompleteSnapshotAndReusesFallback(t *testing.
 	probeMode = "one_live_one_gone"
 	probeMu.Unlock()
 	// The working and owner-check controls keep their confirmed closures throughout both gaps.
-	isClosed := func(o *assistant.TodoOrphan) bool { return o != nil && o.Reason == "closed" }
+	isClosed := func(o *orphanbook.Observation) bool { return o != nil && o.Reason() == "closed" }
 	wantReview := func(stage string, closed bool) {
 		t.Helper()
 		waitUntilCondition(t, 3*time.Second, func() bool {

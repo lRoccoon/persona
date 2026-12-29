@@ -438,6 +438,45 @@ class SplitSnapshot:
     def module(self, path, mode="references"):
         return self.parse(path, self.files[path], split=mode)
 
+    def resolve_binding(self, owner, spec, name):
+        """Canonicalize a value import in this tree, following only unambiguous exports."""
+        def direct(path, source, key):
+            if not source.startswith((".", "/src/")):
+                return ("package", source, key)
+            target = self.resolve(path, source)
+            if target:
+                return ("module" if key is None else "export", target, key)
+            local = "web" + source if source.startswith("/src/") else posixpath.join(posixpath.dirname(path), source)
+            return ("unresolved-local", posixpath.normpath(local), key)
+
+        root = direct(owner, spec, name)
+        pending = [root]
+        seen, targets = set(), set()
+        while pending:
+            edge = pending.pop()
+            if edge in seen:
+                continue
+            seen.add(edge)
+            kind, path, key = edge
+            if kind != "export":
+                targets.add(edge)
+                continue
+            module = self.module(path)
+            if key in module["forwards"]:
+                pending.append(direct(path, *module["forwards"][key]))
+            elif key in module["locals"]:
+                targets.add(edge)
+            elif key != "default":
+                for star in module["stars"]:
+                    candidate = direct(path, star, key)
+                    if candidate[0] != "export":  # Cannot inspect a package's star exports.
+                        return root
+                    pending.append(candidate)
+        if len(targets) == 1:
+            return next(iter(targets))
+        # Two ambiguous barrels can have the same path but entirely different sources.
+        return ("ambiguous", tuple(sorted(targets))) if targets else root
+
     def reaches(self, caller, target, names):
         """Follow value uses and re-exports. None denotes a module load, a set denotes a star's exclusions."""
         module = self.module(caller)
@@ -471,6 +510,58 @@ class SplitSnapshot:
         return False
 
 
+def preserves_statements(base, head, old, new, original, destination):
+    """Match removed statements in order and verify their lexical dependencies in both trees."""
+    retained = head.module(old, "code") if old in head.files else {}
+    kept = Counter(retained.get("code", ()))
+    kept_refs = dict(zip(retained.get("code", ()), retained.get("refs", ())))
+    prior_refs = {}
+    removed = []
+    for digest, refs in zip(original["code"], original["refs"]):
+        if kept[digest]:
+            kept[digest] -= 1
+            prior_refs[digest] = refs
+        else:
+            removed.append((digest, refs))
+    remaining = iter(removed)
+    pending = []
+    for digest, refs in zip(destination["code"], destination["refs"]):
+        before = next((prior for statement, prior in remaining if statement == digest), None)
+        if before is None:
+            return False
+        pending.append((new, before, refs))
+
+    # Every moved definition is already queued. Follow helpers left in the old module
+    # through their own dependencies too, checking each retained statement only once.
+    while pending:
+        owner, before, after = pending.pop()
+        if len(before) != len(after):
+            return False
+        for prior, moved in zip(before, after):
+            kind, ident, source, key = prior
+            current, name, target, alias = moved
+            if ident != name:
+                return False
+            if kind in ("import", "dynamic"):
+                if current != kind or (base.resolve_binding(old, source, key) !=
+                                       head.resolve_binding(owner, target, alias)):
+                    return False
+            elif kind == "local":
+                if current == "import" and retained:
+                    binding = head.resolve_binding(owner, target, alias)
+                    if binding[:2] != ("export", old) or retained["exported"].get(binding[2]) != [source, key]:
+                        return False
+                elif prior != moved:
+                    return False
+                elif owner == new:
+                    continue
+                if source in prior_refs:
+                    pending.append((old, prior_refs.pop(source), kept_refs[source]))
+            elif kind != current:
+                return False
+    return True
+
+
 def verbatim_split_credit(lost, gained, read, merged, touched, parse):
     """Pair one removed filter with one identical, reachable occurrence in a newly added module."""
     credit = Counter()
@@ -490,17 +581,7 @@ def verbatim_split_credit(lost, gained, read, merged, touched, parse):
         claimed = set()
         for old in sorted(sources & base.files.keys()):
             original = base.module(old, "code")
-            kept = Counter(head.module(old, "code")["code"]) if old in head.files else Counter()
-            # Skip retained statements. All destination statements must occur in order,
-            # not just share lines with the removed code.
-            removed = []
-            for statement in original["code"]:
-                if kept[statement]:
-                    kept[statement] -= 1
-                else:
-                    removed.append(statement)
-            remaining = iter(removed)
-            if not all(statement in remaining for statement in destination["code"]):
+            if not preserves_statements(base, head, old, new, original, destination):
                 continue
             # A second destination cannot claim the same original filter again.
             if old not in unclaimed:

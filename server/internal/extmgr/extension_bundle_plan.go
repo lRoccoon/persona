@@ -263,7 +263,7 @@ func (h *Manager) guardExtensionPlan(ctx context.Context, previews []*extension.
 		if claimsGitHub(pv.Manifest) && (pv.Market == "" || !githubHandoff(pv.Manifest)) {
 			return nil, extension.ErrIdentity
 		}
-		if recordingSlot.Claims(pv.Manifest) && (pv.Market == "" || !recordingSlot.Complete(pv.Manifest)) {
+		if h.breaksPackageContract(pv.Manifest, pv.Market != "") {
 			return nil, extension.ErrIdentity
 		}
 	}
@@ -303,7 +303,7 @@ func (h *Manager) guardExtensionPlan(ctx context.Context, previews []*extension.
 				return fail(i18n.Err("extension-identity.invalid"))
 			}
 		}
-		if (pv.Manifest.ID == githubwire.ID || pv.Manifest.ID == mailID || pv.Manifest.ID == recordingExtensionID) && pv.VerifiedProvenance(rec) != extension.OfficialSigned() {
+		if (pv.Manifest.ID == githubwire.ID || pv.Manifest.ID == mailID || h.packageContract(pv.Manifest.ID) != nil) && pv.VerifiedProvenance(rec) != extension.OfficialSigned() {
 			return fail(extension.ErrIdentity)
 		}
 		if !pv.VerifiedProvenance(rec).Valid() {

@@ -181,10 +181,13 @@ class SidebarPagesSettingsPageTest {
             PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(store, samplePages(), {}) }
         }
         rule.onNodeWithText("Hidden sidebar entries").assertExists()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Budget to its previous location"))
         rule.onNodeWithContentDescription("Restore Budget to its previous location").assertIsEnabled()
         // Settings is now opt-in and omittable too (#44362 / #44500).
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Settings to its previous location"))
         rule.onNodeWithContentDescription("Restore Settings to its previous location").assertIsEnabled()
         rule.onNodeWithText("unavailable").assertDoesNotExist()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Inbox to its previous location"))
         rule.onNodeWithContentDescription("Restore Inbox to its previous location").performClick()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-inbox"))
         rule.onNodeWithTag("sidebar-organizer-toggle-inbox").assertIsOff().assert(SemanticsMatcher.expectValue(
@@ -218,6 +221,7 @@ class SidebarPagesSettingsPageTest {
             PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(store, pages, {}) }
         }
         val restore = "Restore Published pages to its previous location"
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription(restore))
         rule.onNodeWithContentDescription(restore).performClick()
         rule.waitForIdle()
         assertEquals(listOf("published"), store.state.value.prefs.shown)
@@ -301,8 +305,10 @@ class SidebarPagesSettingsPageTest {
         }
         // On a v1-only hub (Synced, canEditVisibility = true, canEditEnabled = false), Restore must stay available
         // for built-in pages (including Settings and previously omitted Inbox) via device-local fallback (#44659).
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Inbox to its previous location"))
         rule.onNodeWithContentDescription("Restore Inbox to its previous location").assertIsEnabled().performClick()
         rule.waitForIdle()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Settings to its previous location"))
         rule.onNodeWithContentDescription("Restore Settings to its previous location").assertIsEnabled().performClick()
         rule.waitForIdle()
         assertEquals(listOf("inbox" to true, "settings" to true), store.enabledEdits)
@@ -379,24 +385,27 @@ class SidebarPagesSettingsPageTest {
         rule.waitForIdle()
         assertEquals(1, store.refreshes)
 
-        // Fresh default parity with Web #44362: all built-in pages (including Settings) start hidden until opted in;
-        // grouped extension Budget starts ON while ungrouped Quick Notes starts OFF ("Under More").
-        rule.onNodeWithContentDescription("Restore Inbox to its previous location").assertExists()
-        rule.onNodeWithContentDescription("Restore To-dos to its previous location").assertExists()
-        rule.onNodeWithContentDescription("Restore Settings to its previous location").assertExists()
+        // Fresh default parity with Web #44362: all sidebar pages (built-in including Settings, and extension p:*)
+        // start hidden until opted in.
+        for (label in listOf("Inbox", "To-dos", "Quick Notes", "Budget", "Settings")) {
+            rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore $label to its previous location"))
+            rule.onNodeWithContentDescription("Restore $label to its previous location").assertExists()
+        }
         rule.onAllNodesWithTag("sidebar-organizer-row-inbox").assertCountEquals(0)
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:ext/ungrouped"))
-        rule.onNodeWithTag("sidebar-organizer-toggle-p:ext/ungrouped").assertIsOff()
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:fin/budget"))
-        rule.onNodeWithTag("sidebar-organizer-toggle-p:fin/budget").assertIsOn()
+        rule.onAllNodesWithTag("sidebar-organizer-row-p:ext/ungrouped").assertCountEquals(0)
+        rule.onAllNodesWithTag("sidebar-organizer-row-p:fin/budget").assertCountEquals(0)
 
-        // Opt in Inbox, To-dos, and Settings on demand.
-        for (label in listOf("Inbox", "To-dos", "Settings")) {
+        // Opt in Inbox, To-dos, extension pages, and Settings on demand.
+        for (label in listOf("Inbox", "To-dos", "Quick Notes", "Budget", "Settings")) {
             rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore $label to its previous location"))
             rule.onNodeWithContentDescription("Restore $label to its previous location").performClick()
             rule.waitForIdle()
         }
-        assertEquals(listOf("inbox", "todos", "settings"), store.state.value.sidebarEnabled)
+        assertEquals(listOf("inbox", "todos", "p:ext/ungrouped", "p:fin/budget", "settings"), store.state.value.sidebarEnabled)
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:ext/ungrouped"))
+        rule.onNodeWithTag("sidebar-organizer-toggle-p:ext/ungrouped").assertIsOn()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:fin/budget"))
+        rule.onNodeWithTag("sidebar-organizer-toggle-p:fin/budget").assertIsOn()
 
         // Newly enabled Settings is shown in list and has group picker + Hide button available.
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-settings"))
@@ -442,8 +451,62 @@ class SidebarPagesSettingsPageTest {
         assertTrue(store.state.value.sidebarEnabled.isEmpty())
         assertTrue(store.state.value.sidebarOmitted.isEmpty())
         rule.onAllNodesWithTag("sidebar-organizer-row-settings").assertCountEquals(0)
+        rule.onAllNodesWithTag("sidebar-organizer-row-p:fin/budget").assertCountEquals(0)
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Budget to its previous location"))
+        rule.onNodeWithContentDescription("Restore Budget to its previous location").assertExists()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Settings to its previous location"))
         rule.onNodeWithContentDescription("Restore Settings to its previous location").assertExists()
+    }
+
+    @Test fun extensionPagesUseUnifiedEnableUnderV2AndOmitUnderLegacyV1() {
+        val v2Store = FakeStore(
+            SidebarNavigationState(
+                sidebarOmitted = listOf("p:fin/budget"),
+                syncStatus = NavigationSyncStatus.Synced,
+                sidebarVisibilityAvailable = true,
+                sidebarVisibilityV2Available = true,
+            ),
+        )
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(v2Store, samplePages(), {}) }
+        }
+        // Under v2, restoring an omitted extension page enables it, clears sidebar_omitted, and shows it.
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Budget to its previous location"))
+        rule.onNodeWithContentDescription("Restore Budget to its previous location").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("p:fin/budget" to true), v2Store.enabledEdits)
+        assertEquals(listOf("p:fin/budget" to false), v2Store.visibilityEdits)
+        assertEquals(listOf("p:fin/budget"), v2Store.state.value.prefs.shown)
+        // Hiding it again disables via sidebar_enabled without adding to sidebar_omitted.
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:fin/budget"))
+        rule.onNodeWithContentDescription("Hide Budget from the sidebar and More").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("p:fin/budget" to true, "p:fin/budget" to false), v2Store.enabledEdits)
+        assertEquals(listOf("p:fin/budget" to false), v2Store.visibilityEdits)
+    }
+
+    @Test fun legacyV1HubKeepsExtensionsVisibleAndUsesOmitForHideAndRestore() {
+        val v1Store = FakeStore(
+            SidebarNavigationState(
+                syncStatus = NavigationSyncStatus.Synced,
+                sidebarVisibilityAvailable = true,
+                sidebarVisibilityV2Available = false,
+                legacySidebar = true,
+            ),
+        )
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) { SidebarPagesSettingsPage(v1Store, samplePages(), {}) }
+        }
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sidebar-organizer-row-p:fin/budget"))
+        rule.onNodeWithContentDescription("Hide Budget from the sidebar and More").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("p:fin/budget" to true), v1Store.visibilityEdits)
+        assertTrue(v1Store.enabledEdits.isEmpty())
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Restore Budget to its previous location"))
+        rule.onNodeWithContentDescription("Restore Budget to its previous location").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("p:fin/budget" to true, "p:fin/budget" to false), v1Store.visibilityEdits)
+        assertTrue(v1Store.enabledEdits.isEmpty())
     }
 
     @Test fun organizerReorderKeepsThePositionOfARestoredPage() {
@@ -616,7 +679,7 @@ class SidebarPagesSettingsPageTest {
                 sidebarOmitted = listOf("inbox"),
                 syncStatus = NavigationSyncStatus.Synced,
                 sidebarVisibilityAvailable = true,
-                sidebarEnabled = listOf("todos", "routines", "settings"),
+                sidebarEnabled = listOf("todos", "routines", "p:ext/ungrouped", "p:fin/budget", "settings"),
                 sidebarVisibilityV2Available = true,
             ),
         )

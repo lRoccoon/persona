@@ -29,18 +29,23 @@ import { tr, trError } from '../design/Strings';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { ClientModel } from '../models/ClientModel';
+import { DeviceLook, deviceLook } from '../models/DeviceLook';
 import { settingsV2StateStore } from '../models/SettingsV2State';
 import { toastCenter } from '../models/ToastCenter';
 import { Haptics } from '../platform/Haptics';
 import { HttpFailure } from '../platform/HubTransport';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+import { PhoneChatsLabPreview } from './settings/PhoneFirstTrialViews';
 
 @ComponentV2
 export struct LabsSettingsPage {
   @Require @Param model: ClientModel;
   @Param active: boolean = true;
+  @Param look: DeviceLook | undefined = undefined;
+  @Param onPhoneChatsToggle: ((enabled: boolean) => Promise<boolean>) | undefined = undefined;
 
   @Local private env: NativeEnvironment = nativeEnvironment;
+  @Local private phoneChatsSaving: boolean = false;
   @Local private loading: boolean = false;
   @Local private loadError: string = '';
   @Local private quietHoursDraft: string = '';
@@ -557,6 +562,76 @@ export struct LabsSettingsPage {
     .width('100%')
   }
 
+  @Builder phoneChatsTrialSection() {
+    ListItem() {
+      Column({ space: 0 }) {
+        PersonaSectionLabel({ text: tr('labs_this_device_title') })
+        Column({ space: 0 }) {
+          Row({ space: Tokens.spaceM }) {
+            Column({ space: Tokens.spaceXxs }) {
+              Text(tr('labs_phone_chats_title'))
+                .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('cardTitle'))
+                .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+                .fontWeight(600)
+                .fontColor(Colors.ink)
+              Text(tr('labs_phone_chats_hint'))
+                .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.secondary)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: (this.look || deviceLook).phoneChatsEnabled })
+              .selectedColor(Colors.positive)
+              .enabled(!this.phoneChatsSaving)
+              .accessibilityText(tr('labs_phone_chats_title'))
+              .onChange((isOn: boolean) => {
+                const targetLook = this.look || deviceLook;
+                if (!this.mounted || this.phoneChatsSaving || isOn === targetLook.phoneChatsEnabled) return;
+                Haptics.selection();
+                this.phoneChatsSaving = true;
+                const work = this.onPhoneChatsToggle
+                  ? this.onPhoneChatsToggle(isOn)
+                  : targetLook.setPhoneChatsEnabled(isOn);
+                work.then((ok: boolean) => {
+                  if (!this.mounted) return;
+                  if (!ok) toastCenter.error(tr('failed'));
+                }).catch(() => {
+                  if (this.mounted) toastCenter.error(tr('failed'));
+                }).finally(() => {
+                  if (this.mounted) this.phoneChatsSaving = false;
+                });
+              })
+              .id('settings.labs.phone_chats')
+          }
+          .width('100%')
+          .constraintSize({ minHeight: Tokens.controlBar })
+          .padding(Tokens.spaceL)
+
+          PhoneChatsLabPreview({ enabled: (this.look || deviceLook).phoneChatsEnabled })
+
+          Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.spaceL })
+          Column({ space: Tokens.spaceS }) {
+            this.detailLine(tr('labs_scope_label'), tr('labs_phone_chats_scope'))
+            this.detailLine(tr('labs_activation_label'), tr('labs_phone_chats_activation'))
+            this.detailLine(tr('labs_rollback_label'), tr('labs_phone_chats_rollback'))
+          }
+          .width('100%')
+          .padding(Tokens.spaceL)
+        }
+        .width('100%')
+        .backgroundColor(Colors.surface)
+        .borderRadius(PhoneStyle.cardRadius)
+        .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: PhoneStyle.cardRadius })
+        .shadow(PhoneStyle.cardElevation(this.env.dark))
+      }
+      .width('100%')
+    }
+  }
+
   build() {
     List({ space: Tokens.spaceL }) {
       ListItem() {
@@ -569,6 +644,8 @@ export struct LabsSettingsPage {
           .width('100%')
           .padding({ left: Tokens.spaceXs, right: Tokens.spaceXs })
       }
+
+      this.phoneChatsTrialSection()
 
       if (this.model.timelineHighlightsConflict ||
         this.model.intelligentUIV1Conflict || this.model.visualAnswersDensityConflict || this.model.collaborationRolesConflict) {

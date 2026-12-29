@@ -728,7 +728,7 @@ func collectSelfCheckInstructionBloat(ctx context.Context, s *Service) *assistan
 		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor || inactiveSet[id] {
 			continue
 		}
-		d, exists, loaded := s.directionSnapshot(ctx, id)
+		d, exists, loaded := s.directions().Snapshot(ctx, id)
 		if !loaded {
 			directionsUnknown = true
 			continue

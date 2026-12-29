@@ -359,7 +359,7 @@ See [Android guidance](../android/CLAUDE.md), [Space Pro guidance](../android/sp
 
 ### HarmonyOS
 
-See the [build guide](../harmony/README.md) and [historical design preview](archive/harmony/prototype.html).
+See [HarmonyOS guidance](../harmony/CLAUDE.md), the [build guide](../harmony/README.md) and [historical design preview](archive/harmony/prototype.html).
 
 - [`docs/harmony/harmony.md`](harmony/harmony.md) Native app, architecture and verification
 - [`docs/harmony/device-validation.md`](harmony/device-validation.md) Device setup and physical validation

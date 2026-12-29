@@ -279,7 +279,7 @@ func (s *Service) tracksChanged() { s.invalidateTracks("", "") }
 func (s *Service) invalidateTracks(slug, kind string) {
 	s.prefs.profileFlight.Invalidate()
 	s.directionTreeSoon()
-	s.directions.seats.Invalidate()
+	s.directions().SeatsChanged()
 	r := &s.trackReg
 	r.mu.Lock()
 	r.list = nil

@@ -100,11 +100,11 @@ func newRecordingHub(t *testing.T) *recordingHub {
 	opts := extmgr.Options{
 		Dir: filepath.Join(dir, "m"), Config: &extmgr.Config{Listen: ":18660", Token: "test"}, Modules: moduleswitch.Off(off...),
 		Lang: func() i18n.Lang { return i18n.En }, Logf: logf,
-		RecordingBridge: svc.RecordingBridge, RecordingRuntime: svc.RecordingRuntime(),
+		RecordingBridge:  svc.RecordingBridge,
 		RecordingCapture: func() any { return svc.RecordingCapture() },
 	}
 	var manager *extmgr.Manager
-	opts.Runtime = managerhost.NewRecordingRuntime(opts, func() *extmgr.Manager { return manager })
+	managerhost.AttachRecording(&opts, svc.RecordingRuntime(), func() *extmgr.Manager { return manager })
 	manager = extmgr.New(opts)
 	svc.SetExtensions(manager)
 	h.ext = manager

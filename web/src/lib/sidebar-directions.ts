@@ -156,8 +156,9 @@ export function indexSessionActivityMs(sessions: readonly Session[]): ReadonlyMa
 }
 
 /**
- * Computes a Direction's latest activity timestamp (epoch ms) across its own session
- * (conversation or external agent) and its active subtree (filed sessions and task agents).
+ * Computes a pinned/direction entry's latest activity timestamp (epoch ms) across its own session
+ * (conversation or external agent) and its active subtree (filed sessions and task agents, for both
+ * directions and pinned ordinary conversations).
  */
 export function directionActivityTimeMs(
   entry: SidebarDirectionEntry,
@@ -171,7 +172,9 @@ export function directionActivityTimeMs(
   if (entry.external?.machine_id && entry.external?.session_id) {
     consider(sessionActivityMs.get(sessionRefKey(entry.external.machine_id, entry.external.session_id)) ?? 0);
   }
-  const node = directionTree?.directions.find((d) => d.id === entry.id && !d.secretary);
+  const node =
+    directionTree?.directions.find((d) => d.id === entry.id && !d.secretary) ??
+    directionTree?.conversations?.find((d) => d.id === entry.id && !d.secretary);
   if (node) {
     for (const filed of node.sessions ?? []) {
       if (filed.at) consider(timeMs(filed.at));

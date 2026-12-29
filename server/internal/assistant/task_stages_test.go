@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -183,12 +184,10 @@ func TestTaskStagePlanFollowsAgent(t *testing.T) {
 				}
 			}
 			ix := proto.Interaction{ID: "moving_plan", MachineID: "box", SessionID: "s1", Kind: proto.IxPlan}
-			s.fleet.mu.Lock()
-			s.fleet.interactions = map[string]*pending{ix.ID: {ix: ix}}
+			pendCard(s, cardbooktest.Card{Ix: ix})
 			if remaining {
-				s.fleet.interactions["remaining_plan"] = &pending{ix: proto.Interaction{ID: "remaining_plan", MachineID: "box", SessionID: "s2", Kind: proto.IxPlan}}
+				pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "remaining_plan", MachineID: "box", SessionID: "s2", Kind: proto.IxPlan}})
 			}
-			s.fleet.mu.Unlock()
 			s.taskPlanApproval()
 			if got := todoNow(s, old.ID).Stage; got != "plan" {
 				t.Fatalf("original stage = %s", got)
@@ -224,17 +223,13 @@ func TestTaskStagePendingPlan(t *testing.T) {
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	// A permission or question is not evidence of a plan waiting for approval.
 	ix := proto.Interaction{ID: "plan_stage", MachineID: "box", SessionID: "s1", Kind: proto.IxPermission}
-	s.fleet.mu.Lock()
-	s.fleet.interactions = map[string]*pending{ix.ID: {ix: ix}}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix})
 	s.taskPlanApproval()
 	if todoNow(s, todo.ID).Stage != "develop" {
 		t.Fatal("permission guessed as plan")
 	}
 	ix.Kind = proto.IxPlan
-	s.fleet.mu.Lock()
-	s.fleet.interactions[ix.ID].ix = ix
-	s.fleet.mu.Unlock()
+	cardbooktest.Change(t, &s.fleet.cards, ix.ID, func(was *proto.Interaction) { *was = ix })
 	s.InteractionRaised(ctx, InteractionRaised{Interaction: ix})
 	if got := todoNow(s, todo.ID); got.Stage != "plan" {
 		t.Fatalf("pending plan stage = %s", got.Stage)

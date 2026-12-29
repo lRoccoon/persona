@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentpick"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
@@ -33,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
@@ -81,7 +83,7 @@ func (s *Service) canReviewLedger(ctx context.Context, self string, t Todo, v *S
 	}
 	sup := v.Supervisor
 	if s.supervisionRoleOf(ctx, sup).IsLeader() {
-		if d, _, loaded := s.directionSnapshot(ctx, sup); loaded && d.Outside != nil {
+		if d, _, loaded := s.directions().Snapshot(ctx, sup); loaded && d.Outside != nil {
 			// Legacy reporting-only assignments have no reviewer conversation; their reminders already go to main.
 			return isMain
 		}
@@ -175,7 +177,7 @@ type taskReviewCall struct {
 // checkTaskReviewParkAdmission: the stricter supervisor-park gates on read evidence (never nil); a linked card the owner
 // has (verifyParkInteraction) is the wait itself. Agent wait_until and old evidence skip it; running turns are refused.
 func (s *Service) checkTaskReviewParkAdmission(ctx context.Context, t Todo, p Parked, connections taskapp.ParkConnections) error {
-	c, held := s.fleet.cardView(p.Evidence.InteractionID)
+	c, held := s.fleet.cards.View(p.Evidence.InteractionID)
 	ownerHasCard := p.Evidence.NextActor == "owner" && held && c.Told() && !c.Claimed()
 	if err := parkwatch.Admission(p.Evidence.NextActor, p.ownerDate || parkEvidenceHasExternalObject(p.Evidence), ownerHasCard); err != nil {
 		return err
@@ -1358,12 +1360,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	s.forgetSupervisePendingPrefix(extPrefix)
 	b.mu.Unlock()
 	if verdict == reviewAccepted || verdict == reviewCancelled {
-		s.recordTurnDirective(ctx, t.ID, reviewedAt)
-		_ = s.retractSupervisedTurnSignals(ctx, t.ID, reviewedAt, true)
+		s.recordTurnDirective(ctx, t.ID, supervisequeue.TurnAgent{}, reviewedAt) // a verdict is on the whole task
+		_ = s.retractSupervisedTurnSignals(ctx, t.ID, supervisequeue.DirectiveRetraction(supervisequeue.TurnAgent{}, reviewedAt))
 	} else if verdict == reviewRework {
 		// Retract pre-review queued/pending signals at review time without stamping a future
 		// directive cutoff until the supervisor dispatches an actual instruction via agent_send.
-		_ = s.retractSupervisedTurnSignals(ctx, t.ID, reviewedAt, true)
+		_ = s.retractSupervisedTurnSignals(ctx, t.ID, supervisequeue.DirectiveRetraction(supervisequeue.TurnAgent{}, reviewedAt))
 	}
 	dismissFor := self
 	if verdict == reviewAccepted || verdict == reviewCancelled {
@@ -2285,7 +2287,7 @@ func settleCancelledTask(ctx context.Context, s *Service, t Todo, self, note str
 	}
 	s.todos.mu.RUnlock()
 	var pending []supervisepure.PendingCardView
-	for _, v := range s.fleet.activeCardViews() {
+	for _, v := range s.fleet.cards.Views() {
 		ix := v.Ix()
 		pending = append(pending, supervisepure.NewPendingCardView(ix.ID, s.canonical(ix.MachineID), ix.SessionID, ix.Kind, v.RouteTodo(), v.RouteWork(), v.Claimed(), ix.Private, v.Routed(), v.Told()))
 	}
@@ -2295,7 +2297,7 @@ func settleCancelledTask(ctx context.Context, s *Service, t Todo, self, note str
 		func(id string, res proto.Resolution) bool {
 			err := s.resolveRemembered(id, res, false)
 			var answered *answeredJustNow
-			if err != nil && !errors.Is(err, errNotPending) && !errors.As(err, &answered) {
+			if err != nil && !errors.Is(err, cardanswer.ErrNotPending) && !errors.As(err, &answered) {
 				s.logf("task %s: settle pending card %s on cancel: %v", t.ID, id, err)
 			}
 			return err == nil

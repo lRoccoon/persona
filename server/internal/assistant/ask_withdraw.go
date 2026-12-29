@@ -7,9 +7,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"time"
 
-	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
-	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,25 +26,11 @@ func (qs *questions) recordTerminalLocked(ix proto.Interaction, status, reason s
 	qs.cards.End(ix.ID, status == "cancelled" && (reason != "" || q != nil && q.withdrawn), time.Now())
 }
 
-func isOwnerEngagedLocked(a *approvaldurable.Prepared) bool {
-	return a.Attempt != nil || a.Paused || a.TurnActive || a.QuestionSeq > a.AnsweredSeq || a.AcceptedSeq > a.AnsweredSeq || len(a.ChannelRuns) > 0
-}
-
 func physicalCallerOf(ctx context.Context, machine, session string) (string, string) {
 	if c, ok := ctx.Value(logicalAuthenticatedKey{}).(logicalAuthenticated); ok && c.Machine == machine && c.Session == session {
 		return c.PhysicalMachine, c.PhysicalSession
 	}
 	return machine, session
-}
-
-func (s *Service) hasActiveClarificationReplacement(id, replacement string) bool {
-	if id == "" || replacement == "" {
-		return false
-	}
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id]
-	return p != nil && p.prepared != nil && p.prepared.Clarified && p.prepared.QuestionSeq > 0 && !p.claimed && !p.prepared.Terminal && p.prepared.Op.Replacement == replacement
 }
 
 func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
@@ -72,7 +57,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 		q.withdrawn, q.withdrawnReason = true, reason
 		ix, later := q.ix, q.later
 		s.questions.mu.Unlock()
-		return approvaldurable.RunQuestionWithdraw(ctx, ix, cardpolicy.SafeInteractionSummary(ix), later, reason, errNotPending, s.resolve, s.endedStatus,
+		return approvaldurable.RunQuestionWithdraw(ctx, ix, cardpolicy.SafeInteractionSummary(ix), later, reason, cardanswer.ErrNotPending, s.resolve, s.endedStatus,
 			func(ended string) {
 				s.questions.mu.Lock()
 				q.withdrawn, q.withdrawnReason = false, ""
@@ -110,7 +95,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 		if approvaldurable.MessageSendOwnCard(ix) {
 			return s.withdrawMessageSend(ctx, machine, self, id, reason)
 		}
-		return approvaldurable.WithdrawPendingAskCard(ctx, ix, machine, self, cardpolicy.SafeInteractionSummary(ix), reason, errNotPending, s.resolve, s.endedStatus, s.recordTerminalAsk)
+		return approvaldurable.WithdrawPendingAskCard(ctx, ix, machine, self, cardpolicy.SafeInteractionSummary(ix), reason, cardanswer.ErrNotPending, s.resolve, s.endedStatus, s.recordTerminalAsk)
 	}
 	out, routeMsg, err := s.approvalDurable().LookupNonLiveWithdraw(ctx, id, machine, self, hasTerm, origin, session, status, why)
 	if routeMsg {
@@ -137,7 +122,7 @@ func (s *Service) deliverWithdrawnQuestion(q *question, ix proto.Interaction, ca
 
 func (s *Service) withdrawOneShotMessageSend(ctx context.Context, machine, self string, qIx proto.Interaction, q *question, reason string) (string, error) {
 	physM, physS := physicalCallerOf(ctx, machine, self)
-	return s.approvalDurable().WithdrawOneShotMessageSend(ctx, qIx, physM, physS, reason, s.physicalAliases, errNotPending,
+	return s.approvalDurable().WithdrawOneShotMessageSend(ctx, qIx, physM, physS, reason, s.physicalAliases, cardanswer.ErrNotPending,
 		func() (string, string) {
 			s.questions.mu.Lock()
 			defer s.questions.mu.Unlock()
@@ -162,72 +147,15 @@ func (s *Service) recordTerminalAsk(ix proto.Interaction, status, reason string)
 
 func (s *Service) withdrawMessageSend(ctx context.Context, machine, self, id, reason string) (string, error) {
 	physM, physS := physicalCallerOf(ctx, machine, self)
-	release := approvaldurable.Once(s.lockInteractionAdmission(id))
+	release := approvaldurable.Once(s.fleet.admissions.Lock(id))
 	defer release()
 	var livePtr *proto.Interaction
 	if liveIx, ok := s.pendingIx(id); ok {
 		livePtr = &liveIx
 	}
-	return s.approvalDurable().WithdrawMessageSend(ctx, id, physM, physS, reason, s.physicalAliases, livePtr, release, func() (string, proto.Interaction, bool, <-chan struct{}, func(), func()) {
-		s.fleet.mu.Lock()
-		p := s.fleet.interactions[id]
-		if p == nil || p.prepared == nil {
-			s.fleet.mu.Unlock()
-			return "none", proto.Interaction{}, false, nil, nil, nil
-		}
-		a := p.prepared
-		if a.Terminal || p.claimed {
-			done := p.resolved
-			s.fleet.mu.Unlock()
-			return "settled", p.ix, a.Durable != nil, done, nil, nil
-		}
-		if a.Attempt != nil && a.Attempt.ClientMsgID == "" && a.Attempt.Text == "" {
-			wait := a.Attempt.Done
-			s.fleet.mu.Unlock()
-			return "wait", p.ix, a.Durable != nil, wait, nil, nil
-		}
-		if isOwnerEngagedLocked(a) {
-			s.fleet.mu.Unlock()
-			return "owner_engaged", p.ix, a.Durable != nil, nil, nil, nil
-		}
-		fence := &approvaldurable.ClarifyAttempt{Done: make(chan struct{})}
-		a.Attempt = fence
-		ix, hasDurable := p.ix, a.Durable != nil
-		s.fleet.mu.Unlock()
-		return "fenced", ix, hasDurable, nil,
-			func() { s.commitWithdrawnPrepared(p, fence, reason) },
-			func() {
-				s.fleet.mu.Lock()
-				if a.Attempt == fence {
-					a.Attempt = nil
-				}
-				close(fence.Done)
-				s.fleet.mu.Unlock()
-			}
-	}, s.approvalJournalAborted, func(ix proto.Interaction, r proto.Resolution) {
+	return s.approvalDurable().WithdrawMessageSend(ctx, id, physM, physS, reason, s.physicalAliases, livePtr, release, resolvePortFor(s), s.approvalJournalAborted, func(ix proto.Interaction, r proto.Resolution) {
 		s.channelsEnded(ix, &r)
 		s.cardBurstTracker().OnResolved(s.cardBurstScope(context.Background(), ix), ix, r, "cancelled")
 		s.interactionResolvedSoon(context.Background(), InteractionResolved{Interaction: ix, Resolution: r, Status: "cancelled"})
 	})
-}
-
-func (s *Service) commitWithdrawnPrepared(p *pending, fence *approvaldurable.ClarifyAttempt, reason string) {
-	s.fleet.mu.Lock()
-	a := p.prepared
-	if a.Attempt == fence {
-		a.Attempt = nil
-	}
-	r := proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn}
-	a.Terminal, p.claimed = true, true
-	a.FinalStatus, a.ReportStatus, p.endedBy = "cancelled", "cancelled", db.EndedByWithdrawn
-	p.resolution, a.Result = &r, r
-	a.Outcome = approvalops.Outcome{Text: approvaldurable.WithdrawnPreparedOutcomeText(p.ix.ID, reason)}
-	a.TerminalErr = approvaldurable.TerminalNoticeFor(p.ix, "cancelled", r, nil)
-	stopPreparedTimersLocked(a)
-	if p.resolved == nil {
-		p.resolved = make(chan struct{})
-	}
-	close(fence.Done)
-	s.fleet.mu.Unlock()
-	_ = resolveFlow.FinishPrepared(resolvePortFor(s), p, "cancelled")
 }

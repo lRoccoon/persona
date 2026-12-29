@@ -212,49 +212,6 @@ func TestRapidJournalBookPersistenceAtomicity(t *testing.T) {
 	})
 }
 
-// TestRapidPauseResumeClockBounds verifies that pause/resume under arbitrary
-// forward and backward wall-clock jumps keeps PausedTotal monotonic non-negative
-// and never inflates the cumulative pause budget.
-func TestRapidPauseResumeClockBounds(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		base := time.Unix(1_700_000_000, 0).UTC()
-		window := time.Duration(rapid.Int64Range(1, 300).Draw(t, "windowSec")) * time.Second
-		budget := time.Duration(rapid.Int64Range(1, 600).Draw(t, "budgetSec")) * time.Second
-		a := &Prepared{DecisionDeadline: base.Add(window), Remaining: window}
-		now := base
-		prevPausedTotal := time.Duration(0)
-
-		cycles := rapid.IntRange(1, 8).Draw(t, "cycles")
-		for i := 0; i < cycles; i++ {
-			stepBefore := time.Duration(rapid.Int64Range(-120, 120).Draw(t, "stepBeforeSec")) * time.Second
-			now = now.Add(stepBefore)
-			deadline, ok := a.PauseLocked(time.Time{}, now, budget)
-			if !ok {
-				t.Fatalf("cycle %d: expected PauseLocked to succeed", i)
-			}
-			if a.Remaining < 0 {
-				t.Fatalf("cycle %d: negative remaining %v", i, a.Remaining)
-			}
-			if deadline.After(now.Add(budget)) {
-				t.Fatalf("cycle %d: pause deadline %v exceeded now+budget %v", i, deadline, now.Add(budget))
-			}
-
-			// Allow negative deltas to model NTP/wall-clock rollback during pause.
-			pauseDelta := time.Duration(rapid.Int64Range(-300, 300).Draw(t, "pauseDeltaSec")) * time.Second
-			resumeNow := now.Add(pauseDelta)
-			if _, ok := a.ResumeLocked(resumeNow, func(uint64) {}); !ok {
-				t.Fatalf("cycle %d: expected ResumeLocked to succeed", i)
-			}
-			a.StopTimersLocked()
-			if a.PausedTotal < 0 || a.PausedTotal < prevPausedTotal {
-				t.Fatalf("cycle %d: PausedTotal regressed from %v to %v (delta=%v)", i, prevPausedTotal, a.PausedTotal, pauseDelta)
-			}
-			prevPausedTotal = a.PausedTotal
-			now = resumeNow
-		}
-	})
-}
-
 // TestRapidWakeKeyCollisionFreedomAndMalformedFactSafety checks collision freedom
 // of CanonicalTargetKeyForWake across arbitrary pipe-containing tokens, order
 // independence, and fail-closed parsing of malformed SendFact LetThrough payloads.

@@ -17,7 +17,7 @@ import type {
 import { enc } from "./api";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
-import { foldedState, homeSessionKey, sessionKey } from "./child-sessions";
+import { foldedState, homeSessionKey, isFoldedIn, rowKey, sessionKey } from "./child-sessions";
 import { foldRows } from "./folded-rows";
 import { todoSessionOrder, splitAgentSessions, type AgentGroup, type AgentMutes } from "./agent-groups";
 import { supervisorHeld } from "./supervisor-held";
@@ -1328,14 +1328,15 @@ export function dockAgents(sessions: Session[], todos: Todo[], conversation: str
   for (const t of todos) {
     // a Core summary row carries no origin: it is a task all the same, and its Agents fold under its row
     if (!t.origin && t.phase === undefined) manual.add(t.id);
-    else if (!t.done_at) for (const a of t.agents ?? []) if (!a.released_at) taskAgents.add(sessionKey(a.machine_id, a.session_id));
+    else if (!t.done_at) for (const a of t.agents ?? []) if (!a.released_at) taskAgents.add(rowKey(a.machine_id, a.session_id));
   }
   const out: DockAgent[] = [];
   for (const s of sessions) {
     if (s.assistant) continue;
     const state = activityOf(s);
     if (state !== "needs_you" && state !== "working") continue;
-    if (taskAgents.has(sessionKey(s.machine_id, s.session_id))) continue;
+    if (taskAgents.has(rowKey(s.machine_id, s.session_id))) continue;
+    if (!s.view?.counted && isFoldedIn(s, taskAgents)) continue;
     if (s.todo && !manual.has(s.todo.id)) continue;
     out.push({ session: s, state });
   }

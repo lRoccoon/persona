@@ -14,6 +14,7 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ get matches() { return query === "(max-width: 1023px)" && screen.narrow; }, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 import { t } from "../i18n";
+import { noteArchived, noteArchivedList } from "../lib/agent-archive-state";
 import { resetDirectionNames } from "../lib/direction-names";
 import { DIRECTION_SESSIONS_FEATURE, resetDirectionSessions } from "../lib/direction-sessions";
 import { refreshDirectionTree, resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
@@ -74,6 +75,7 @@ const mainChatRow = () => host.querySelector<HTMLAnchorElement>("[data-main-chat
 
 beforeEach(() => {
   localStorage.clear();
+  noteArchivedList([]);
   writeSidebarDerivedNav(false);
   screen.narrow = false;
   leaders = ["lead-a", "lead-b"];
@@ -173,6 +175,43 @@ describe("the 常驻 rows' disclosure", () => {
     expect(queued?.textContent).toContain("Write tests");
     expect(queued?.querySelector("[data-task-state]")?.textContent).toBe("进行中");
     expect(queued?.querySelector("a")).toBeNull();
+  });
+
+  it("drops archived linked agents immediately instead of rendering ghost stand-in rows, promoting live children", async () => {
+    await renderSidebar();
+    act(() => disclosure("lead-a").click());
+    await flush();
+    const open = direction("lead-a")!;
+    expect([...open.querySelectorAll<HTMLAnchorElement>("[data-conversation-agent]")].map((a) => a.getAttribute("href"))).toEqual([
+      "/s/mac/s1",
+      "/s/mac/s2",
+    ]);
+
+    // Archiving parent s1 removes s1 immediately while keeping its live spawned child s2 visible.
+    act(() => {
+      noteArchived({ machine_id: "mac", session_id: "s1", title: "Review checkout", cwd: "", status: "idle", state: "idle" }, true);
+    });
+    await flush();
+    expect([...open.querySelectorAll<HTMLAnchorElement>("[data-conversation-agent]")].map((a) => a.getAttribute("href"))).toEqual([
+      "/s/mac/s2",
+    ]);
+
+    // Archiving s2 as well leaves no ghost agent rows; the open needs_you task falls back to its non-agent row.
+    act(() => {
+      noteArchived({ machine_id: "mac", session_id: "s2", title: "Check metrics", cwd: "", status: "idle", state: "idle" }, true);
+    });
+    await flush();
+    expect([...open.querySelectorAll<HTMLAnchorElement>("[data-conversation-agent]")]).toHaveLength(0);
+    expect(open.querySelector('[data-direction-queued-task="t-ask"]')).not.toBeNull();
+
+    // Unarchiving s1 restores its row immediately.
+    act(() => {
+      noteArchived({ machine_id: "mac", session_id: "s1", title: "Review checkout", cwd: "", status: "idle", state: "idle" }, false);
+    });
+    await flush();
+    expect([...open.querySelectorAll<HTMLAnchorElement>("[data-conversation-agent]")].map((a) => a.getAttribute("href"))).toEqual([
+      "/s/mac/s1",
+    ]);
   });
 
   it("stays folded while one of its agents is open, and leaves that agent's row and highlight to the Agents list", async () => {

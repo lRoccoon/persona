@@ -307,7 +307,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{"node.info", "engine.use", proto.MethodDebugTraceQuery, nodeproto.MethodStopLossSync}, OnLimit: rpc.LogLimit("node:"+m.cfg.ID, m.d.logf)}
 	peer.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
 	peer.Cancels = map[string]bool{proto.MethodModelHTTP: true, proto.MethodModelRun: true, proto.MethodRoutineCheck: true, proto.MethodScheduledScript: true,
-		"file.copy": true, "file.zip": true, nodeproto.StopIfIdle: true, nodeproto.RetireGuarded: true, nodeproto.SessionClose: true, nodeproto.SessionArchiveGuarded: true, "usage.windows.refresh": true}
+		assistantwire.DeviceLaunchersCheck: true, "file.copy": true, "file.zip": true, nodeproto.StopIfIdle: true, nodeproto.RetireGuarded: true, nodeproto.SessionClose: true, nodeproto.SessionArchiveGuarded: true, "usage.windows.refresh": true}
 	for _, rm := range devicewire.ReadCallMethods() {
 		peer.Cancels[rm] = true
 	}

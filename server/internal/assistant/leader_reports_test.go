@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/directionidle"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -370,15 +371,10 @@ func TestDirectionIdleLeaderReportsSmoke(t *testing.T) {
 			mustDo(t, e.s.archive().SaveBeside(context.Background(), archive.NewEntry("server", "conv_lead_a", time.Now(), titleByUser), nil, func(map[string]any) error { return nil }))
 		}},
 		{"ended", func(t *testing.T, e *todoEventEnv, now time.Time) {
-			b := &e.s.directions
-			b.mu.Lock()
-			if e.s.directionsLocked(context.Background()) {
+			editDirections(t, e.s, func(m map[string]*directionowner.Direction) {
 				end := now.Add(-time.Hour)
-				if d := b.m["conv_lead_a"]; d != nil {
-					d.EndedAt = &end
-				}
-			}
-			b.mu.Unlock()
+				m["conv_lead_a"].EndedAt = &end
+			})
 		}},
 		{"fresh each run follow-up blocks", func(t *testing.T, e *todoEventEnv, _ time.Time) {
 			task := schedule.Task{ID: "fu-fresh", Title: "fu", Prompt: "p", Repeat: schedule.RepeatOnce,

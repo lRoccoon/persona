@@ -144,6 +144,23 @@ type Connector struct {
 	rules    string
 	filter   InboxFilter // filter.go: the repositories and kinds the inbox takes
 	hubFetch func(ctx context.Context, machine, host string) (string, error)
+
+	// gate admits background work (Watch polls, Run's sign-in check and cursor migration); nil admits all.
+	gate connector.WorkGate
+}
+
+// WithWorkGate shares the program's package-replacement drain gate with the connector's background loops. It must
+// be called before Run and Watch start.
+func (c *Connector) WithWorkGate(g connector.WorkGate) {
+	c.gate = g
+}
+
+// beginWork admits one background unit; a nil gate always admits.
+func (c *Connector) beginWork() (func(), bool) {
+	if c.gate == nil {
+		return func() {}, true
+	}
+	return c.gate.Begin()
 }
 
 // noteRate records how many requests GitHub still allows this hour, keeping the core and search quotas apart.
@@ -470,6 +487,13 @@ func (c *Connector) check(ctx context.Context) {
 		gen = reqGen
 	}
 	if err == nil && c.dataDir != "" {
+		// The migration rewrites the data directory (legacy device secrets and message cursors), so it is the one
+		// unit of this loop the drain gate counts; the /user read above stays free.
+		finish, ok := c.beginWork()
+		if !ok {
+			return
+		}
+		defer finish()
 		c.saving.Lock()
 		defer c.saving.Unlock()
 		c.migrateMessageCursors(ctx, user.Login, user.ID, gen)

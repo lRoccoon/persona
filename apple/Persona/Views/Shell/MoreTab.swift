@@ -363,8 +363,8 @@ struct MorePage: View {
 
     #if os(iOS) && canImport(PersonaNavigationSchedules)
     /// Apply v2 opt-in visibility (`sidebar_enabled`) and omissions (`sidebar_omitted`) to both grids after resolving
-    /// pins from the complete catalog. Built-in cards stay hidden unless explicitly enabled (and not omitted);
-    /// extension cards (`p:`) stay visible unless omitted.
+    /// pins from the complete catalog. All sidebar cards (built-in and extension `p:`) stay hidden unless explicitly
+    /// enabled (and not omitted).
     static func visibleCards(
         main: [Card],
         away: [Card],

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -290,12 +291,9 @@ func TestFoldInventoryRefreshesPendingInteractionOnFoldChange(t *testing.T) {
 	})
 	// Child arrives BEFORE parent is listed, with an active pending interaction.
 	ft.sessions("box", proto.Session{SessionID: "sub-box", Status: proto.StatusBlocked, Cwd: "/code/app", Agent: "codex"})
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()["ix-cross"] = &pending{
-		ix:   proto.Interaction{ID: "ix-cross", MachineID: "box", SessionID: "sub-box", Kind: proto.IxPermission, ToolName: "Bash"},
-		done: make(chan proto.Resolution, 1),
-	}
-	ft.s.fleet.mu.Unlock()
+	pendCard(ft.s, cardbooktest.Card{
+		Ix: proto.Interaction{ID: "ix-cross", MachineID: "box", SessionID: "sub-box", Kind: proto.IxPermission, ToolName: "Bash"},
+	})
 
 	// Parent arrives on mac -> fold changes for box/sub-box -> pending card is republished with folded_under_machine_id="mac".
 	ft.sessions("mac", proto.Session{SessionID: "lead", Status: proto.StatusIdle, Cwd: "/w/app", Agent: "claude"})

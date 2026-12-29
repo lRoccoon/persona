@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -1021,15 +1022,13 @@ func patrolFixture(t *testing.T, now time.Time) (*Service, *fakeHub) {
 		}
 	}
 	setSettings(t, s, func(v *Settings) { v.Leaders = append(v.Leaders, "dir_outside") })
-	s.directions.mu.Lock()
-	s.directions.loaded = true
-	s.directions.m = map[string]*direction{
-		"dir_outside": {By: directionByUser, Name: "Outside", At: now, Outside: &directionOutside{MachineID: "server", SessionID: "agent-1"}},
-	}
-	for _, id := range patrolLeads {
-		s.directions.m[id] = &direction{By: directionByUser, Name: "Direction " + id, At: now}
-	}
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		clear(m)
+		m["dir_outside"] = &directionowner.Direction{By: directionowner.ByUser, Name: "Outside", At: now, Outside: &directionowner.DirectionOutside{MachineID: "server", SessionID: "agent-1"}}
+		for _, id := range patrolLeads {
+			m[id] = &directionowner.Direction{By: directionowner.ByUser, Name: "Direction " + id, At: now}
+		}
+	})
 	old := func(i int) time.Time { return now.Add(-time.Duration(30-i) * 24 * time.Hour) }
 	for i := range 5 {
 		putTestTodo(s, &Todo{ID: fmt.Sprintf("own%d", i), Title: fmt.Sprintf("Ownerless %d", i), Origin: "gone-conv", CreatedAt: old(i)})

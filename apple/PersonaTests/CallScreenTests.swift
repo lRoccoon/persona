@@ -344,8 +344,8 @@ struct CallScreenTests {
         }
         let bar = try Self.code("Persona/DesignSystem/ShellComposerBar.swift")
         #expect(bar.contains("ComposerVoiceButton(round: stop == nil, id: \"shell-composer-voice\", label: voiceLabel ??"))
-        let chat = try Self.code("Persona/Views/Chat/ChatView.swift")
-        #expect(chat.contains("voiceLabel: model.voice?.iconLabel(key),"), "the composer passes no label")
+        let composer = try Self.code("Persona/Views/Chat/ChatComposerHost.swift")
+        #expect(composer.contains("voiceLabel: model.voice?.iconLabel(key),"), "the composer passes no label")
         let meeting = try Self.code("Persona/Recording/MeetingPageBar.swift")
         #expect(meeting.contains("ComposerVoiceButton(round: false, id: \"meeting-voice\") {"), "the meeting's button keeps Voice Chat")
     }

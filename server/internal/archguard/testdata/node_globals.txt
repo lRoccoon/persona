@@ -1,6 +1,6 @@
 # What the node root owns, and the two catch-all packages beside it. Lower only, with
 # python3 scripts/ci/lower_baselines.py --only node-globals; node_globals_ratchet_test.go has the exact rules.
-state_fields 968
-mutable_globals 816
-nodekit_files 85
-runtimeextras_files 35
+state_fields 956
+mutable_globals 772
+nodekit_files 81
+runtimeextras_files 34

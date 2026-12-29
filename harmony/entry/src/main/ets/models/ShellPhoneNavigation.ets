@@ -41,6 +41,7 @@ export interface ShellPhoneHost {
   setMoreDrag: (fraction: number) => void;
   browsePeer: (index: number) => void;
   menuTime: () => number;
+  phoneChatsActive?: () => boolean;
 }
 
 @ObservedV2
@@ -73,6 +74,7 @@ export class ShellPhoneNavigation {
 
   private compactPeerIndex(): number { return resolveCompactPeerIndex(this.host.model.section); }
   private mergedPhone(): boolean { return !this.host.wide() && this.host.look.phoneNavigation === 'merged'; }
+  private isPhoneChats(): boolean { return Boolean(this.host.phoneChatsActive && this.host.phoneChatsActive()); }
 
   peerSegmentFontSize(): number { return this.host.environment.isCompactSlab ? 14.5 : 15.5; }
   peerActionSize(): number {
@@ -180,7 +182,10 @@ export class ShellPhoneNavigation {
     return Math.max(0, Tokens.compactStatusInset - this.host.getUIContext().px2vp(this.host.environment.safeTopPx));
   }
 
-  drawerWidth(): number { return Math.min(380, Math.max(1,this.phoneWidth * 0.82)); }
+  drawerWidth(): number {
+    if (this.isPhoneChats()) return Math.max(1, this.phoneWidth * 0.68);
+    return Math.min(380, Math.max(1,this.phoneWidth * 0.82));
+  }
 
   drawerStateChanged(): void {
     if (this.host.wide()) { this.drawerFraction = 0; this.drawerMounted = false; this.drawerVelocity = 0; return; }
@@ -207,7 +212,17 @@ export class ShellPhoneNavigation {
     const finger = event.fingerList[0];
     if (!finger) return;
     const x = finger.localX - event.offsetX, y = finger.localY - event.offsetY;
-    this.gestureKind = phonePanIntent(this.mergedPhone() ? -1 : this.compactPeerIndex(),this.host.phoneAtRoot(),this.host.spacesShown(),x,y,this.phoneWidth,this.phoneHeight,event.offsetX,event.offsetY,{navigationMode:this.host.look.phoneNavigation,moreShown:this.host.moreShown(),moreEnabled:true});
+    if (this.isPhoneChats()) {
+      if (this.host.spacesShown()) {
+        this.gestureKind = event.offsetX < -12 && Math.abs(event.offsetX) > Math.abs(event.offsetY) ? 'close' : '';
+      } else if (this.host.phoneAtRoot() && x >= 0 && x < 28 && event.offsetX > 12 && Math.abs(event.offsetX) > Math.abs(event.offsetY)) {
+        this.gestureKind = 'open';
+      } else {
+        this.gestureKind = '';
+      }
+    } else {
+      this.gestureKind = phonePanIntent(this.mergedPhone() ? -1 : this.compactPeerIndex(),this.host.phoneAtRoot(),this.host.spacesShown(),x,y,this.phoneWidth,this.phoneHeight,event.offsetX,event.offsetY,{navigationMode:this.host.look.phoneNavigation,moreShown:this.host.moreShown(),moreEnabled:true});
+    }
     this.gestureScope = this.host.model.scope(); this.gesturePlace = this.host.model.section;
     this.drawerFrom = this.drawerFraction;
     if (this.mergedPhone() && (this.gestureKind === 'persona' || this.gestureKind === 'agents')) this.gestureKind = '';

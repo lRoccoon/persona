@@ -124,15 +124,13 @@ struct ComposerRoundButton: View {
 
     private var symbolInk: Color {
         if prominent { return .white }
-        if muted { return AppStyle.current.usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink }
-        return AppStyle.current.usesBeautifulUI ? theme.colors.canvas : Theme.Shell.inkText
+        return ComposerInk.sendInk(theme, muted: muted)
     }
 
     private var fill: Color {
         if phoneSend && ThemeColor.current == .style && StyleSpec.current.usesGlass { return Palette.systemBlue }
         if prominent { return Theme.accent }
-        if muted { return AppStyle.current.usesBeautifulUI ? theme.colors.inset : Theme.Shell.roundMuted }
-        return AppStyle.current.usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink
+        return ComposerInk.sendFill(theme, muted: muted)
     }
 
     var body: some View {
@@ -246,9 +244,41 @@ private struct ComposerSwapGrowth: ViewModifier {
     }
 }
 
-/// The ink and surface of the composer: design-system tokens chosen for the active style.
+/// The ink and surface of the composer and sibling chrome controls: design-system tokens chosen for the active style.
 enum ComposerInk {
-    static func icon(_ theme: BUITheme) -> Color { AppStyle.current.usesBeautifulUI ? theme.colors.ink2 : Color.primary }
-    static func surface(_ theme: BUITheme) -> Color { AppStyle.current.usesBeautifulUI ? theme.colors.surface : Theme.Shell.composer }
-    static func muted(_ theme: BUITheme) -> Color { AppStyle.current.usesBeautifulUI ? theme.colors.ink2 : Theme.Reply.secondaryInk }
+    static func primary(_ theme: BUITheme, usesBeautifulUI: Bool = AppStyle.current.usesBeautifulUI) -> Color {
+        usesBeautifulUI ? theme.colors.ink : Color.primary
+    }
+
+    static func icon(_ theme: BUITheme, usesBeautifulUI: Bool = AppStyle.current.usesBeautifulUI) -> Color {
+        usesBeautifulUI ? theme.colors.ink2 : Color.primary
+    }
+
+    static func surface(_ theme: BUITheme, usesBeautifulUI: Bool = AppStyle.current.usesBeautifulUI) -> Color {
+        usesBeautifulUI ? theme.colors.surface : Theme.Shell.composer
+    }
+
+    static func muted(_ theme: BUITheme, usesBeautifulUI: Bool = AppStyle.current.usesBeautifulUI) -> Color {
+        usesBeautifulUI ? theme.colors.ink2 : Theme.Reply.secondaryInk
+    }
+
+    static func sendInk(_ theme: BUITheme, muted: Bool = false, usesBeautifulUI: Bool = AppStyle.current.usesBeautifulUI) -> Color {
+        if muted { return usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink }
+        return usesBeautifulUI ? theme.colors.canvas : Theme.Shell.inkText
+    }
+
+    static func sendFill(_ theme: BUITheme, muted: Bool = false, usesBeautifulUI: Bool = AppStyle.current.usesBeautifulUI) -> Color {
+        if muted { return usesBeautifulUI ? theme.colors.inset : Theme.Shell.roundMuted }
+        return usesBeautifulUI ? theme.colors.ink : Theme.Shell.ink
+    }
+
+    nonisolated static func surfaceCacheKey(colorScheme: ColorScheme, style: AppStyle = .current) -> String {
+        "\(style.rawValue)|\(colorScheme)"
+    }
+
+    #if canImport(UIKit)
+    static func surfaceUIColor(_ theme: BUITheme, usesBeautifulUI: Bool = AppStyle.current.usesBeautifulUI) -> UIColor {
+        UIColor(surface(theme, usesBeautifulUI: usesBeautifulUI))
+    }
+    #endif
 }

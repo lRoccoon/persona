@@ -630,17 +630,216 @@ func within(target, root string) bool {
 // HasProtectedPathArgument detects protected paths in literal argv, including
 // path values embedded in options and URLs.
 func HasProtectedPathArgument(arg string) bool {
+	for _, candidate := range protectedPathCandidates(arg) {
+		if protectedArgumentPath(candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+// protectedPathCandidates enumerates every value that can carry a path inside
+// one argv token: decoded shell-delimited fields, the local path of embedded
+// file: URLs, and each suffix of a clustered short option (an attached value may
+// belong to any option in the cluster, not only the first one).
+func protectedPathCandidates(arg string) []string {
 	if decoded, err := url.PathUnescape(arg); err == nil {
 		arg = decoded
 	}
+	var candidates []string
+	candidates = append(candidates, fileURLPaths(arg)...)
 	for _, value := range strings.FieldsFunc(arg, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune("=,:@\"'{}[];|&?#", r)
 	}) {
-		if protectedArgumentPath(value) {
+		candidates = append(candidates, value)
+		candidates = append(candidates, attachedShortOptionSuffixes(value)...)
+	}
+	return candidates
+}
+
+// fileURLPaths returns the local path of every file: URL embedded in arg. The
+// scheme is extracted before field splitting because ":" is itself a field
+// delimiter, so "file://localhost/etc/passwd" otherwise arrives as an
+// authority-relative "//localhost/etc/passwd" token that hides "/etc".
+func fileURLPaths(arg string) []string {
+	var paths []string
+	for off := 0; ; {
+		idx := indexASCIIFold(arg[off:], "file:")
+		if idx < 0 {
+			break
+		}
+		start := off + idx
+		end := len(arg)
+		for i := start + len("file:"); i < len(arg); i++ {
+			r := rune(arg[i])
+			if unicode.IsSpace(r) || strings.ContainsRune("\"'{}[];|&,?#", r) {
+				end = i
+				break
+			}
+		}
+		if u, err := url.Parse(arg[start:end]); err == nil && strings.EqualFold(u.Scheme, "file") {
+			p := u.Path
+			if p == "" {
+				p = u.Opaque
+			}
+			if p != "" {
+				paths = append(paths, p)
+			}
+		}
+		off = end
+	}
+	return paths
+}
+
+// indexASCIIFold returns the byte offset of an ASCII substring matched
+// case-insensitively, keeping offsets in the original UTF-8 string correct.
+func indexASCIIFold(s, sub string) int {
+	if len(sub) == 0 || len(s) < len(sub) {
+		return -1
+	}
+	for i := 0; i+len(sub) <= len(s); i++ {
+		matched := true
+		for j := 0; j < len(sub); j++ {
+			a := s[i+j]
+			if a >= 'A' && a <= 'Z' {
+				a += 'a' - 'A'
+			}
+			if a != sub[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+// attachedShortOptionSuffixes lists every suffix of a short-option cluster
+// that could be an attached option value. For example "-vf.ssh/config" yields
+// "f.ssh/config" and ".ssh/config"; scanning only the first suffix leaves the
+// credential segment hidden behind the second option's value.
+func attachedShortOptionSuffixes(value string) []string {
+	if len(value) <= 2 || value[0] != '-' || value[1] == '-' {
+		return nil
+	}
+	var suffixes []string
+	for i := 1; i < len(value); i++ {
+		if suffix := value[i+1:]; suffix != "" {
+			suffixes = append(suffixes, suffix)
+		}
+	}
+	return suffixes
+}
+
+// externalArgsTouchProtected resolves path operands of an externally classified
+// read-only command against the node filesystem. An external owner's allowed
+// verdict bypasses the built-in segment resolver, so without this screen a
+// relative ".." traversal or a workspace symlink to a protected target passes
+// lexical checks that cannot see cwd or links. Only node-local scopes resolve
+// paths; card/remote scopes keep their historical lexical behavior.
+func (policy scope) externalArgsTouchProtected(segment []string, cwd string) bool {
+	if !policy.local() || len(segment) == 0 {
+		return false
+	}
+	for _, arg := range externalCommandOperands(segment) {
+		for _, candidate := range protectedPathCandidates(arg) {
+			if policy.externalPathTouchProtected(candidate, cwd) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// externalCommandOperands returns the words that name operands of an externally
+// classified command. An optional leading "env" wrapper is skipped together
+// with its prefix assignments and the wrapped executable word: the external
+// classifier identity-checks that executable, and its location may lie outside
+// the workspace root even for an allowed invocation.
+func externalCommandOperands(segment []string) []string {
+	if !isEnvWrapperWord(segment[0]) {
+		return segment[1:]
+	}
+	i := 1
+	for i < len(segment) && isEnvAssignmentWord(segment[i]) {
+		i++
+	}
+	if i < len(segment) {
+		i++ // wrapped executable word
+	}
+	return segment[i:]
+}
+
+func isEnvWrapperWord(word string) bool {
+	base := word
+	if i := strings.LastIndexAny(word, `/\`); i >= 0 {
+		base = word[i+1:]
+	}
+	return base == "env" || base == "env.exe"
+}
+
+func isEnvAssignmentWord(word string) bool {
+	name, _, ok := strings.Cut(word, "=")
+	return ok && validEnvNameRaw(name)
+}
+
+func (policy scope) externalPathTouchProtected(candidate, cwd string) bool {
+	// Mirrors policy.resolve: empty/NUL/backslash operands are rejected.
+	if candidate == "" || strings.ContainsRune(candidate, '\x00') || strings.ContainsRune(candidate, '\\') {
+		return true
+	}
+	candidate = normalizeReadonlySlash(candidate)
+	target := candidate
+	switch {
+	case strings.HasPrefix(target, "~/"):
+		if policy.home == "" {
+			return protectedArgumentPath(target)
+		}
+		// Concatenate rather than filepath.Join: Join cleans ".." lexically
+		// before physicalPath, which would bypass a symlink component whose
+		// ".." is interpreted relative to the link destination.
+		target = policy.home + string(filepath.Separator) + target[2:]
+	case !filepath.IsAbs(target):
+		if cwd == "" {
+			return protectedArgumentPath(target)
+		}
+		// Bare names are concatenated too, so a workspace symlink without a
+		// slash (for example a link named "escape") is still followed.
+		target = cwd + string(filepath.Separator) + target
+	}
+	masked := policy.mask(target)
+	if protectedArgumentPath(masked) || protected(masked) {
+		return true
+	}
+	physical, ok := physicalPath(target)
+	if !ok {
+		// Dangling links, permission failures and ".." through a missing
+		// component cannot be proven safe; policy.resolve fails closed here.
+		return true
+	}
+	maskedPhysical := policy.mask(physical)
+	if protectedArgumentPath(maskedPhysical) || protected(maskedPhysical) {
+		return true
+	}
+	// Workspace/scratch/space boundaries guard real filesystem objects. A
+	// missing operand such as an API endpoint ("/me") or an unmatched URL has no
+	// object to cross the boundary, so containment is not applied to it; the
+	// unconditional protected/state screens above still run.
+	if info, err := os.Stat(physical); err == nil && (info.IsDir() || info.Mode().IsRegular()) {
+		if policy.strictWorkspace && !within(physical, policy.root) {
 			return true
 		}
-		// Short options can carry an attached path, for example -f./file.
-		if len(value) > 2 && value[0] == '-' && value[1] != '-' && protectedArgumentPath(value[2:]) {
+		if policy.scratchState != "" && policy.inRootScope(target) && !within(physical, policy.root) {
+			return true
+		}
+		if sp := identity.SpaceAt(physical); sp != "" && sp != policy.space {
+			return true
+		}
+	}
+	for _, dir := range policy.state {
+		if within(physical, dir) && !(policy.managedStateFor(policy.root) == dir && within(physical, policy.root)) {
 			return true
 		}
 	}

@@ -7,14 +7,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
-import { type AssistantEntries, type NeedsYouItem } from "../../lib/assistant-entries";
+import { type AssistantEntries, type NeedsYouItem, type RunningTask } from "../../lib/assistant-entries";
 import { trayTaskRoots } from "../../lib/parked-task-roots";
 import type { TodoStatus } from "../../lib/todos";
 import { loadPages } from "../../lib/lazy-page";
 import { applyLeadersEvent, resetDirectionNames } from "../../lib/direction-names";
 import { writeVerifyDrawer } from "../../lib/labs";
-import { refreshTodos, reset } from "../../lib/store";
+import { getState, refreshTodos, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
+import type { Session } from "../../lib/types";
 import { AssistantTrayContents } from "../shell/overlays/AssistantTrayContents";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -280,5 +281,59 @@ describe("tray row and fold shapes (#24596)", () => {
     const head = host.querySelector("[data-verify-drawer-head]")!;
     expect(head.querySelector("h3")?.textContent).toBe("Direction check");
     expect(head.querySelector("[data-task-source]")?.getAttribute("data-task-source")).toBe("dir-release");
+  });
+
+  it("keeps an off-page task Agent's blocked state and live checklist in the In progress tray", async () => {
+    const blockedAgent: Session = {
+      machine_id: "mac",
+      session_id: "s-offpage",
+      title: "Off-page worker",
+      cwd: "/work",
+      state: "idle",
+      status: "idle",
+      waiting: true,
+      work: { phase: "blocked", on: "agent", line: "Waiting on sibling worker" },
+      plan: {
+        done: 1,
+        total: 2,
+        current: "Run verification suite",
+        items: [
+          { text: "Prepare fixtures", status: "done" },
+          { text: "Run verification suite", status: "in_progress" },
+        ],
+      },
+    };
+    const todo = makeTodo({
+      id: "offpage",
+      title: "Verify tray projection",
+      origin: "main",
+      agents: [{ machine_id: "mac", session_id: "s-offpage", linked_at: at }],
+    });
+    await serveTodos([todo]);
+    Object.assign(getState(), {
+      features: ["sessions_list"],
+      sessionSummaries: [],
+      agentSummaries: [],
+      taskRows: { [JSON.stringify(["mac", "s-offpage"])]: blockedAgent },
+    });
+    const runningItem: RunningTask = {
+      kind: "task",
+      key: "task:offpage",
+      card: { id: "task:offpage", todo_id: "offpage", at, updated_at: at, state: "working" },
+      todo,
+      status: "waiting",
+      countsOpen: true,
+    };
+    await renderTray("running", entriesWith({ running: [runningItem] }));
+
+    const row = host.querySelector<HTMLButtonElement>('[data-task-slot="task:offpage"]')!;
+    expect(row).not.toBeNull();
+    // Must stay in the active working list rather than falling into Queued, and expose its Agent checklist disclosure.
+    expect(host.querySelector("[data-details-queued]")).toBeNull();
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => row.click());
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(host.textContent).toContain("Prepare fixtures");
+    expect(host.textContent).toContain("Run verification suite");
   });
 });

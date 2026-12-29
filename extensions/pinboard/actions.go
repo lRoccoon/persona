@@ -71,6 +71,10 @@ func (in addArgs) validate() error {
 }
 
 func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
+	return describeActionWithToken(name, raw, "")
+}
+
+func describeActionWithToken(name string, raw json.RawMessage, token string) (map[string]any, error) {
 	if name != "pinboard_add" {
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
@@ -81,12 +85,12 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	summary := "Add a private read-later Pinboard bookmark\nTitle: " + in.Title + "\nURL: " + in.URL
+	summary := "Add a private read-later Pinboard bookmark\nTitle: " + redactedInline(in.Title, token) + "\nURL: " + redactedInline(in.URL, token)
 	if in.Notes != "" {
-		summary += "\nNotes: " + in.Notes
+		summary += "\nNotes: " + redactedMultiline(in.Notes, token)
 	}
 	if in.Tags != "" {
-		summary += "\nTags: " + in.Tags
+		summary += "\nTags: " + redactedInline(in.Tags, token)
 	}
 	return map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": summary}, nil
 }
@@ -140,7 +144,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if hub != nil {
 			_ = hub.Invalidate(pageUI)
 		}
-		return "Added private read-later Pinboard bookmark: " + in.Title, nil
+		return "Added private read-later Pinboard bookmark: " + redactedInline(in.Title, c.token), nil
 	})
 	if err != nil {
 		return nil, err

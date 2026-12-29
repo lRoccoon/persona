@@ -115,7 +115,6 @@ type imessageCaseResult struct {
 type imessageParity struct {
 	t       *testing.T
 	n       *Node
-	ph      *pluginHost
 	prog    proto.PluginNodeProgram
 	pkg     []byte
 	start   proto.PluginNodeStart
@@ -178,8 +177,9 @@ func TestIMessagePackageAnswersLikeTheBuiltin(t *testing.T) {
 	}
 
 	n, _ := pluginTestNode(t)
-	ph := n.plugins()
-	t.Cleanup(func() { ph.stop(imessagewire.ID) })
+	t.Cleanup(func() {
+		_, _ = pluginCall(t, n, "plugin.node.stop", map[string]string{"id": imessagewire.ID})
+	})
 	if err := put(t, n, prog, pkgBytes); err != nil {
 		t.Fatalf("install the package through plugin.node.put: %v", err)
 	}
@@ -217,17 +217,18 @@ func TestIMessagePackageAnswersLikeTheBuiltin(t *testing.T) {
 		t.Fatalf("imessage package start state: %+v (call error: %v)", startRes, err)
 	}
 
-	// The node appends PERSONA_NODE_PRIVACY_PROGRAM to the spawned program's environment (privacy_env.go); assert it
-	// is present in the actual process spec the plugin host started.
-	privacyProgram := imessageRunPrivacyProgram(t, ph)
+	// The node appends PERSONA_NODE_PRIVACY_PROGRAM to the spawned program's environment from the same process-level
+	// attribution Builtins.Privacy reports (privacy_env.go). The value is asserted present here; the package's own
+	// no_permission guide in the optional real-home run is the end-to-end receipt that it reached the child.
+	privacyProgram := nodePrivacyValues().program
 	if privacyProgram == "" {
-		t.Fatal("the started package's environment has no non-empty PERSONA_NODE_PRIVACY_PROGRAM")
+		t.Fatal("the node privacy attribution has no non-empty PROGRAM value")
 	}
 	// Log presence only: the value is the concrete privacy-program path (the node executable or the LaunchAgent
 	// program TCC attributes the grant to), which is machine-specific and must not appear in test logs or PR evidence.
-	t.Log("the package process host spec contains a non-empty PERSONA_NODE_PRIVACY_PROGRAM")
+	t.Log("the node privacy attribution used for the package environment is non-empty")
 
-	h := &imessageParity{t: t, n: n, ph: ph, prog: prog, pkg: pkgBytes, start: start, results: map[string]imessageCaseResult{}}
+	h := &imessageParity{t: t, n: n, prog: prog, pkg: pkgBytes, start: start, results: map[string]imessageCaseResult{}}
 
 	// Package phase: every wire-reachable T16271-2 reader case while the real package runs under id imessage.
 	// The two list cases share the exact golden params {}; on this darwin run only list_mac (mac=true) is
@@ -460,25 +461,6 @@ func loadIMessageManifest(t *testing.T, root string) *extension.Manifest {
 	return manifest
 }
 
-// imessageRunPrivacyProgram returns the PERSONA_NODE_PRIVACY_PROGRAM entry of the running package process's actual
-// host spec environment (the []string ph.run built and passed to host.Start).
-func imessageRunPrivacyProgram(t *testing.T, ph *pluginHost) string {
-	t.Helper()
-	ph.mu.Lock()
-	run := ph.running[imessagewire.ID]
-	ph.mu.Unlock()
-	if run == nil {
-		t.Fatal("the plugin host has no running imessage package")
-	}
-	for _, kv := range run.proc.Spec().Env {
-		key, value, ok := strings.Cut(kv, "=")
-		if ok && key == "PERSONA_NODE_PRIVACY_PROGRAM" {
-			return value
-		}
-	}
-	return ""
-}
-
 // runIMessageRealHomeStatus is the optional, approval-gated step: compare the macOS privacy verdict (status word
 // only) of the package and the built-in on the user's REAL home. The package is restarted with HOME pointed at the
 // real home; the built-in verdict is taken in a re-executed child test process because the imessage reader binds its
@@ -487,7 +469,9 @@ func runIMessageRealHomeStatus(t *testing.T, h *imessageParity, realHome, privac
 	t.Helper()
 	t.Setenv("HOME", realHome)
 
-	h.ph.stop(imessagewire.ID)
+	if _, err := pluginCall(t, h.n, "plugin.node.stop", map[string]string{"id": imessagewire.ID}); err != nil {
+		t.Fatalf("stop the package before the real-home check: %v", err)
+	}
 	if err := put(t, h.n, h.prog, h.pkg); err != nil {
 		t.Fatalf("real-home check: reinstall the package: %v", err)
 	}
@@ -514,12 +498,8 @@ func runIMessageRealHomeStatus(t *testing.T, h *imessageParity, realHome, privac
 		t.Fatalf("real-home privacy verdicts differ: package status %q, built-in status %q", pkgStatus, builtinStatus)
 	}
 	if pkgStatus == "no_permission" {
-		program := imessageRunPrivacyProgram(t, h.ph)
-		if program == "" {
-			program = privacyProgram
-		}
 		// The guide is used only for this in-memory substring check; it is never logged.
-		if program == "" || !strings.Contains(strings.Join(pkgGuide, "\n"), program) {
+		if privacyProgram == "" || !strings.Contains(strings.Join(pkgGuide, "\n"), privacyProgram) {
 			t.Fatal("the package's no_permission guide does not name the PERSONA_NODE_PRIVACY_PROGRAM value")
 		}
 		t.Log("real-home no_permission: the package guide names PERSONA_NODE_PRIVACY_PROGRAM (yes)")
@@ -599,5 +579,34 @@ func TestIMessageRealHomeBuiltinChild(t *testing.T) {
 	// comparison fails with status words only. The error detail stays in the child process.
 	if err := os.WriteFile(outFile, imessageChildVerdictJSON(status), 0o600); err != nil {
 		t.Fatalf("write the child status verdict: %v", err)
+	}
+}
+
+// TestPluginPrivacyEnvReachesProgram starts the real test plugin through the host's start path on macOS and
+// reads only a presence boolean from its receipt: the concrete privacy program path must never leave the child.
+// It is darwin-only; the Linux build compiles it but does not run it.
+func TestPluginPrivacyEnvReachesProgram(t *testing.T) {
+	n, _ := pluginTestNode(t)
+	prog, pkg := testPackage(t, "1.0.0")
+	if err := put(t, n, prog, pkg); err != nil {
+		t.Fatal(err)
+	}
+	st, err := pluginCall(t, n, "plugin.node.start", startParams("1.0.0", "rpc"))
+	if err != nil || st.(proto.PluginNodeState).State != "running" {
+		t.Fatalf("start: %+v %v", st, err)
+	}
+	t.Cleanup(func() {
+		_, _ = pluginCall(t, n, "plugin.node.stop", map[string]string{"id": "notes"})
+	})
+	out, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "notes", Method: "demo.env"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env map[string]string
+	if err := json.Unmarshal(out.(json.RawMessage), &env); err != nil {
+		t.Fatal(err)
+	}
+	if env["privacyProgramSet"] != "true" {
+		t.Fatalf("the started program did not receive PERSONA_NODE_PRIVACY_PROGRAM: %v", env)
 	}
 }

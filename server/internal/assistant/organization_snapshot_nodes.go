@@ -10,6 +10,6 @@ func (b *organizationBuild) currentDirection(id string) bool {
 	if id == "" || !slices.Contains(b.cfg.Leaders, id) {
 		return false
 	}
-	d := b.s.directionOf(id)
+	d := b.s.directions().Of(id)
 	return d != nil && d.EndedAt == nil
 }

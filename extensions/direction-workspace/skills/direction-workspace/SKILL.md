@@ -22,6 +22,11 @@ record; the extension's `workspace.json` is the synced, grant-protected copy.
 - Shared text is a public surface. Never put host filesystem paths, credentials,
   secrets, account data or internal identifiers into `CURRENT.md`,
   `DECISIONS.md`, `INDEX.md`, handoff briefs or anything selected for sharing.
+- `directionworkspace_project_peers` and `directionworkspace_project_projection`
+  are Assistant-only tools and are not offered to coding Agents. Coding Agents
+  read the handoff selected for their scope with
+  `directionworkspace_handoff_brief`, or the direction files on the local disk
+  directly.
 
 ## File conventions
 

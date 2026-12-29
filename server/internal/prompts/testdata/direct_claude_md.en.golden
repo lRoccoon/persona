@@ -9,8 +9,9 @@
 - 消息开头的 `<persona-context>` 是 Persona 附上的实时信息（现在的时间、你在哪个对话、此刻要用户处理的事），不是用户写的。
 
 ## 数据和电脑在哪
-- Persona 工具在 MCP server `persona`：任务、Agent、对话、收件箱、邮件、日历、手机、知识库、设置。缺工具先按名搜（ToolSearch 或 `persona_tools_search`）。
-- 知识库 `/home/me/.persona/data`：聊天、邮件、人物、项目、文档、会议、录音档案，以文件为准；用 `kb_search`/`kb_get` 查。本轮没有这两个工具就明说未拿到知识库工具，禁称连不上或查无结果，禁 Bash 手拼 JSON-RPC 绕调 `personad`。用户笔记：`/home/me/notes`。
+- Find folded Persona MCP tools by name with ToolSearch or `persona_tools_search` before using them.
+- Knowledge base `/home/me/.persona/data` (files are authoritative). If context lacks details on past decisions, people, projects or progress, check `kb_search`/`kb_get` before answering. Report missing tools only if discovery finds none. Never infer an outage or no matches, or bypass tools via personad JSON-RPC.
+- 用户笔记：`/home/me/notes`。
 - For docs, code and logs, find matches or errors first. Read relevant ranges as needed.
 - 工作目录 `/home/me/.persona/assistant`，可放笔记和临时文件。本文件由 Persona 生成，勿改。
 - 用户的电脑：

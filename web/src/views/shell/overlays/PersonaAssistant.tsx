@@ -416,6 +416,9 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
     </div>
   );
   const setup = Boolean(gate.step);
+  // While setup is blocked on the main conversation (missing computer, uninstalled Claude Code, or unconfigured model
+  // without a valid draft pick), suppress the pill unless another usable launcher exists on the computer.
+  const suppressPill = Boolean(main && gate.blocked);
   const mid = (!main && pickedStartMid) || assistant?.machine_id || "";
   const [runtimeSlot, setRuntimeSlot] = useState<HTMLSpanElement | null>(null);
   return (
@@ -497,7 +500,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           {/* the box: in the page's middle, or docked at the bottom as the conversation's (ChatView's dock) while the start is on its way */}
           <div ref={box} className={docked ? "mx-auto flex w-full composing flex-col justify-end gap-2 px-4 pb-4 sm:px-7 [@media(max-height:500px)]:pb-2" : undefined}>
             {call.slot}
-            <Composer key={seed} blocked={offline ? undefined : gate.blocked} disabled={Boolean(offline) || Boolean(sending) || opening} action={call.action} draftKey="persona-new" draftPreview placeholder={offline ? offline.composer : t("personaassistant.ask_placeholder", { name: persona.name })} machineId={mid || undefined} mention={mention} onSend={start} autoFocus commands={commands} trailing={assistant && !sending ? <AssistantModelPill mainStart={main} /> : undefined} />
+            <Composer key={seed} blocked={offline ? undefined : gate.blocked} disabled={Boolean(offline) || Boolean(sending) || opening} action={call.action} draftKey="persona-new" draftPreview placeholder={offline ? offline.composer : t("personaassistant.ask_placeholder", { name: persona.name })} machineId={mid || undefined} mention={mention} onSend={start} autoFocus commands={commands} trailing={assistant && !sending ? <AssistantModelPill mainStart={main} setupBlocked={suppressPill} onInstallClaude={() => gate.help("install_claude")} /> : undefined} />
           </div>
           {!docked && (
           <div className="mt-4 grid grid-cols-1 gap-1.5 sm:grid-cols-2">

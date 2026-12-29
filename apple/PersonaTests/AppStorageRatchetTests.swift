@@ -13,14 +13,11 @@ struct AppStorageRatchetTests {
         "Persona/App/AgentSync.swift",
         "Persona/App/PerfSignpost.swift",
         "Persona/App/StoredValue.swift", // its documentation
-        "Persona/App/Translator.swift",
         "Persona/Views/Inbox/Lark/LarkChatView.swift",
         "Persona/Views/Mail/MailViews.swift",
-        "Persona/Views/NewChat/NewChatView.swift",
         "Persona/Views/Session/FilesPane.swift",
         "Persona/Views/Session/SessionPanes.swift", // the terminal pane
         "Persona/Views/Session/Terminal/TerminalExtras.swift",
-        "Persona/Views/Settings/TranslationSettingsView.swift",
     ]
 
     @Test func noNewAppStorage() throws {

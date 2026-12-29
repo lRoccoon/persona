@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook/meetingbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -1547,11 +1549,7 @@ func endLoops(s *Service) {
 		s.dtree.wakeTimer.Stop()
 	}
 	s.dtree.mu.Unlock()
-	s.fleet.mu.Lock()
-	for _, p := range s.fleet.interactions {
-		p.stopReminderLocked()
-	}
-	s.fleet.mu.Unlock()
+	s.fleet.cards.StopReminders()
 	s.agentNaming().StopPassTimer()
 }
 
@@ -1981,6 +1979,38 @@ func todosTold(t testing.TB, s *Service) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("a todos event still waits after 5 s")
+		}
+	}
+}
+
+// directionsOn has s's directions run on a test's clock and timers. What they held in memory only is gone.
+func directionsOn(s *Service, now func() time.Time, after func(time.Duration, func()) *time.Timer) {
+	s.directions().Stop()
+	s.directionsOwner.Store(directionowner.New(s, now, after))
+}
+
+// editDirections has s hold its direction records as edit leaves them; setDirections, records and no other.
+func editDirections(t testing.TB, s *Service, edit func(map[string]*directionowner.Direction)) {
+	t.Helper()
+	at := s.storeAccessor()
+	defer s.setStore(at)
+	directiontest.Edit(t, s.directions(), s.store(), func(st Store) { s.setStore(func() Store { return st }) }, edit)
+}
+
+func setDirections(t testing.TB, s *Service, records map[string]*directionowner.Direction) {
+	t.Helper()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		clear(m)
+		maps.Copy(m, records)
+	})
+}
+
+// tellStuck has the leaders' reports hold tasks as told to be stuck at at.
+func tellStuck(t testing.TB, s *Service, at time.Time, tasks ...string) {
+	t.Helper()
+	for _, id := range tasks {
+		if told, err := s.directions().TellReports(t.Context(), at, []directionowner.LeaderReport{directionowner.StuckReport(id)}); err != nil || len(told) != 1 {
+			t.Fatalf("tell %s stuck: %v %v", id, told, err)
 		}
 	}
 }

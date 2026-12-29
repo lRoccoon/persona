@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -22,13 +23,10 @@ import (
 func seedHandoffTargets(t *testing.T, s *Service, f *fakeHub, includeProcessing bool, extraLeaders ...string) {
 	t.Helper()
 	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "m1", append([]string{"lead-1", "lead-arch"}, extraLeaders...) })
-	s.directions.mu.Lock()
-	s.directions.loaded = true
-	s.directions.m = map[string]*direction{
-		"lead-1":    {MachineID: "server", Name: "Release Ops", By: directionByUser, At: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
-		"lead-arch": {MachineID: "server", Name: "Old Direction", By: directionByUser, At: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)},
-	}
-	s.directions.mu.Unlock()
+	setDirections(t, s, map[string]*directionowner.Direction{
+		"lead-1":    {MachineID: "server", Name: "Release Ops", By: directionowner.ByUser, At: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+		"lead-arch": {MachineID: "server", Name: "Old Direction", By: directionowner.ByUser, At: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)},
+	})
 	sess := []proto.Session{
 		{SessionID: "m1", Assistant: true, Title: "stale physical auto title", Status: proto.StatusIdle},
 		{SessionID: "lead-1", Assistant: true, Title: "Release Ops", Status: proto.StatusIdle},
@@ -95,11 +93,11 @@ func TestInboxSuggestHandoffEligibleTargetsWaitForConfirmation(t *testing.T) {
 func TestInboxSuggestHandoffRefusesIneligibleTargets(t *testing.T) {
 	h, _, it := handoffSuggestHub(t)
 	setSettings(t, h.Service, func(v *Settings) { v.Leaders = append(v.Leaders, "lead-node-arch", "lead-deleted", "dir_outside") })
-	h.Service.directions.mu.Lock()
-	h.Service.directions.m["lead-node-arch"] = &direction{MachineID: "server", Name: "Node Archived", By: directionByUser}
-	h.Service.directions.m["lead-deleted"] = &direction{MachineID: "server", Name: "Deleted Leader", By: directionByUser}
-	h.Service.directions.m["dir_outside"] = &direction{Name: "Outside", By: directionByUser, Outside: &directionOutside{MachineID: "server", SessionID: "agent-1"}}
-	h.Service.directions.mu.Unlock()
+	editDirections(t, h.Service, func(m map[string]*directionowner.Direction) {
+		m["lead-node-arch"] = &directionowner.Direction{MachineID: "server", Name: "Node Archived", By: directionowner.ByUser}
+		m["lead-deleted"] = &directionowner.Direction{MachineID: "server", Name: "Deleted Leader", By: directionowner.ByUser}
+		m["dir_outside"] = &directionowner.Direction{Name: "Outside", By: directionowner.ByUser, Outside: &directionowner.DirectionOutside{MachineID: "server", SessionID: "agent-1"}}
+	})
 	deletedRow := proto.Session{SessionID: "lead-deleted", Assistant: true, Title: "Deleted"}
 	deletedRow.SetDeleted(true)
 	h.f.mu.Lock()
@@ -427,9 +425,9 @@ func TestInboxProcessingPromptListsEligibleHandoffTargets(t *testing.T) {
 	h.enableTwin()
 	h.f.hello.Locale, h.f.hello.Owner = "en", "Example owner"
 	seedHandoffTargets(t, h.Service, h.f, false, "dir_outside")
-	h.Service.directions.mu.Lock()
-	h.Service.directions.m["dir_outside"] = &direction{Name: "Outside", By: directionByUser, Outside: &directionOutside{MachineID: "server", SessionID: "agent-1"}}
-	h.Service.directions.mu.Unlock()
+	editDirections(t, h.Service, func(m map[string]*directionowner.Direction) {
+		m["dir_outside"] = &directionowner.Direction{Name: "Outside", By: directionowner.ByUser, Outside: &directionowner.DirectionOutside{MachineID: "server", SessionID: "agent-1"}}
+	})
 	it := actionItem("lark:f1:55", time.Now())
 	it.Agent = &InboxAgent{State: AgentQueued, Task: "Check release question", TodoID: "todo_1"}
 	h.Service.inbox.look().Items()[it.ID] = it

@@ -36,7 +36,7 @@
     <string name="settings_sidebar_pages_group_name">グループ名</string>
     <string name="settings_sidebar_pages_group_empty">まだページがありません。各ページのグループボタンから移動できます。</string>
     <string name="settings_sidebar_pages_save">保存</string>
-    <string name="settings_sidebar_pages_footer">組み込みページは既定でサイドバーと「その他」から非表示になっており、ここから必要なものだけ表示できます。矢印で並び替え、スイッチでサイドバーと「その他」を切り替えたりグループにまとめたりでき、グループ付きの拡張ページは最大 %1$d つまで既定で表示されます。</string>
+    <string name="settings_sidebar_pages_footer">サイドバーのページは既定でサイドバーと「その他」から非表示になっており、ここから必要なものだけ表示できます。矢印で並び替え、スイッチでサイドバーと「その他」を切り替えたりグループにまとめたりでき、表示中のグループ付き拡張ページは最大 %1$d つまでサイドバーに既定で表示されます。</string>
     <string name="settings_sidebar_pages_synced_footer">この配置はすべてのデバイスに同期されます。</string>
     <string name="settings_sidebar_pages_local_only">この端末のみに保存されています。Hub を更新するとデバイス間で同期されます。</string>
     <string name="settings_sidebar_pages_readonly_title">読み取り専用の端末</string>

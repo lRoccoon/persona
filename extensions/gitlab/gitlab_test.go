@@ -314,7 +314,7 @@ func TestBoundsAndNoConfig(t *testing.T) {
 	if err := wire.CheckView(v); err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Sections[0].Items) != 6 {
+	if len(v.Sections[0].Items) != 7 {
 		t.Fatal("unsafe link should be omitted without dropping the MR details")
 	}
 	item.WebURL = ""

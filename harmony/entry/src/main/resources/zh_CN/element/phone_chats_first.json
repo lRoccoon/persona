@@ -1,0 +1,84 @@
+{
+  "string": [
+    {
+      "name": "labs_this_device_title",
+      "value": "本设备"
+    },
+    {
+      "name": "labs_phone_chats_title",
+      "value": "对话优先"
+    },
+    {
+      "name": "labs_phone_chats_hint",
+      "value": "仅在这台手机上优先打开对话。可在「更多」里编辑底栏，关闭后恢复原布局。"
+    },
+    {
+      "name": "labs_phone_chats_scope",
+      "value": "仅作用于本机紧凑手机布局，宽屏与折叠屏展开态不变。"
+    },
+    {
+      "name": "labs_phone_chats_activation",
+      "value": "立即生效，不会改写中枢导航配置或共享置顶。"
+    },
+    {
+      "name": "labs_phone_chats_rollback",
+      "value": "随时关闭即可无损恢复原布局，草稿和阅读位置不会丢失。"
+    },
+    {
+      "name": "labs_phone_chats_preview_default",
+      "value": "标准布局"
+    },
+    {
+      "name": "phone_chats_tab_chats",
+      "value": "对话"
+    },
+    {
+      "name": "phone_chats_history",
+      "value": "对话历史"
+    },
+    {
+      "name": "phone_chats_history_chats",
+      "value": "聊天"
+    },
+    {
+      "name": "phone_chats_edit_tab_bar",
+      "value": "编辑底栏"
+    },
+    {
+      "name": "phone_chats_move_left",
+      "value": "向左移"
+    },
+    {
+      "name": "phone_chats_move_right",
+      "value": "向右移"
+    },
+    {
+      "name": "phone_chats_return_to_more",
+      "value": "放回「更多」"
+    },
+    {
+      "name": "phone_chats_pin_to_bar",
+      "value": "固定到底栏"
+    },
+    {
+      "name": "phone_chats_put_away",
+      "value": "已收起"
+    },
+    {
+      "name": "phone_chats_bar_full_hint",
+      "value": "底栏已满，轻点图标可调序或放回。"
+    },
+    {
+      "name": "phone_chats_bar_edit_hint",
+      "value": "轻点卡片添加，轻点底栏图标调整。"
+    },
+    {
+      "name": "phone_chats_waiting_for_you",
+      "value": "等你处理"
+    },
+    {
+      "name": "phone_chats_needs_you_count",
+      "value": "{count} 项等你处理"
+    }
+  ]
+}

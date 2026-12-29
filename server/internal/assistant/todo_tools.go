@@ -866,7 +866,10 @@ func (s *Service) moveTodoSupervision(ctx context.Context, t Todo, move tododir.
 func (s *Service) todoOwnershipNotes(ctx context.Context, t Todo, noLedgerAsked, notMoved bool) []string {
 	return tododir.OwnershipNotes(todoDirRef(t), noLedgerAsked, notMoved,
 		func(id string) bool { return s.isLeader(ctx, id) },
-		func(id string) bool { d, _, loaded := s.directionSnapshot(ctx, id); return loaded && d.Outside != nil },
+		func(id string) bool {
+			d, _, loaded := s.directions().Snapshot(ctx, id)
+			return loaded && d.Outside != nil
+		},
 		func(id string) string { return s.conversationPhrase(ctx, id) })
 }
 

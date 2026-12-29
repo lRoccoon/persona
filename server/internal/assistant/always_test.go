@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -201,7 +202,7 @@ func TestKeepAlwaysDoesNotResolveReplacementOccurrence(t *testing.T) {
 	first.ToolName = "Bash"
 	first.AlwaysKeys = []string{"lark:keep-always-occurrence"}
 	first.CreatedAt = time.Now().UTC()
-	putPending(ft.s, &pending{ix: first, done: make(chan proto.Resolution, 1)})
+	pendCard(ft.s, cardbooktest.Card{Ix: first})
 	source := first
 	source.ID = "ix_keep_always_source"
 	allow := true
@@ -214,18 +215,14 @@ func TestKeepAlwaysDoesNotResolveReplacementOccurrence(t *testing.T) {
 	replacement := first
 	replacement.CreatedAt = first.CreatedAt.Add(time.Second)
 	replacement.AlwaysKeys = []string{"lark:different-occurrence"}
-	current := &pending{ix: replacement, done: make(chan proto.Resolution, 1)}
-	putPending(ft.s, current)
+	current := pendCard(ft.s, cardbooktest.Card{Ix: replacement})
 	close(alwaysRelease)
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("Always propagation did not finish")
 	}
-	ft.s.fleet.mu.Lock()
-	kept := ft.s.fleet.interactions[replacement.ID] == current && !current.claimed
-	ft.s.fleet.mu.Unlock()
-	if !kept {
+	if !ft.s.fleet.cards.IsCurrent(current) || cardbooktest.Claimed(&ft.s.fleet.cards, replacement.ID) {
 		t.Fatal("an Always result for the old occurrence claimed its replacement")
 	}
 }
@@ -257,17 +254,13 @@ func TestRememberedReconnectDoesNotClaimReplacementAfterHistoryCheck(t *testing.
 	<-recordStarted
 	replacement := first
 	replacement.CreatedAt = first.CreatedAt.Add(time.Second)
-	current := &pending{ix: replacement, done: make(chan proto.Resolution, 1)}
-	putPending(ft.s, current)
+	current := pendCard(ft.s, cardbooktest.Card{Ix: replacement})
 	close(recordRelease)
 	got := awaitDetachedTest(t, result)
 	if got.err != nil || got.res.Allow == nil || !*got.res.Allow || !got.res.Remembered {
 		t.Fatalf("remembered reconnect result = %+v, %v", got.res, got.err)
 	}
-	ft.s.fleet.mu.Lock()
-	kept := ft.s.fleet.interactions[replacement.ID] == current && !current.claimed
-	ft.s.fleet.mu.Unlock()
-	if !kept {
+	if !ft.s.fleet.cards.IsCurrent(current) || cardbooktest.Claimed(&ft.s.fleet.cards, replacement.ID) {
 		t.Fatal("a remembered answer claimed a replacement installed after its history check")
 	}
 }

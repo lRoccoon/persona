@@ -18,7 +18,7 @@ struct RoutedExchange: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             Button {
-                if let id = item.ref, store.todos[id] != nil { store.detailTask = id }
+                if let id = item.ref, store.todos[id] != nil { TaskNavigationRouter.shared.detailTask = id }
             } label: {
                 // Persona stopped the agent's turn and then told it (agent_interrupt with then, #5112).
                 ExchangeHeader(identity: item.interrupted ? String(localized: "Interrupted [Chat Layout]") : nil,

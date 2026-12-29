@@ -67,10 +67,9 @@ func (h *Manager) builtinMarketUpgradePolicy(rec extension.MarketRecord, entry *
 		if !githubHandoffUpgrade(old.Full, m) || !githubGrantAllows(old, m) {
 			return false
 		}
-	case recordingExtensionID:
-		if !recordingSlot.Complete(m) || !old.Record.Granted.Covers(m.Permissions) {
-			return false
-		}
+	}
+	if c := h.packageContract(m.ID); c != nil && (!c.Complete(m) || !old.Record.Granted.Covers(m.Permissions)) {
+		return false
 	}
 	if m.ID == imessagewire.ID && !archivedReaderHandoff(m, old.Record.Config) {
 		return false

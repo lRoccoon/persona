@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -271,19 +272,25 @@ var (
 
 // Program is build's connector as an extension program; id, version and manifest are the extension's
 // (persona-extension.json), answered to initialize and manifest.
-func Program(id, version string, manifest json.RawMessage, build BuildWith) ext.Program {
-	s := &server{build: build}
-	return ext.Program{ID: id, Version: version, Manifest: manifest, Init: s.initialize, Namespaces: map[string]ext.Handler{Namespace: s.handle}}
+func Program(id, version string, manifest json.RawMessage, build BuildWith, drain *ext.DrainGate) ext.Program {
+	if drain == nil {
+		drain = &ext.DrainGate{}
+	}
+	s := &server{build: build, drain: drain}
+	return ext.Program{ID: id, Version: version, Manifest: manifest, Drain: drain.Handler(),
+		Init: s.initialize, Namespaces: map[string]ext.Handler{Namespace: s.handle}}
 }
 
 // MainWith serves build's connector on in / out until the hub closes them (the program then exits) or ctx ends. What
 // the connector logs goes to the standard logger (the program's stderr, which the hub keeps).
 func MainWith(ctx context.Context, in io.Reader, out io.Writer, id, version string, manifest json.RawMessage, build BuildWith) error {
-	return ext.Serve(ctx, in, out, Program(id, version, manifest, build))
+	return ext.Serve(ctx, in, out, Program(id, version, manifest, build, nil))
 }
 
 type server struct {
 	build BuildWith
+	// drain is the program-wide admission gate shared with main's page actions and the connector's background loops.
+	drain *ext.DrainGate
 	// ctx is the program's (the connector's Run and Watch end with it), hub the SDK's: both set by initialize, which
 	// the SDK runs before any other call.
 	ctx context.Context
@@ -299,8 +306,22 @@ type server struct {
 	recallOnce writes[wire.ConnectorRecallDoResult]
 }
 
+// admit takes one unit of connector work. Tests build a server without Program, where no gate is wired: the
+// zero gate admits everything, exactly as an old host does.
+func (s *server) admit() (func(), bool) {
+	if s.drain == nil {
+		return func() {}, true
+	}
+	return s.drain.Begin()
+}
+
 // handle answers the connector namespace's calls (method without it: "status" for connector.status).
 func (s *server) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	finish, ok := s.admit()
+	if !ok {
+		return nil, errors.New("github is draining for package replacement")
+	}
+	defer finish()
 	s.mu.Lock()
 	c := s.c
 	s.mu.Unlock()
@@ -626,6 +647,9 @@ func recallDo(ctx context.Context, recall connector.Recall, p wire.ConnectorReca
 // initialize builds the connector (the SDK's Init: once, before any other call) and contributes it.
 func (s *server) initialize(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	s.ctx, s.hub = ctx, hub
+	if s.drain != nil {
+		s.drain.Enable(in != nil && slices.Contains(in.Hub.Capabilities, wire.HubCapabilityExtensionDrain))
+	}
 	if ids := in.Active["connectors"]; len(ids) == 1 {
 		s.cid.Store(&ids[0])
 	}
@@ -662,6 +686,11 @@ func (s *server) init(init Init) (Manifest, error) {
 	s.c = c
 	id := c.ID()
 	s.cid.Store(&id)
+	// Share the program-wide drain gate with the connector's own loops (poll, cursor migration) before starting
+	// them; the connector implements the small internal seam, so no SDK type crosses into its package.
+	if g, ok := c.(interface{ WithWorkGate(connector.WorkGate) }); ok {
+		g.WithWorkGate(s.drain)
+	}
 	// A scope change (for example a downgraded token) hides or restores write
 	// actions; wake the hub's refresh so the approval gate follows it.
 	if h, ok := c.(interface{ SetScopeChangedHook(func()) }); ok {

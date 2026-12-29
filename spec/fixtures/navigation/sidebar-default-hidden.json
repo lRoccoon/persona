@@ -1,50 +1,102 @@
 {
   "version": 1,
   "capability": "navigation_sidebar_visibility_v2",
-  "description": "Shared cross-client contract for hiding all built-in sidebar pages (including settings) by default with explicit opt-in via sidebar_enabled.",
+  "description": "Shared cross-client contract for hiding all sidebar pages (built-in including settings, and extension pages) by default with explicit opt-in via sidebar_enabled.",
   "cases": [
     {
       "name": "fresh_account_all_builtin_hidden",
-      "description": "全新账号在 sidebar_enabled 缺省时默认隐藏全部内置页（含设置行），仅保留扩展页。",
+      "description": "全新账号在 sidebar_enabled 缺省时默认隐藏全部侧边栏页面（含内置页、设置行与扩展页）。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/sidebar.go; web/src/lib/sidebar-pages.ts#arrangeSections",
       "input": {
         "catalog": [
-          {"k": "home"},
-          {"k": "inbox"},
-          {"k": "todos"},
-          {"k": "routines"},
-          {"k": "kb"},
-          {"k": "machines"},
-          {"k": "settings"},
-          {"k": "p:notes/index", "group": {"id": "notes", "title": "Notes"}}
+          {
+            "k": "home"
+          },
+          {
+            "k": "inbox"
+          },
+          {
+            "k": "todos"
+          },
+          {
+            "k": "routines"
+          },
+          {
+            "k": "kb"
+          },
+          {
+            "k": "machines"
+          },
+          {
+            "k": "settings"
+          },
+          {
+            "k": "p:notes/index",
+            "group": {
+              "id": "notes",
+              "title": "Notes"
+            }
+          },
+          {
+            "k": "p:markets/watchlist"
+          }
         ],
         "record": {}
       },
       "expected": {
-        "shown": ["p:notes/index"],
+        "shown": [],
         "more": [],
-        "visible_keys": ["p:notes/index"]
+        "visible_keys": []
       }
     },
     {
       "name": "upgraded_account_with_legacy_pages_arrangement_hides_all_builtin",
-      "description": "升级前的老账号即便已有历史 pages 排序/显示/隐藏与 sidebar_omitted，在未写入 sidebar_enabled 时仍全部隐藏内置页且不丢失旧排序。",
+      "description": "升级前的老账号即便已有历史 pages 排序/显示/隐藏与 sidebar_omitted，在未写入 sidebar_enabled 时仍全部隐藏内置页与扩展页且不丢失旧排序。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/navprefs.go#Apply; web/src/lib/sidebar-pages.ts#arrangeSections",
       "input": {
         "catalog": [
-          {"k": "home"},
-          {"k": "inbox"},
-          {"k": "todos"},
-          {"k": "kb"},
-          {"k": "settings"}
+          {
+            "k": "home"
+          },
+          {
+            "k": "inbox"
+          },
+          {
+            "k": "todos"
+          },
+          {
+            "k": "kb"
+          },
+          {
+            "k": "settings"
+          },
+          {
+            "k": "p:markets/watchlist"
+          }
         ],
         "record": {
           "pages": {
-            "order": ["kb", "home", "inbox", "todos", "settings"],
-            "shown": ["kb", "home", "inbox"],
-            "hidden": ["todos"]
+            "order": [
+              "kb",
+              "home",
+              "inbox",
+              "todos",
+              "settings",
+              "p:markets/watchlist"
+            ],
+            "shown": [
+              "kb",
+              "home",
+              "inbox",
+              "p:markets/watchlist"
+            ],
+            "hidden": [
+              "todos"
+            ]
           },
-          "sidebar_omitted": ["inbox"]
+          "sidebar_omitted": [
+            "inbox"
+          ]
         }
       },
       "expected": {
@@ -55,46 +107,101 @@
     },
     {
       "name": "explicit_opt_in_builtin_and_settings_respects_order_and_groups",
-      "description": "显式通过 sidebar_enabled 开启的内置页（含 settings）按既有 pages 排序与 shown/more 归属展示，扩展页仍由 sidebar_omitted 控制隐藏。",
+      "description": "显式通过 sidebar_enabled 开启的内置页（含 settings）按既有 pages 排序与 shown/more 归属展示；未开启的扩展页同样保持隐藏。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/sidebar.go#EditSidebarEnabled; web/src/lib/sidebar-pages.ts#arrangeSections",
       "input": {
         "catalog": [
-          {"k": "home"},
-          {"k": "inbox"},
-          {"k": "kb"},
-          {"k": "settings"},
-          {"k": "p:notes/index", "group": {"id": "notes", "title": "Notes"}}
+          {
+            "k": "home"
+          },
+          {
+            "k": "inbox"
+          },
+          {
+            "k": "kb"
+          },
+          {
+            "k": "settings"
+          },
+          {
+            "k": "p:notes/index",
+            "group": {
+              "id": "notes",
+              "title": "Notes"
+            }
+          }
         ],
         "record": {
           "pages": {
-            "order": ["kb", "home", "settings", "p:notes/index"],
-            "shown": ["kb"],
-            "hidden": ["home"]
+            "order": [
+              "kb",
+              "home",
+              "settings",
+              "p:notes/index"
+            ],
+            "shown": [
+              "kb"
+            ],
+            "hidden": [
+              "home"
+            ]
           },
-          "sidebar_enabled": ["kb", "home", "settings"],
-          "sidebar_omitted": ["p:notes/index"]
+          "sidebar_enabled": [
+            "kb",
+            "home",
+            "settings"
+          ],
+          "sidebar_omitted": [
+            "p:notes/index"
+          ]
         }
       },
       "expected": {
-        "shown": ["kb"],
-        "more": ["home", "settings"],
-        "visible_keys": ["kb", "home", "settings"]
+        "shown": [
+          "kb"
+        ],
+        "more": [
+          "home",
+          "settings"
+        ],
+        "visible_keys": [
+          "kb",
+          "home",
+          "settings"
+        ]
       }
     },
     {
       "name": "reset_clears_sidebar_enabled_and_restores_all_builtin_hidden",
-      "description": "恢复默认将 sidebar_enabled 置空数组后，所有内置页重新回到隐藏状态，即使 pages.shown 仍保留历史项。",
+      "description": "恢复默认将 sidebar_enabled 置空数组后，所有内置页与扩展页重新回到隐藏状态，即使 pages.shown 仍保留历史项。",
       "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/navprefshttp/routes.go; web/src/views/settings-v2/AppearancePagesCard.tsx",
       "input": {
         "catalog": [
-          {"k": "home"},
-          {"k": "inbox"},
-          {"k": "settings"}
+          {
+            "k": "home"
+          },
+          {
+            "k": "inbox"
+          },
+          {
+            "k": "settings"
+          },
+          {
+            "k": "p:markets/watchlist"
+          }
         ],
         "record": {
           "pages": {
-            "order": ["home", "inbox", "settings"],
-            "shown": ["home"],
+            "order": [
+              "home",
+              "inbox",
+              "settings",
+              "p:markets/watchlist"
+            ],
+            "shown": [
+              "home",
+              "p:markets/watchlist"
+            ],
             "hidden": []
           },
           "sidebar_enabled": []
@@ -104,6 +211,74 @@
         "shown": [],
         "more": [],
         "visible_keys": []
+      }
+    },
+    {
+      "name": "explicit_opt_in_extension_pages_respects_groups_and_omission",
+      "description": "显式通过 sidebar_enabled 开启的扩展页按既有 pages 归属展示在主列表或「更多」中；未开启的扩展页与同时命中 sidebar_omitted 的扩展页保持隐藏。",
+      "source": "docs/protocol/protocol.md#navigation; server/internal/assistant/navprefs/sidebar.go#EditSidebarEnabled; web/src/lib/sidebar-pages.ts#arrangeSections",
+      "input": {
+        "catalog": [
+          {
+            "k": "home"
+          },
+          {
+            "k": "p:notes/index",
+            "group": {
+              "id": "notes",
+              "title": "Notes"
+            }
+          },
+          {
+            "k": "p:markets/watchlist"
+          },
+          {
+            "k": "p:weekly-review/reviews"
+          },
+          {
+            "k": "p:reviews/index",
+            "group": {
+              "id": "reviews",
+              "title": "Reviews"
+            }
+          }
+        ],
+        "record": {
+          "pages": {
+            "order": [
+              "p:notes/index",
+              "p:markets/watchlist",
+              "p:weekly-review/reviews",
+              "p:reviews/index"
+            ],
+            "shown": [
+              "p:notes/index"
+            ],
+            "hidden": [
+              "p:markets/watchlist"
+            ]
+          },
+          "sidebar_enabled": [
+            "p:notes/index",
+            "p:markets/watchlist",
+            "p:reviews/index"
+          ],
+          "sidebar_omitted": [
+            "p:reviews/index"
+          ]
+        }
+      },
+      "expected": {
+        "shown": [
+          "p:notes/index"
+        ],
+        "more": [
+          "p:markets/watchlist"
+        ],
+        "visible_keys": [
+          "p:notes/index",
+          "p:markets/watchlist"
+        ]
       }
     }
   ]

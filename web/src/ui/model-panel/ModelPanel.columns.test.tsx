@@ -1200,4 +1200,85 @@ describe("direct API provider visual distinction", () => {
     act(() => starBtn().click());
     expect(starBtn().getAttribute("aria-label")).toBe("加入收藏");
   });
+
+  it("shows a friendly setup empty state without a blank effort column when Claude Code is missing", async () => {
+    const onAddProvider = vi.fn();
+    const onInstallClaude = vi.fn();
+    const onClose = vi.fn();
+    const missingClaude: PanelProvider = {
+      id: "claude",
+      name: "Claude Code",
+      engine: "claude",
+      models: [],
+      error: "这台电脑上还没装 Claude Code。",
+      errorCode: "claude_missing",
+    };
+    act(() =>
+      root.render(
+        <ModelPanel
+          anchor={anchor}
+          onClose={onClose}
+          providers={[missingClaude]}
+          state={{ current: null, recommended: [] }}
+          scope="assistant"
+          initialView="routes"
+          onPick={vi.fn(async () => true)}
+          onReload={vi.fn()}
+          onAddProvider={onAddProvider}
+          onInstallClaude={onInstallClaude}
+        />,
+      ),
+    );
+    await flush();
+
+    const guide = document.body.querySelector<HTMLElement>('[data-panel-empty-guide="claude_missing"]');
+    expect(guide).not.toBeNull();
+    expect(guide!.textContent).toContain(t("ui-modelpanel.empty_claude_missing_title"));
+    expect(guide!.textContent).not.toContain("HTTP 502");
+    expect(document.body.querySelector("[data-panel-levels]")).toBeNull();
+
+    const configureBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="model-panel-configure-api-key"]');
+    expect(configureBtn).not.toBeNull();
+    expect(configureBtn!.textContent).toContain(t("ui-modelpanel.configure_api_key"));
+    expect(guide!.textContent).toContain(t("ui-modelpanel.install_claude_hint"));
+    act(() => configureBtn!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onAddProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps real error text and Retry button for non-missing transport failures", async () => {
+    const onReload = vi.fn();
+    const failedProvider: PanelProvider = {
+      id: "claude",
+      name: "Claude Code",
+      engine: "claude",
+      models: [],
+      error: "与电脑的连接正在重连",
+      errorCode: "node_reconnecting",
+    };
+    act(() =>
+      root.render(
+        <ModelPanel
+          anchor={anchor}
+          onClose={vi.fn()}
+          providers={[failedProvider]}
+          state={{ current: null, recommended: [] }}
+          scope="assistant"
+          initialView="routes"
+          onPick={vi.fn(async () => true)}
+          onReload={onReload}
+        />,
+      ),
+    );
+    await flush();
+
+    expect(document.body.querySelector("[data-panel-empty-guide]")).toBeNull();
+    const alert = document.body.querySelector<HTMLElement>('[data-panel-side-note] [role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert!.textContent).toContain("与电脑的连接正在重连");
+    const retryBtn = alert!.querySelector<HTMLButtonElement>("button");
+    expect(retryBtn?.textContent).toBe(t("ui-modelpanel.retry"));
+    act(() => retryBtn!.click());
+    expect(onReload).toHaveBeenCalledWith("claude");
+  });
 });

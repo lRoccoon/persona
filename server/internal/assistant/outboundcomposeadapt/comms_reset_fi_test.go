@@ -17,6 +17,8 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -319,7 +321,7 @@ func TestFI2IdentitySwitchManualEditAndStaleCallbackFence(t *testing.T) {
 	}
 
 	// (c) Real approvaldurable lifecycle fence: ReserveComposingWithJournal -> WithdrawCAS -> PromoteOrPersist(ErrWithdrawn),
-	//     plus real ResolveFlow.ResolvePreparedAnswerAt -> FinishPrepared -> Discard("resolved") proving UserResolution stays allowed_*.
+	//     plus real ResolveFlow.AnswerPrepared -> Publish -> Discard("resolved") proving UserResolution stays allowed_*.
 	fi2Store := newFI2LifecycleStore()
 	fi2Host := &fi2DurableHost{FakeBase: platformtest.NewBase(t)}
 	fi2Host.SetStore(fi2Store)
@@ -349,7 +351,7 @@ func TestFI2IdentitySwitchManualEditAndStaleCallbackFence(t *testing.T) {
 		t.Fatalf("DurableMessageSendEventID = %q, want %q", gotEvt, lateActionID)
 	}
 
-	// Real ResolveFlow.ResolvePreparedAnswerAt -> FinishPrepared fires Op.Discard(ctx, "resolved"):
+	// Real ResolveFlow.AnswerPrepared -> Publish fires Op.Discard(ctx, "resolved"):
 	// RecordCardDiscarded("resolved") MUST NOT overwrite the settled ResolutionAllowedIdentitySwitched!
 	resolveIx := approvaldurable.NewMessageSendPlaceholderIx("ix_fi2_resolve", "m1", "s1", "Peer Human", false, created.Add(time.Minute), time.Hour)
 	resolveDurable := fi2MessageSendDurable(t, "ix_fi2_resolve", actionID, "outbound:fi2-resolve")
@@ -358,30 +360,23 @@ func TestFI2IdentitySwitchManualEditAndStaleCallbackFence(t *testing.T) {
 		t.Fatal("PersistTracked for ResolveFlow failed")
 	}
 	discardDone := make(chan string, 1)
-	card := &fi2ResolveCard{
-		ix:       resolveIx,
-		resolved: make(chan struct{}),
-		done:     make(chan proto.Resolution, 1),
-		prepared: &approvaldurable.Prepared{
-			Caller:  context.Background(),
-			Durable: savedDurable,
-			Op: approvalops.Operation{
-				Durable: resolveDurable,
-				Apply: func(_ context.Context, _ proto.Resolution) (string, error) {
-					comp.RecordActionSettlement(actionID, chosenUser.Connector, "main", "card", false, true, approvedHash, sentHash, false, nil, nil, nil)
-					return `{"sent":true}`, nil
-				},
-				Discard: func(_ context.Context, status string) {
-					comp.RecordCardDiscarded(actionID, status)
-					discardDone <- status
-				},
-			},
+	op := approvalops.Operation{
+		Durable: resolveDurable,
+		Apply: func(_ context.Context, _ proto.Resolution) (string, error) {
+			comp.RecordActionSettlement(actionID, chosenUser.Connector, "main", "card", false, true, approvedHash, sentHash, false, nil, nil, nil)
+			return `{"sent":true}`, nil
+		},
+		Discard: func(_ context.Context, status string) {
+			comp.RecordCardDiscarded(actionID, status)
+			discardDone <- status
 		},
 	}
-	port := &fi2ResolvePort{base: fi2Host, durable: durableComp, card: card}
+	port := &fi2ResolvePort{base: fi2Host, durable: durableComp}
+	resolveIx.ExpiresAt = time.Now().Add(time.Hour)
+	card := cardbooktest.Pend(&port.cards, cardbooktest.Card{Ix: resolveIx, Prepared: cardbook.NewRetained(context.Background(), op, savedDurable, resolveIx.ExpiresAt)})
 	yes := true
-	if err := (approvaldurable.ResolveFlow{}).ResolvePreparedAnswerAt(port, context.Background(), card, proto.Resolution{Allow: &yes}, false, false, func(proto.Interaction) bool { return true }); err != nil {
-		t.Fatalf("ResolvePreparedAnswerAt failed: %v", err)
+	if err := (approvaldurable.ResolveFlow{}).AnswerPrepared(port, context.Background(), card, proto.Resolution{Allow: &yes}, false, false, cardbooktest.Any); err != nil {
+		t.Fatalf("AnswerPrepared failed: %v", err)
 	}
 	select {
 	case st := <-discardDone:
@@ -1161,66 +1156,15 @@ func (h *fi2DurableHost) RecordEndBy(proto.Interaction, string, string, *proto.R
 func (h *fi2DurableHost) RestoresItself(proto.Interaction) bool    { return false }
 func (h *fi2DurableHost) TellResolved(assistantwire.FleetResolved) {}
 
-type fi2ResolveCard struct {
-	ix         proto.Interaction
-	prepared   *approvaldurable.Prepared
-	claimed    bool
-	resolution *proto.Resolution
-	endedBy    string
-	resolved   chan struct{}
-	done       chan proto.Resolution
-	expired    bool
-}
-
-func (c *fi2ResolveCard) IxPtr() *proto.Interaction           { return &c.ix }
-func (c *fi2ResolveCard) Prepared() *approvaldurable.Prepared { return c.prepared }
-func (c *fi2ResolveCard) Claimed() bool                       { return c.claimed }
-func (c *fi2ResolveCard) SetClaimed(v bool)                   { c.claimed = v }
-func (c *fi2ResolveCard) Orphaned() bool                      { return false }
-func (c *fi2ResolveCard) HandedToOwner() bool                 { return false }
-func (c *fi2ResolveCard) Resolution() *proto.Resolution       { return c.resolution }
-func (c *fi2ResolveCard) SetResolution(r *proto.Resolution)   { c.resolution = r }
-func (c *fi2ResolveCard) Resolved() chan struct{}             { return c.resolved }
-func (c *fi2ResolveCard) SetResolved(ch chan struct{})        { c.resolved = ch }
-func (c *fi2ResolveCard) Done() chan proto.Resolution         { return c.done }
-func (c *fi2ResolveCard) EndedBy() string                     { return c.endedBy }
-func (c *fi2ResolveCard) SetEndedBy(by string)                { c.endedBy = by }
-func (c *fi2ResolveCard) Expired() bool                       { return c.expired }
-func (c *fi2ResolveCard) SetExpired(v bool)                   { c.expired = v }
-func (c *fi2ResolveCard) SetAnswered(_, _ string)             {}
-
 type fi2ResolvePort struct {
-	approvaldurable.ClarifyPort
+	approvaldurable.ResolvePort
 	base    platform.Base
-	mu      sync.Mutex
 	durable *approvaldurable.Component
-	card    *fi2ResolveCard
+	cards   cardbook.Book
 }
 
-type fi2FleetTx struct {
-	approvaldurable.FleetTx
-	card *fi2ResolveCard
-}
-
-func (tx fi2FleetTx) CardByID(id string) approvaldurable.ClarifyCard {
-	if tx.card == nil || tx.card.ix.ID != id {
-		return nil
-	}
-	return tx.card
-}
-
-func (tx fi2FleetTx) CardCurrent(card approvaldurable.ClarifyCard) bool {
-	c, ok := card.(*fi2ResolveCard)
-	return ok && c == tx.card
-}
-
-func (p *fi2ResolvePort) Hello(ctx context.Context) assistantwire.Hello { return p.base.Hello(ctx) }
-func (p *fi2ResolvePort) WithFleet(fn func(approvaldurable.FleetTx)) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	fn(fi2FleetTx{card: p.card})
-}
-func (p *fi2ResolvePort) PersistentOwnerProposal(proto.Interaction) bool        { return false }
+func (p *fi2ResolvePort) Hello(ctx context.Context) assistantwire.Hello         { return p.base.Hello(ctx) }
+func (p *fi2ResolvePort) Cards() *cardbook.Book                                 { return &p.cards }
 func (p *fi2ResolvePort) ClearCardNotice(string, time.Time)                     {}
 func (p *fi2ResolvePort) RecordEndBy(string, string, string, *proto.Resolution) {}
 func (p *fi2ResolvePort) RecordEndOccurrenceStrictBy(proto.Interaction, string, string, *proto.Resolution) error {
@@ -1231,21 +1175,18 @@ func (p *fi2ResolvePort) CardBurstResolved(context.Context, proto.Interaction, p
 }
 func (p *fi2ResolvePort) InteractionResolvedSoon(context.Context, proto.Interaction, proto.Resolution, string) {
 }
-func (p *fi2ResolvePort) FinishPending(approvaldurable.ClarifyCard) {}
-func (p *fi2ResolvePort) Durable() *approvaldurable.Component       { return p.durable }
+func (p *fi2ResolvePort) FinishPending(*cardbook.Card)        {}
+func (p *fi2ResolvePort) Durable() *approvaldurable.Component { return p.durable }
 func (p *fi2ResolvePort) AlreadyAnswered(id, status string, _ proto.Resolution) error {
 	return errors.New("already answered " + id + ":" + status)
 }
-func (p *fi2ResolvePort) TerminalError(n approvaldurable.TerminalNotice) error { return n.Msg }
+func (p *fi2ResolvePort) TerminalError(n cardbook.TerminalNotice) error { return n.Msg }
 func (p *fi2ResolvePort) JournalApplying(context.Context, proto.Interaction) error {
 	return nil
 }
 func (p *fi2ResolvePort) KeepAlways(proto.Interaction, proto.Resolution)                           {}
 func (p *fi2ResolvePort) JournalFinished(context.Context, proto.Interaction, string, string, bool) {}
 func (p *fi2ResolvePort) JournalAborted(context.Context, proto.Interaction)                        {}
-func (p *fi2ResolvePort) EndPreparedIf(card approvaldurable.ClarifyCard, status, reason, text string, guard func(*approvaldurable.Prepared) bool) bool {
-	return (approvaldurable.ResolveFlow{}).EndPreparedIfBy(p, card, status, reason, text, guard, "")
-}
 func (p *fi2ResolvePort) DispatchConversationScheduled(context.Context, string, string) bool {
 	return false
 }

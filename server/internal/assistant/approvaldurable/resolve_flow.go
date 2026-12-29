@@ -12,6 +12,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -33,7 +34,7 @@ type ResolvePort interface {
 	AlreadyAnswered(id, status string, kept proto.Resolution) error
 	// TerminalError builds the root's typed terminal receipt for a structured
 	// ended reason (HTTP 410 code/reason/localized copy).
-	TerminalError(notice TerminalNotice) error
+	TerminalError(notice cardbook.TerminalNotice) error
 
 	JournalApplying(ctx context.Context, ix proto.Interaction) error
 	KeepAlways(ix proto.Interaction, r proto.Resolution)
@@ -41,9 +42,6 @@ type ResolvePort interface {
 	RecordEndOccurrenceStrictBy(ix proto.Interaction, status, by string, kept *proto.Resolution) error
 	RecordEndBy(id, status, by string, kept *proto.Resolution)
 	JournalFinished(ctx context.Context, ix proto.Interaction, status, text string, finalized bool)
-	// JournalAborted retires a withdrawn occurrence without a deliverable result
-	// (#35551): a withdrawn card must not bounce a self-relay outcome.
-	JournalAborted(ctx context.Context, ix proto.Interaction)
 	// ClearCardNotice drops a transient coordination notice once its card ends
 	// (#35658), so a later render never resurfaces it.
 	ClearCardNotice(id string, createdAt time.Time)
@@ -52,7 +50,8 @@ type ResolvePort interface {
 	CardBurstResolved(ctx context.Context, ix proto.Interaction, kept proto.Resolution, status string)
 	InteractionResolvedSoon(ctx context.Context, ix proto.Interaction, r proto.Resolution, status string)
 
-	FinishPending(card ClarifyCard)
+	// FinishPending ends the card once its end was told, unless that was done.
+	FinishPending(card *cardbook.Card)
 }
 
 // ResolveFlow is the stateless home of prepared-answer resolution and terminal
@@ -63,522 +62,283 @@ type resolveFlow struct{}
 // ResolveFlow is the root package's name for the resolve/terminal flow.
 type ResolveFlow = resolveFlow
 
-// ResolvePreparedAnswerAt claims once, rechecks and applies through the retained
-// owner operation, then records the honest terminal outcome. In particular it
-// never treats clarification, a proxy answer or a remembered grant as Allow.
-//
-// It is a verbatim move of the root resolvePreparedAnswerAt behind ResolvePort;
-// the root passes the nil-safe expectation matcher and the authorization
-// presence as plain values so the durable package never names root types.
-func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context, card ClarifyCard,
-	r proto.Resolution, remember, authorized bool, matches func(proto.Interaction) bool) error {
-	var (
-		ix         proto.Interaction
-		callerDead bool
-	)
-	p.WithFleet(func(FleetTx) {
-		ix = *card.IxPtr()
-		a := card.Prepared()
-		callerDead = a != nil && matches(ix) && !ix.Resumable && !a.Clarified && a.Caller != nil && a.Caller.Err() != nil
-	})
-	// A dead non-resumable caller cannot execute this card. Retire it before
-	// validating fields so a delayed cleanup never turns its stale Allow into 502.
-	if callerDead {
-		if f.endPreparedWithResolutionByCtx(p, ctx, card, "cancelled", "", proto.Resolution{Dismiss: true, Reason: "caller_gone"},
-			"The caller stopped waiting; nothing was executed.", func(a *Prepared) bool {
-				live := *card.IxPtr()
-				return matches(live) && !live.Resumable && !a.Clarified && a.Caller != nil && a.Caller.Err() != nil
-			}, "") {
-			// EndPreparedIfBy recorded the structured caller_gone receipt; return the
-			// same typed terminal error a concurrent click would replay.
-			var notice *TerminalNotice
-			p.WithFleet(func(FleetTx) {
-				if a := card.Prepared(); a != nil {
-					notice = a.TerminalErr
-				}
-			})
-			if notice != nil {
-				return p.TerminalError(*notice)
+// AnswerPrepared claims an approval for answer r, rechecks and applies it through its operation, and tells what came
+// of it. Clarification, a proxy's answer or a remembered grant is never an Allow. matches says whether a card is the
+// one answered; standing that a standing authorization answers.
+func (f ResolveFlow) AnswerPrepared(p ResolvePort, ctx context.Context, card *cardbook.Card,
+	r proto.Resolution, remember, standing bool, matches func(proto.Interaction) bool) error {
+	cards := p.Cards()
+	// A caller that is gone for good cannot execute this card. Retire it before validating fields, so a delayed cleanup
+	// never turns its stale Allow into a 502.
+	if cards.CallerGone(card, matches) {
+		if f.EndCtx(p, ctx, card, cardbook.NewEnding("cancelled", "caller_gone", "The caller stopped waiting; nothing was executed.").WhenCallerGone(matches)) {
+			if notice := cards.Notice(card); notice != nil {
+				return p.TerminalError(*notice) // what a concurrent click would replay
 			}
-			return fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
+			v := cards.Interaction(card)
+			return fmt.Errorf("interaction %s is %w", v.ID, cardanswer.ErrNotPending)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
-	if authorized || r.Remembered {
-		// Other prepared operations still require a fresh owner decision. A
-		// detachable command is the narrow exception: before release its original
-		// hook executes once under the new Always rule; after release Apply only
-		// records a no-retry covered outcome and creates no grant.
-		if authorized || !ix.Detachable {
-			return errors.New("a standing or remembered authorization cannot approve a prepared card")
-		}
+	v := cards.Interaction(card)
+	// A detachable command is the one approval a remembered Always may answer: before release its hook executes once
+	// under the new rule; after it Apply only records that the call is covered, and grants nothing.
+	if standing || r.Remembered && !v.Detachable {
+		return errors.New("a standing or remembered authorization cannot approve a prepared card")
 	}
-	if !EditedAnswerAllowed(ix, r) {
-		return ErrInvalidEditedAnswer
+	if !cardanswer.EditedAnswerAllowed(v, r, outboundtext.MaxMessageBytes) {
+		return cardanswer.ErrInvalidEditedAnswer
 	}
-	if err := ValidateSenderSelection(ix, r); err != nil {
+	if err := cardanswer.ValidateSenderSelection(v, r); err != nil {
 		return err
 	}
-	var sourceFacts string
-	p.WithFleet(func(FleetTx) {
-		sourceFacts = SourceFacts(card.Prepared())
-	})
-	if err := outboundvoice.ValidateVoiceGateResolution(ix, r, sourceFacts); err != nil {
+	if err := outboundvoice.ValidateVoiceGateResolution(v, r, cards.SourceFacts(card)); err != nil {
 		return err
 	}
-	for _, field := range ix.Fields {
+	for _, field := range v.Fields {
 		if r.Allow != nil && *r.Allow && !field.Optional && strings.TrimSpace(r.Values[field.Key]) == "" {
-			return fmt.Errorf("%w: %w", ErrMissingInteractionField, i18n.Err("hub-hub.fill_in", i18n.Args{"field": field.Label}))
+			return fmt.Errorf("%w: %w", cardanswer.ErrMissingField, i18n.Err("hub-hub.fill_in", i18n.Args{"field": field.Label}))
 		}
 	}
-	r.Values = DeclaredValues(ix, r.Values)
-	r = cardanswer.Honest(ix, r)
-	drQuarantined := r.UserAllowed() && p.Hello(ctx).Assistant.DRQuarantine
-
-	var (
-		a               *Prepared
-		earlyErr        error
-		waitResolved    <-chan struct{}
-		alreadyAnswered bool
-		replayNotice    *TerminalNotice
-		replayStatus    string
-		replayTold      proto.Resolution
-		waitAttempt     <-chan struct{}
-		expired         bool
-		expiredGen      uint64
-		clarified       bool
-		caller          context.Context
-	)
-	p.WithFleet(func(tx FleetTx) {
-		ix = *card.IxPtr()
-		if card.HandedToOwner() && r.AnsweredBy == proto.AnsweredByAssistant {
-			earlyErr = ErrCardHandedToOwner
-			return
-		}
-		if !matches(ix) {
-			earlyErr = fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
-			return
-		}
-		a = card.Prepared()
-		if a == nil {
-			earlyErr = fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
-			return
-		}
-		if !tx.CardCurrent(card) || a.Terminal || card.Claimed() {
-			// A concurrent terminal claim may still be publishing. Wait for its
-			// broadcast before replaying so the second click returns the truthful
-			// terminal receipt rather than a typed-nil or a half-written outcome.
-			if a.Terminal && card.Resolved() != nil {
-				waitResolved = card.Resolved()
-				return
-			}
-			if notice := a.TerminalErr; notice != nil {
-				replayNotice = notice
-				alreadyAnswered = true
-				return
-			}
-			kept := r
-			if res := card.Resolution(); res != nil {
-				kept = *res
-			}
-			replayStatus = textfmt.CmpOr(a.FinalStatus, cardanswer.EndStatus(kept))
-			replayTold = cardanswer.Redacted(ix, kept)
-			alreadyAnswered = true
-			return
-		}
-		if attempt := a.Attempt; attempt != nil {
-			waitAttempt = attempt.Done
-			return
-		}
-		if now, persistent := time.Now(), p.PersistentOwnerProposal(ix); a.DetachedWaitElapsedLocked(persistent, now) || a.clarifiedElapsedLocked(persistent, now) || a.OneShotElapsedLocked(ix.ExpiresAt, persistent, now) {
-			// The original deadline can elapse while a stored row is being read.
-			// A delayed timer must not extend the owner's execution authority.
-			expiredGen = a.DecisionGen
-			expired = true
-			return
-		}
-		if drQuarantined {
-			earlyErr = ErrDRQuarantined
-			return
-		}
-		card.SetClaimed(true)
-		rCopy := r
-		card.SetResolution(&rCopy)
-		card.SetEndedBy(textfmt.CmpOr(cardanswer.EndedBy("", &r), db.EndedBy(ctx))) // for the history: who answered (recordEndBy)
-		if card.Resolved() == nil {
-			card.SetResolved(make(chan struct{}))
-		}
-		a.Terminal = true
-		clarified = a.Clarified
-		caller = a.Caller
-		a.StopTimersLocked()
-	})
-	if earlyErr != nil {
-		return earlyErr
+	r.Values = cardanswer.DeclaredValues(v, r.Values)
+	r = cardanswer.Honest(v, r)
+	var refuse error
+	if r.UserAllowed() && p.Hello(ctx).Assistant.DRQuarantine {
+		refuse = ErrDRQuarantined
 	}
-	if waitResolved != nil {
-		select {
-		case <-waitResolved:
-		case <-ctx.Done():
-			return ctx.Err()
+	res := cards.Decide(ctx, card, r, textfmt.CmpOr(cardanswer.EndedBy("", &r), db.EndedBy(ctx)), matches, refuse)
+	switch res.Deciding() {
+	case cardbook.DecideNot:
+		return res.Err()
+	case cardbook.DecideExpired:
+		ClarifyFlow{}.WaitOver(p, card, res.Generation())
+		return fmt.Errorf("interaction %s is %w", v.ID, cardanswer.ErrNotPending)
+	case cardbook.DecideOver:
+		if notice := res.Notice(); notice != nil {
+			return p.TerminalError(*notice)
 		}
-		p.WithFleet(func(FleetTx) {
-			cur := card.Prepared()
-			if notice := cur.TerminalErr; notice != nil {
-				replayNotice = notice
-				return
-			}
-			kept := r
-			if res := card.Resolution(); res != nil {
-				kept = *res
-			}
-			replayStatus = textfmt.CmpOr(cur.FinalStatus, cardanswer.EndStatus(kept))
-			replayTold = cardanswer.Redacted(ix, kept)
-		})
-		if replayNotice != nil {
-			return p.TerminalError(*replayNotice)
-		}
-		return p.AlreadyAnswered(ix.ID, replayStatus, replayTold)
+		status, kept := res.First()
+		return p.AlreadyAnswered(v.ID, status, kept)
 	}
-	if alreadyAnswered {
-		if replayNotice != nil {
-			return p.TerminalError(*replayNotice)
-		}
-		return p.AlreadyAnswered(ix.ID, replayStatus, replayTold)
+	d := res.Decision()
+	end := f.carryOut(p, ctx, d, r)
+	r = cards.Decided(d, end.status, end.report, end.text, end.r, end.notice, end.err)
+	_ = f.Publish(p, card, end.status)
+	if remember && end.err == nil && r.UserAllowed() {
+		p.KeepAlways(d.Interaction(), r)
 	}
-	if waitAttempt != nil {
-		select {
-		case <-waitAttempt:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		return f.ResolvePreparedAnswerAt(p, ctx, card, r, remember, authorized, matches)
-	}
-	if expired {
-		ClarifyFlow{}.ExpirePreparedGen(p, card, expiredGen)
-		return fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
-	}
-
-	status := cardanswer.EndStatus(r)
-	a.ReportStatus = status
-	text := textfmt.CmpOr(a.Op.Unanswered, prompts.RenderSettingUnanswered())
-	var applyErr error
-	var endedNotice *TerminalNotice
-	switch {
-	case r.UserDenied():
-		a.ReportStatus = "denied"
-		text = textfmt.CmpOr(a.Op.Denied, "The user declined the change: nothing changed.")
-		if note := outboundtext.SanitizeOwnerDenyNote(r.Message, cardpolicy.ClarifyQuestionRunes); note != "" {
-			text += " Owner note: " + note
-		}
-		p.Durable().Finish(ctx, ix, a.Durable, db.PreparedApprovalDenied)
-	case r.UserAllowed():
-		a.ReportStatus = "resolved"
-		applyCtx := ctx
-		if !clarified && caller != nil {
-			// Before clarification the original caller still owns the apply, as
-			// before this coordinator existed. Its cancellation must keep the old
-			// no-caller/no-change behavior; after clarification that caller has
-			// legitimately returned, so the final owner action supplies the ctx.
-			applyCtx = caller
-			if err := caller.Err(); err != nil {
-				status = "cancelled"
-				a.ReportStatus = "cancelled"
-				r = proto.Resolution{Dismiss: true, Reason: "caller_gone"}
-				text = fmt.Sprintf("The change was approved after its caller stopped waiting: nothing changed (%v).", err)
-				endedNotice = TerminalNoticeFor(ix, status, r, nil)
-				p.Durable().Finish(ctx, ix, a.Durable, db.PreparedApprovalCancelled)
-				break
-			}
-		}
-		if a.Durable != nil && (a.Durable.Private() || ix.Private) && r.Remembered {
-			applyErr = fmt.Errorf("%w: private approval requires a fresh owner decision", approvalops.ErrNotApplied)
-		}
-		if applyErr == nil && a.Durable != nil {
-			applyErr = p.Durable().Claim(ctx, ix, a.Durable)
-		}
-		if applyErr == nil && clarified {
-			if err := p.JournalApplying(ctx, ix); err != nil {
-				if errors.Is(err, ErrExecutionUncertain) {
-					// The earlier apply may already have executed. Preserve its honest
-					// failure and keep applyErr non-nil so no grant or standing rule is
-					// created; the ordinary ErrNotApplied cancellation must not rewrite it.
-					applyErr = err
-				} else {
-					applyErr = fmt.Errorf("%w: the approval journal could not record execution: %v", approvalops.ErrNotApplied, err)
-				}
-			}
-		}
-		if applyErr == nil {
-			// UserAllowed is checked by the coordinator, and the owner operation
-			// rechecks current state immediately before its one apply.
-			text, applyErr = a.Op.Apply(applyCtx, r)
-		}
-		if applyErr != nil {
-			// #35653/#35658: one canonical classifier maps stale/withdrawn/
-			// not-applied/uncertain apply errors to status, text, the 410 receipt
-			// and the durable finish state. It lives in this package so the root
-			// and the flow cannot drift.
-			var code, reason, finishState string
-			var msg error
-			status, a.ReportStatus, r, text, code, reason, msg, finishState, applyErr = ClassifyPreparedApplyError(applyErr, r, fleetview.EndedError)
-			if code != "" {
-				endedNotice = &TerminalNotice{
-					ID: ix.ID, Status: status, Code: code, Reason: reason, Msg: msg,
-					Kept: cardanswer.Redacted(ix, r),
-				}
-			}
-			if finishState != "" {
-				p.Durable().Finish(ctx, ix, a.Durable, finishState)
-			}
-		} else {
-			p.Durable().Finish(ctx, ix, a.Durable, db.PreparedApprovalCompleted)
-		}
-	case r.Allow != nil:
-		// An assistant/supervisor-attributed Allow is neither an owner Allow nor
-		// an owner Deny. It ends without executing the retained operation.
-		a.ReportStatus = "cancelled"
-		text = textfmt.CmpOr(a.Op.Unanswered, "The approval ended without a fresh owner Allow; nothing changed.")
-		p.Durable().Finish(ctx, ix, a.Durable, db.PreparedApprovalCancelled)
-	default:
-		p.Durable().Finish(ctx, ix, a.Durable, db.PreparedApprovalCancelled)
-	}
-
-	p.WithFleet(func(FleetTx) {
-		ix = *card.IxPtr()
-		if ix.Detachable && clarified && r.UserAllowed() && applyErr == nil {
-			// A late detached Allow records a continuation grant, not permission to
-			// replay the original hook. Only grant consumption may return this call's
-			// execution Allow (approval_detached.go enforces that distinction).
-			r.ApprovalID = ix.ID
-		}
-		a.Outcome = approvalops.Outcome{Text: text}
-		a.Err = applyErr
-		a.Result = r
-		a.FinalStatus = status
-		a.TerminalErr = endedNotice
-		card.SetResolution(&r)
-		card.SetAnswered(r.AnsweredBy, r.Reason)
-		card.SetExpired(false)
-	})
-	f.FinishPrepared(p, card, status)
-	if remember && applyErr == nil && r.UserAllowed() {
-		p.KeepAlways(ix, r)
-	}
-	if endedNotice != nil {
-		return p.TerminalError(*endedNotice)
+	if end.notice != nil {
+		return p.TerminalError(*end.notice)
 	}
 	return nil
 }
 
-// EndPreparedIfBy arbitrates with an in-flight question and rechecks guard after
-// that attempt finishes. A stale decision/pause timer therefore cannot end a
-// card whose state changed while its callback was waiting. It returns whether
-// this call actually won and finished the card.
-func (f ResolveFlow) EndPreparedIfBy(p ResolvePort, card ClarifyCard, status, reason, text string,
-	guard func(*Prepared) bool, by string) bool {
-	r := proto.Resolution{Dismiss: true, Reason: reason}
-	return f.endPreparedWithResolutionByCtx(p, context.Background(), card, status, "", r, text, guard, by)
+// carried is what carrying a decision out came to: the history's status, the one its conversation is told, the words
+// for that, and the receipt of an end with a reason of its own.
+type carried struct {
+	status, report, text string
+	r                    proto.Resolution
+	notice               *cardbook.TerminalNotice
+	err                  error
 }
 
-func (f ResolveFlow) endPreparedRecoveredBy(p ResolvePort, card ClarifyCard, status, reportStatus string,
-	r proto.Resolution, text, by string) bool {
-	return f.endPreparedWithResolutionByCtx(p, context.Background(), card, status, reportStatus, r, text, nil, by)
-}
-
-func (f ResolveFlow) endPreparedWithResolutionByCtx(p ResolvePort, ctx context.Context, card ClarifyCard, status, reportStatus string,
-	r proto.Resolution, text string, guard func(*Prepared) bool, by string) bool {
-	for {
-		var (
-			waitDone <-chan struct{}
-			won      bool
-		)
-		p.WithFleet(func(tx FleetTx) {
-			a := card.Prepared()
-			if a == nil || a.Terminal || card.Claimed() || !tx.CardCurrent(card) {
-				return
-			}
-			if attempt := a.Attempt; attempt != nil {
-				waitDone = attempt.Done
-				return
-			}
-			if guard != nil && !guard(a) {
-				return
-			}
-			if text == "" {
-				if status == "expired" {
-					text = "The approval window ended before the owner answered; nothing was executed."
-				} else {
-					text = textfmt.CmpOr(a.Op.Unanswered, prompts.RenderSettingUnanswered())
-				}
-			}
-			if by != "" {
-				// Only the lifecycle call that wins the terminal claim may replace an
-				// already-claimed answer's attribution.
-				card.SetEndedBy(by)
-			}
-			a.Terminal = true
-			a.FinalStatus = status
-			if reportStatus != "" {
-				a.ReportStatus = reportStatus
-			}
-			card.SetClaimed(true)
-			card.SetExpired(status == "expired")
-			a.StopTimersLocked()
-			rCopy := r
-			a.TerminalErr = TerminalNoticeFor(*card.IxPtr(), status, rCopy, nil)
-			a.Result = rCopy
-			card.SetResolution(&rCopy)
-			a.Outcome = approvalops.Outcome{Text: text}
-			if card.Resolved() == nil {
-				card.SetResolved(make(chan struct{}))
-			}
-			won = true
-		})
-		if waitDone != nil {
-			select {
-			case <-waitDone:
-				continue
-			case <-ctx.Done():
-				return false
-			}
+func (f ResolveFlow) carryOut(p ResolvePort, ctx context.Context, d cardbook.Decision, r proto.Resolution) carried {
+	ix, op, durable := d.Interaction(), d.Operation(), d.Durable()
+	out := carried{status: cardanswer.EndStatus(r), r: r, text: textfmt.CmpOr(op.Unanswered, prompts.RenderSettingUnanswered())}
+	out.report = out.status
+	switch {
+	case r.UserDenied():
+		out.report, out.text = "denied", textfmt.CmpOr(op.Denied, "The user declined the change: nothing changed.")
+		if note := outboundtext.SanitizeOwnerDenyNote(r.Message, cardpolicy.ClarifyQuestionRunes); note != "" {
+			out.text += " Owner note: " + note
 		}
-		if !won {
-			return false
+		p.Durable().Finish(ctx, ix, durable, db.PreparedApprovalDenied)
+		return out
+	case !r.UserAllowed():
+		if r.Allow != nil {
+			// An assistant's or a supervisor's Allow is neither the owner's Allow nor their Deny.
+			out.report, out.text = "cancelled", textfmt.CmpOr(op.Unanswered, "The approval ended without a fresh owner Allow; nothing changed.")
 		}
-		f.FinishPrepared(p, card, status)
-		return true
+		p.Durable().Finish(ctx, ix, durable, db.PreparedApprovalCancelled)
+		return out
 	}
+	out.report = "resolved"
+	applyCtx := ctx
+	if caller := d.Caller(); !d.Clarified() && caller != nil {
+		// Until it is asked about, the caller owns the apply and its going away means no change. After that the caller
+		// has rightly returned, and the owner's action supplies the context.
+		applyCtx = caller
+		if err := caller.Err(); err != nil {
+			out.status, out.report = "cancelled", "cancelled"
+			out.r = proto.Resolution{Dismiss: true, Reason: "caller_gone"}
+			out.text = fmt.Sprintf("The change was approved after its caller stopped waiting: nothing changed (%v).", err)
+			out.notice = cardbook.TerminalNoticeFor(ix, out.status, out.r, nil)
+			p.Durable().Finish(ctx, ix, durable, db.PreparedApprovalCancelled)
+			return out
+		}
+	}
+	if durable != nil && (durable.Private() || ix.Private) && r.Remembered {
+		out.err = fmt.Errorf("%w: private approval requires a fresh owner decision", approvalops.ErrNotApplied)
+	}
+	if out.err == nil && durable != nil {
+		out.err = p.Durable().Claim(ctx, ix, durable)
+	}
+	if out.err == nil && d.Clarified() {
+		if err := p.JournalApplying(ctx, ix); err != nil {
+			// An uncertain earlier apply may already have executed: that failure is kept as it is, and grants nothing.
+			if out.err = err; !errors.Is(err, ErrExecutionUncertain) {
+				out.err = fmt.Errorf("%w: the approval journal could not record execution: %v", approvalops.ErrNotApplied, err)
+			}
+		}
+	}
+	if out.err == nil {
+		// The operation rechecks the current state immediately before its one apply.
+		out.text, out.err = op.Apply(applyCtx, r)
+	}
+	if out.err == nil {
+		p.Durable().Finish(ctx, ix, durable, db.PreparedApprovalCompleted)
+		return out
+	}
+	// One classifier maps stale, withdrawn, not applied and uncertain to status, words, receipt and the row's end
+	// (#35653, #35658).
+	var code, reason, finish string
+	var msg error
+	out.status, out.report, out.r, out.text, code, reason, msg, finish, out.err = ClassifyPreparedApplyError(out.err, r, fleetview.EndedError)
+	if code != "" {
+		out.notice = &cardbook.TerminalNotice{ID: ix.ID, Status: out.status, Code: code, Reason: reason, Msg: msg, Kept: cardanswer.Redacted(ix, out.r)}
+	}
+	if finish != "" {
+		p.Durable().Finish(ctx, ix, durable, finish)
+	}
+	return out
 }
 
-// EndPreparedByID routes a lifecycle ending through the prepared card's one
-// terminal boundary. False means no live prepared card exists; the caller keeps
-// its non-prepared path. The existence read and the claim are separate: the
-// claim itself rechecks identity, terminal state and in-flight attempts.
-func (f ResolveFlow) EndPreparedByID(p ResolvePort, id, status, text, by string) bool {
-	var (
-		card     ClarifyCard
-		prepared bool
-	)
-	p.WithFleet(func(tx FleetTx) {
-		card = tx.CardByID(id)
-		prepared = card != nil && card.Prepared() != nil
-	})
-	if !prepared {
+// usualEnd words an approval that ended without an answer.
+func usualEnd(op approvalops.Operation, status string) string {
+	if status == "expired" {
+		return "The approval window ended before the owner answered; nothing was executed."
+	}
+	return textfmt.CmpOr(op.Unanswered, prompts.RenderSettingUnanswered())
+}
+
+// End ends an approval without an answer and tells it; false when it was answered, ended or replaced first, or e does
+// not hold any more.
+func (f ResolveFlow) End(p ResolvePort, card *cardbook.Card, e cardbook.Ending) bool {
+	return f.EndCtx(p, context.Background(), card, e)
+}
+
+// EndCtx is End for a caller that waits for a question on its way only as long as ctx.
+func (f ResolveFlow) EndCtx(p ResolvePort, ctx context.Context, card *cardbook.Card, e cardbook.Ending) bool {
+	if !p.Cards().EndPrepared(ctx, card, e, usualEnd) {
 		return false
 	}
-	// A live prepared card exists even when an owner claim or another terminal
-	// callback wins the arbitration. Returning false here would send the root's
-	// lifecycle caller down its non-prepared fallback, which records a second
-	// cancellation and can remove the card while the owner apply is still in
-	// flight. The winner owns publication; losing the claim only means this
-	// caller has nothing further to finish.
-	f.EndPreparedIfBy(p, card, status, "", text, nil, by)
+	_ = f.Publish(p, card, e.Status())
 	return true
 }
 
-// FinishPrepared publishes one terminal state and hands the original caller its
-// result if it is still waiting. The durable result journal is updated before
-// the card disappears, so a restart cannot silently lose the outcome.
-func (f ResolveFlow) FinishPrepared(p ResolvePort, card ClarifyCard, status string) error {
-	var (
-		a             *Prepared
-		proceed       bool
-		r             proto.Resolution
-		clarified     bool
-		ix            proto.Interaction
-		text          string
-		journalStatus string
-		by            string
-		resolved      chan struct{}
-		done          chan proto.Resolution
-	)
-	p.WithFleet(func(FleetTx) {
-		a = card.Prepared()
-		if a == nil || a.Finished {
-			return
-		}
-		a.Finished = true
-		if a.FinalStatus == "" {
-			a.FinalStatus = status
-		}
-		r = a.Result
-		clarified = a.Clarified
-		ix = *card.IxPtr()
-		if status == "expired" && !clarified {
-			// The original tool call is still waiting, so its result is the one place
-			// to identify the expired interaction. A clarified card instead uses its
-			// existing durable journal below; starting another delivery would duplicate it.
-			a.Outcome.Text = cardpolicy.ApprovalResultTextWithSummary(ix.ID, status, cardpolicy.SafeInteractionSummary(ix), a.Outcome.Text)
-		}
-		text = a.Outcome.Text
-		journalStatus = a.ReportStatus
-		if journalStatus == "" {
-			journalStatus = status
-		}
-		by = card.EndedBy()
-		resolved = card.Resolved()
-		done = card.Done()
-		proceed = true
-	})
-	if !proceed {
+// EndApproval ends card if it is an approval. False means it is none, and the caller ends the card as any other; one
+// that someone else is ending is theirs to tell.
+func (f ResolveFlow) EndApproval(p ResolvePort, card *cardbook.Card, e cardbook.Ending) bool {
+	if !p.Cards().IsApproval(card) {
+		return false
+	}
+	f.End(p, card, e)
+	return true
+}
+
+// Publish tells an approval's end once and hands its caller the result. The journal has the result before the card
+// goes, so a restart cannot lose it.
+func (f ResolveFlow) Publish(p ResolvePort, card *cardbook.Card, status string) error {
+	pub, ok := p.Cards().Publish(card, status)
+	if !ok {
 		return nil
 	}
-
-	if a.Op.Discard != nil {
-		go a.Op.Discard(context.Background(), journalStatus)
+	bg, ix, r := context.Background(), pub.Ix, pub.Result
+	withdrawn := status == "cancelled" && r.Dismiss && r.Reason == proto.DismissedWithdrawn
+	if pub.Op.Discard != nil {
+		go pub.Op.Discard(bg, pub.Report)
 	}
 	p.ClearCardNotice(ix.ID, ix.CreatedAt)
-	if a.Durable != nil && !(status == "cancelled" && r.Dismiss && r.Reason == proto.DismissedWithdrawn) {
-		p.Durable().Finish(context.Background(), ix, a.Durable, TerminalState(journalStatus))
+	if pub.Durable != nil && !withdrawn {
+		p.Durable().Finish(bg, ix, pub.Durable, TerminalState(pub.Report))
 	}
 	var kept *proto.Resolution
 	if status != "expired" {
 		told := cardanswer.Redacted(ix, r)
 		kept = &told
 	}
+	by := pub.By
 	if status == "expired" || by == "" {
 		by = cardanswer.EndedBy(status, kept)
 	}
 	var historyErr error
-	if clarified {
-		historyErr = p.RecordEndOccurrenceStrictBy(ix, status, by, kept)
-		if historyErr != nil {
+	if !pub.Clarified {
+		p.RecordEndBy(ix.ID, status, by, kept)
+	} else {
+		if historyErr = p.RecordEndOccurrenceStrictBy(ix, status, by, kept); historyErr != nil {
 			p.Logf("record approval occurrence outcome: %v", historyErr)
 		}
-	} else {
-		p.RecordEndBy(ix.ID, status, by, kept)
-	}
-	if clarified {
-		if status == "cancelled" && r.Dismiss && r.Reason == proto.DismissedWithdrawn {
-			// #35551: a withdrawn card is aborted, not finalized as a deliverable
-			// result, so the self-relay does not bounce it back. #35653 only aborts
-			// once the terminal occurrence was recorded; a failed history write keeps
-			// the recovery journal able to retry.
-			if historyErr == nil {
-				p.JournalAborted(context.Background(), ix)
-			}
-		} else {
-			// The delivery drain retries an unfinalized occurrence before it can hand
-			// off or remove this result. A failed history write therefore cannot leave
-			// a pending row behind without its recovery journal.
-			p.JournalFinished(context.Background(), ix, journalStatus, text, historyErr == nil)
+		switch {
+		case !withdrawn:
+			// The delivery retries an entry that is not final before it hands off or removes the result, so a failed history
+			// write cannot leave a pending row without its journal.
+			p.JournalFinished(bg, ix, pub.Report, pub.Text, historyErr == nil)
+		case historyErr == nil:
+			p.JournalAborted(bg, ix) // a withdrawn card is not a result to send back (#35551)
 		}
 	}
 	if kept != nil {
 		p.ChannelsEnded(ix, kept)
-		p.CardBurstResolved(context.Background(), ix, *kept, status)
-		p.InteractionResolvedSoon(context.Background(), ix, *kept, status)
+		p.CardBurstResolved(bg, ix, *kept, status)
+		p.InteractionResolvedSoon(bg, ix, *kept, status)
 	}
-	if resolved != nil {
-		close(resolved)
-	}
-	select {
-	case done <- r:
-	default:
-	}
+	p.Cards().Deliver(card, r)
 	p.FinishPending(card)
 	return historyErr
+}
+
+// Await waits for an approval's end, or for its caller to be let go with the card still pending. Every waiter hears
+// the end; an auxiliary one, which only looks on, leaves without ending anything.
+func (f ResolveFlow) Await(p ResolvePort, ctx context.Context, card *cardbook.Card, auxiliary bool) (proto.Resolution, error) {
+	cards := p.Cards()
+	wait := cards.AwaitPrepared(card)
+	ended := func() (proto.Resolution, error) {
+		r := cards.PreparedResult(card)
+		p.FinishPending(card)
+		return r, nil
+	}
+	over := func() bool {
+		select {
+		case <-wait.Resolved():
+			return true
+		default:
+			return false
+		}
+	}
+	// An end that is out counts before a release left closed by an earlier question.
+	if over() {
+		return ended()
+	}
+	select {
+	case <-wait.Resolved():
+		return ended()
+	case <-wait.Let():
+		if over() {
+			return ended()
+		}
+		return proto.Resolution{}, ErrApprovalClarifying
+	case <-ctx.Done():
+	}
+	settled, kept := cards.CallerLeft(card, auxiliary, p.Grace())
+	if settled {
+		<-wait.Resolved() // a claim made as the caller left wins: wait for what it came to
+		return ended()
+	}
+	if kept {
+		return proto.Resolution{Dismiss: true}, nil
+	}
+	f.End(p, card, cardbook.NewEnding("cancelled", "caller_gone", "The approval was cancelled before the owner answered; nothing changed."))
+	return proto.Resolution{}, ctx.Err()
 }

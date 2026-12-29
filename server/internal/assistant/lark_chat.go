@@ -445,7 +445,7 @@ func (h larkHost) AgentGone(ix proto.Interaction) bool {
 }
 
 func (h larkHost) ApprovalNudgeDeadline(ix proto.Interaction) (time.Time, bool) {
-	return clarifyFlow.NudgeDeadline(clarifyPortFor(h.s), ix)
+	return h.s.fleet.cards.NudgeBefore(ix)
 }
 
 // ---- the to-dos of topics and of requests from elsewhere ----

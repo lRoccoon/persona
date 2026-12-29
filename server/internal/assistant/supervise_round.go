@@ -5,11 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/task/background"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"maps"
 	"slices"
-	"sync"
 	"time"
 )
 
@@ -49,9 +48,6 @@ func roundTools(list []proto.Tool, allowRetry ...bool) []proto.Tool {
 	})
 }
 
-// backgroundTranscriptLimit is how large a legacy background supervisor's transcript can be before its unread work
-const backgroundTranscriptLimit int64 = 32 << 20
-
 // backgroundKeepsContext is assistant.background_supervisor_keeps_context in effect with settings cfg: the background
 func backgroundKeepsContext(cfg Settings) bool {
 	return cfg.BackgroundSupervisorKeepsContext != nil && *cfg.BackgroundSupervisorKeepsContext
@@ -69,69 +65,6 @@ type superviseRoundReply struct {
 	TranscriptBytes int64  `json:"transcript_bytes"`
 }
 
-// backgroundRoundForksKey persists manager-attested background supervision round forks across restarts (#12650).
-const backgroundRoundForksKey = "assistant.background_round_forks"
-
-// backgroundRoundFork records a manager-attested forked session id created by a background supervisor round (#12650).
-type backgroundRoundFork struct {
-	Base    string    `json:"base"`
-	Machine string    `json:"machine,omitempty"`
-	At      time.Time `json:"at"`
-}
-
-// maxBackgroundRoundForks caps the persisted round fork table so long-running hubs stay bounded.
-const maxBackgroundRoundForks = 512
-
-// superviseRounds is what the rounds' answers say about background supervisors, in memory: the ones to replace and why,
-type superviseRounds struct {
-	mu          sync.Mutex
-	outgrown    map[string]string // background supervisor → why it is replaced at the next chance (no_anchor, oversized)
-	replacement map[string]bool   // a background supervisor started to replace another, until a round of it starts fresh
-	replacedAt  time.Time
-	oldNode     bool
-	forks       map[string]backgroundRoundFork // manager-attested forked round session id → its base background supervisor
-	breaker     superviseBreaker               // circuit breaker / backoff for auth-denied or repeated no-op all_stopped rounds
-	forksLoaded bool
-}
-
-// backgroundForksLocked loads manager-attested round forks from the store once; r.mu is held.
-func (s *Service) backgroundForksLocked(ctx context.Context) bool {
-	r := &s.background.rounds
-	if r.forksLoaded {
-		return true
-	}
-	st := s.store()
-	if st == nil {
-		r.forksLoaded = true
-		return true
-	}
-	var m map[string]backgroundRoundFork
-	if _, err := st.Setting(ctx, backgroundRoundForksKey, &m); err != nil {
-		s.logf("supervise: load background round forks: %v", err)
-		return false
-	}
-	if len(m) > 0 {
-		if r.forks == nil {
-			r.forks = m
-		} else {
-			for k, v := range m {
-				if _, exists := r.forks[k]; !exists {
-					r.forks[k] = v
-				}
-			}
-		}
-	}
-	r.forksLoaded = true
-	return true
-}
-func (s *Service) saveBackgroundForks(ctx context.Context, forks map[string]backgroundRoundFork) {
-	if forks == nil {
-		forks = map[string]backgroundRoundFork{}
-	}
-	s.tasks.turns.judging.LogErr(s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), backgroundRoundForksKey, forks), s.logf, "supervise: save background round forks: %v")
-}
-
-// registerBackgroundRoundFork records a manager-attested forkID returned for baseID (the background supervisor) on
 func (s *Service) registerBackgroundRoundFork(ctx context.Context, machine, forkID, baseID string) {
 	if forkID == "" || baseID == "" || forkID == baseID {
 		return
@@ -143,28 +76,15 @@ func (s *Service) registerBackgroundRoundFork(ctx context.Context, machine, fork
 	if s.devs != nil && machine != "" {
 		machine = s.devs.Canonical(machine)
 	}
-	r := &s.background.rounds
-	r.mu.Lock()
-	s.backgroundForksLocked(ctx)
-	if r.forks == nil {
-		r.forks = map[string]backgroundRoundFork{}
-	}
-	if len(r.forks) >= maxBackgroundRoundForks {
-		oldestID := ""
-		var oldestAt time.Time
-		for id, f := range r.forks {
-			if oldestID == "" || f.At.Before(oldestAt) {
-				oldestID, oldestAt = id, f.At
-			}
-		}
-		if oldestID != "" {
-			delete(r.forks, oldestID)
-		}
-	}
-	r.forks[forkID] = backgroundRoundFork{Base: baseID, Machine: machine, At: time.Now().UTC()}
-	snapshot := maps.Clone(r.forks)
-	r.mu.Unlock()
+	snapshot := s.background.RegisterFork(ctx, s.store(), s.logf, forkID, baseID, machine, time.Now().UTC())
 	s.saveBackgroundForks(ctx, snapshot)
+}
+
+func (s *Service) saveBackgroundForks(ctx context.Context, forks map[string]background.Fork) {
+	if forks == nil {
+		forks = map[string]background.Fork{}
+	}
+	s.tasks.turns.judging.LogErr(s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), background.ForksKey, forks), s.logf, "supervise: save background round forks: %v")
 }
 
 // cachedBackgroundSettings returns the saved BackgroundSupervisor, BackgroundSupervisorMachineID, MachineID, and Main
@@ -185,15 +105,9 @@ func (s *Service) backgroundForkBase(ctx context.Context, machine, id string) (s
 	if base == "" || id == mainID || id == base {
 		return "", false
 	}
-	r := &s.background.rounds
-	r.mu.Lock()
-	s.backgroundForksLocked(ctx)
-	entry, found := r.forks[id]
-	r.mu.Unlock()
-	if found && entry.Base == base {
-		if machine == "" || entry.Machine == "" || s.sameMachine(machine, entry.Machine) {
-			return base, true
-		}
+	entry, found := s.background.ForkBase(ctx, s.store(), s.logf, id, base)
+	if found && (machine == "" || entry.MachineID() == "" || s.sameMachine(machine, entry.MachineID())) {
+		return base, true
 	}
 	return "", false
 }
@@ -284,18 +198,14 @@ func (s *Service) backgroundMatchOf(ctx context.Context, machine, base, routeMac
 		return backgroundMatch{}
 	}
 	m := backgroundMatch{base: base, main: mainID}
-	r := &s.background.rounds
-	r.mu.Lock()
-	s.backgroundForksLocked(ctx)
-	for id, entry := range r.forks {
-		if entry.Base == base && (entry.Machine == "" || s.sameMachine(machine, entry.Machine)) {
+	for id, entry := range s.background.ForksForBase(ctx, s.store(), s.logf, base) {
+		if entry.MachineID() == "" || s.sameMachine(machine, entry.MachineID()) {
 			if m.forks == nil {
 				m.forks = map[string]struct{}{}
 			}
 			m.forks[id] = struct{}{}
 		}
 	}
-	r.mu.Unlock()
 	return m
 }
 func (m backgroundMatch) isFork(sess *proto.Session) bool {
@@ -332,58 +242,20 @@ func (s *Service) hiddenBackgroundRoundForks(ctx context.Context, machine string
 
 // superviseRoundAnswered notes how round res of legacy background supervisor to went (deliverRelay).
 func (s *Service) superviseRoundAnswered(to string, res superviseRoundReply) {
-	r := &s.background.rounds
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if res.Context == "" {
-		if !r.oldNode {
-			r.oldNode = true
-			s.logf("supervise: a background round's answer says nothing of its context (a node from before #7315 keeps the whole conversation, or the same message was asked again)")
-		}
-		return
-	}
-	if res.Context == "fresh" {
-		s.logf("supervise: background round %s: fresh", short(to))
-	} else {
-		s.logf("supervise: background round %s: kept (%s)", short(to), res.Why)
-	}
-	why := ""
-	switch {
-	case res.Context == "kept" && res.Why == "no_anchor":
-		why = "no_anchor"
-	case res.TranscriptBytes > backgroundTranscriptLimit && (res.Context == "fresh" || res.Why == "start_failed"):
-		// Only where rounds restart the process: a conversation that keeps its context for good is neither restarted
-		why = "oversized"
-	}
-	if why == "" {
-		return
-	}
-	if r.outgrown == nil {
-		r.outgrown = map[string]string{}
-	}
-	r.outgrown[to] = why
+	s.background.RecordAnswer(to, background.NewRoundAnswer(res.Context, res.Why, res.TranscriptBytes), s.logf)
 }
 
 // backgroundOutgrown reports why legacy background supervisor id can no longer start another clean round. It reserves
+// the retirement hold through the relay owner and, once confirmed, records concrete retirement evidence.
 func (s *Service) backgroundOutgrown(ctx context.Context, cfg Settings, id string) string {
 	if backgroundKeepsContext(cfg) {
 		return ""
 	}
-	r := &s.background.rounds
-	r.mu.Lock()
-	why := r.outgrown[id]
-	r.mu.Unlock()
+	why := s.background.Outgrown(id)
 	if why == "" {
 		return ""
 	}
-	rl := &s.relays
-	rl.mu.Lock()
-	reserved := s.relayLocked(ctx) && !rl.sending.Sending(id)
-	if reserved {
-		rl.replacingRefs().SetLocked(id, 1) // idempotent retirement hold; backgroundLost/releaseBackground clear it
-	}
-	rl.mu.Unlock()
-	if !reserved {
+	if !s.reserveBackgroundRetirement(ctx, id) {
 		return ""
 	}
 	if c, ok := s.session(ctx, cfg.MachineID, id); !ok || c.Status == proto.StatusWorking || c.Starting {
@@ -391,16 +263,13 @@ func (s *Service) backgroundOutgrown(ctx context.Context, cfg Settings, id strin
 		return ""
 	}
 	// Confirmed outgrown retirement: record concrete evidence so the evidence-only backstop may migrate this id.
-	s.background.reviewer.Retire(id)
+	s.background.MarkRetired(id)
 	return why
 }
 
-// releaseBackground lets a legacy background supervisor whose move to main was deferred take messages again, and has
+// releaseBackground lets a legacy background supervisor whose move to main was deferred take messages again.
 func (s *Service) releaseBackground(ctx context.Context, machine, id string) {
-	rl := &s.relays
-	rl.mu.Lock()
-	rl.replacingRefs().ClearLocked(id)
-	rl.mu.Unlock()
+	s.clearBackgroundRetirement(id)
 	if c, ok := s.session(ctx, machine, id); ok {
 		s.drainRelays(machine, []proto.Session{c})
 	}

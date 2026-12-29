@@ -59,6 +59,7 @@
   "!lib-outbox.delivery_not_recorded",
   "!lib-outbox.still_held",
   "!lib-outbox.still_unknown",
+  "!personaassistant.start_work_session",
   "!personaassistant.still_starting",
   "!sidebar.all_chats",
   "!sidebar.assistants",

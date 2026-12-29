@@ -55,11 +55,22 @@ final class WorkoutReports {
         var hubID: String
         var anchor: Data?
         var pending: [Report] = []
+        /// Reports the hub explicitly refused (HTTP 400/413/422), kept in this source's state instead of the queue.
+        /// Optional so archives written before rejection isolation decode directly.
+        var rejected: [RejectedReport]? = nil
         var lastError: String?
 
         var scope: HubScope {
             HubScope(group: group, hubID: hubID)
         }
+    }
+
+    /// One report the current hub explicitly refused. The original report, its workout identifier and the HTTP status
+    /// are persisted; the response body is deliberately not stored.
+    nonisolated struct RejectedReport: Codable, Equatable, Sendable {
+        let id: String
+        let report: Report
+        let statusCode: Int
     }
 
     nonisolated struct LegacyState: Codable, Equatable, Sendable {
@@ -211,6 +222,12 @@ final class WorkoutReports {
         if settingErrorScope == scope, let settingError { return settingError }
         guard let entry = serverState(for: scope), entry.enabledAt != nil else { return nil }
         return entry.lastError
+    }
+
+    /// Reports this verified hub explicitly refused and that remain stored on this device for its source.
+    func rejectedReports(for model: AppModel) -> [RejectedReport] {
+        guard let scope = verifiedScope(for: model) else { return [] }
+        return serverState(for: scope)?.rejected ?? []
     }
 
     func snapshot() -> State {
@@ -544,7 +561,7 @@ final class WorkoutReports {
         busy = true
         defer { finishWork(model: model) }
         do {
-            var skippedCount = try await upload(for: targetScope, api: hubAPI, isAuthorized: isStillAuthorized)
+            _ = try await upload(for: targetScope, api: hubAPI, isAuthorized: isStillAuthorized)
             guard isStillAuthorized() else { return }
             if let hooks = hooksOverride {
                 await hooks.askForNewTypes()
@@ -566,14 +583,14 @@ final class WorkoutReports {
                 try save(nextState)
             }
             guard isStillAuthorized() else { return }
-            skippedCount += try await upload(for: targetScope, api: hubAPI, isAuthorized: isStillAuthorized)
+            _ = try await upload(for: targetScope, api: hubAPI, isAuthorized: isStillAuthorized)
             guard isStillAuthorized() else { return }
             var finalState = state
             guard var finalEntry = serverState(for: targetScope, in: finalState),
                   finalEntry.enabledAt == enabledAt else { return }
-            finalEntry.lastError = skippedCount == 0
-                ? nil
-                : String(localized: "Some workouts were skipped because the hub couldn't accept their data. Later workouts are still reported.")
+            // Explicit refusals are durable per-source records shown by the settings page; a successful run
+            // clears any older transport error.
+            finalEntry.lastError = nil
             upsert(finalEntry, in: &finalState)
             try save(finalState)
         } catch {
@@ -600,17 +617,24 @@ final class WorkoutReports {
                 guard isAuthorized(), route == nil || route == api.config else { return skippedCount }
                 destination.requestRoute = nil
             }
+            var rejectionStatus: Int?
             do {
                 _ = try await destination.request("POST", "/api/v1/assistant/health/workouts", body: report, followRedirects: false)
             } catch let apiError as APIError where [400, 413, 422].contains(apiError.status) {
-                Self.log.error("hub rejected a workout report (HTTP \(apiError.status)): \(apiError.message, privacy: .public)")
+                Self.log.error("hub rejected a workout report (HTTP \(apiError.status))")
                 skippedCount += 1
+                rejectionStatus = apiError.status
             }
             guard isAuthorized() else { return skippedCount }
             var nextState = state
             guard var liveEntry = serverState(for: scope, in: nextState),
                   !liveEntry.pending.isEmpty else { return skippedCount }
-            liveEntry.pending.removeFirst()
+            let original = liveEntry.pending.removeFirst()
+            if let status = rejectionStatus {
+                var rejected = liveEntry.rejected ?? []
+                rejected.append(RejectedReport(id: original.id, report: original, statusCode: status))
+                liveEntry.rejected = rejected
+            }
             upsert(liveEntry, in: &nextState)
             try save(nextState)
         }

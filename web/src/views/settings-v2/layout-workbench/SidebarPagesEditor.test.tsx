@@ -28,7 +28,6 @@ import {
   adoptSidebarOmitted,
   adoptSidebarPrefs,
   getSidebarEnabled,
-  getSidebarOmitted,
   getSidebarPrefs,
   resetSidebarPrefs,
 } from "../../../lib/sidebar-pages";
@@ -331,7 +330,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("supports 4 destinations via atomic PATCH disable_page / enable_page for built-ins and omit_page / restore_page for extensions without writing pages.hidden", async () => {
+  it("supports 4 destinations via atomic PATCH disable_page / enable_page for built-ins and extensions without writing pages.hidden", async () => {
     adoptSidebarPrefs({
       order: ["home", "inbox", "kb", "p:steam/library", "settings"],
       groups: [{ id: "u:work", title: "Work" }],
@@ -351,7 +350,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
 
     const hub = await connectHub({
       features: ["navigation_sidebar_visibility_v1", "navigation_sidebar_visibility_v2"],
-      initialEnabled: ["home", "inbox", "kb", "settings"],
+      initialEnabled: ["home", "inbox", "kb", "settings", "p:steam/library"],
     });
     hub.putCalls.length = 0;
 
@@ -392,14 +391,17 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
       OMITTED_DESTINATION,
     );
 
-    // Dynamic extension page can also be omitted in-place with the quick hide button.
+    // Dynamic extension page can also be hidden in-place with the quick hide button via disable_page.
     const omitExtBtn = host.querySelector<HTMLButtonElement>('[data-omit-nav-page="p:steam/library"]')!;
     expect(omitExtBtn).not.toBeNull();
     await act(async () => {
       omitExtBtn.click();
     });
     await flush();
-    expect(hub.patchCalls.at(-1)).toEqual({ op: "omit_page", page: "p:steam/library" });
+    expect(hub.patchCalls.slice(-2)).toEqual([
+      { op: "disable_page", page: "p:steam/library" },
+      { op: "omit_page", page: "p:steam/library" },
+    ]);
     expect(host.querySelector('[data-omitted-nav-page="p:steam/library"]')).not.toBeNull();
 
     // Clicking Restore on Inbox sends atomic PATCH enable_page and restores it in-place inside Work without rewriting pages.hidden.
@@ -414,7 +416,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     expect(workSection.querySelector('[data-omitted-nav-page="inbox"]')).toBeNull();
     expect(getSidebarPrefs().assign?.inbox).toBe("u:work");
 
-    // Restoring an omitted extension page straight to More sends PATCH restore_page then updates placement.
+    // Restoring a hidden extension page straight to More sends PATCH enable_page then updates placement.
     const extSelect = host.querySelector<HTMLSelectElement>('[data-group-select="p:steam/library"]')!;
     expect(extSelect.value).toBe(OMITTED_DESTINATION);
     await act(async () => {
@@ -422,8 +424,11 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
       extSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await flush();
-    expect(hub.patchCalls.at(-1)).toEqual({ op: "restore_page", page: "p:steam/library" });
-    expect(getSidebarOmitted().has("p:steam/library")).toBe(false);
+    expect(hub.patchCalls.slice(-2)).toEqual([
+      { op: "enable_page", page: "p:steam/library" },
+      { op: "restore_page", page: "p:steam/library" },
+    ]);
+    expect(getSidebarEnabled().has("p:steam/library")).toBe(true);
     expect(getSidebarPrefs().hidden).toContain("p:steam/library");
   });
 
@@ -641,6 +646,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
       shown: ["p:health/home"],
       hidden: [],
     });
+    setLocalEnabledNavPage("health", true);
     setNavPageHidden("health", true);
     await connectHub({ features: [] });
 
@@ -660,8 +666,8 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     await flush();
 
     expect(host.querySelector<HTMLButtonElement>('[data-placement-control="p:health/home"] [data-placement-option="hidden"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(getHiddenNavPages().has("p:health/home")).toBe(true);
-    expect(getHiddenNavPages().has("health")).toBe(false);
+    expect(getLocalEnabledNavPages().has("p:health/home")).toBe(false);
+    expect(getLocalEnabledNavPages().has("health")).toBe(false);
   });
 
   it("renders natural localized copy in en, zh-Hans, and ja", async () => {
@@ -808,6 +814,7 @@ describe("SidebarPagesEditor & PreviewSidebar (Phase 10-7 + 11-9)", () => {
     await flush();
 
     expect(hub.patchCalls).toEqual([
+      { op: "enable_page", page: "p:health/home" },
       { op: "restore_page", page: "p:health/home" },
       { op: "restore_page", page: "health" },
     ]);

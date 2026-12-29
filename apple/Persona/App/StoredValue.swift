@@ -28,6 +28,13 @@ struct StoredValue<Value: Equatable> {
     }
 }
 
+extension StoredValue where Value: Sendable {
+    /// Binds to a strongly typed `PrefKey`, reusing its registered storage name, default value, and codec.
+    init(_ key: PrefKey<Value>, store: UserDefaults = .standard) {
+        self.init(key: key.name, store: store, read: key.readRaw, write: key.writeRaw)
+    }
+}
+
 // Booleans and numbers read as `@AppStorage` reads them, with `bool(forKey:)` and the like: a launch argument's value
 // is a string in the argument domain ("-dev.compact YES"), which `as? Bool` turned into the default (#2147).
 extension StoredValue where Value == Bool {

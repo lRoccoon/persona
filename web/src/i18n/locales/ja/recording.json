@@ -581,5 +581,7 @@
   "meet_minutes_pending": "議事録作成中",
   "meet_minutes_failed": "議事録失敗",
   "meet_linked_event": "予定あり",
-  "meet_linked_event_time": "予定 {time}"
+  "meet_linked_event_time": "予定 {time}",
+  "meet_jump_latest": "最新へ移動",
+  "meet_jump_latest_new": "新着 · 最新へ移動"
 }

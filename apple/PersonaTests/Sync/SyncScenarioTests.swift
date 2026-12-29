@@ -162,8 +162,10 @@ final class SyncRun {
         d.model.clock = clock
         if let cursor = cachedInitialThrough {
             // Load the seeded store before background prefetch can advance the on-disk copy.
-            #expect(d.model.chat(key).covered == cursor)
-            #expect(!d.model.chat(key).backlogBuilt)
+            let seeded = d.model.chat(key)
+            await seeded.waitForCachedHistoryLoad()
+            #expect(seeded.covered == cursor)
+            #expect(!seeded.backlogBuilt)
         }
         devices[name] = d
         d.answersSubscribe = { [hub] since in hub.backlogFrame(since: since) }

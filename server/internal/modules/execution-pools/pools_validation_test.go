@@ -146,3 +146,20 @@ func TestPinnedLauncherValidatesAndNormalizesModel(t *testing.T) {
 		}
 	})
 }
+
+func TestCandidateVerdictWireEmptyMissingChannel(t *testing.T) {
+	v := candidateVerdict{missingChannel: true}
+	for _, lang := range []i18n.Lang{i18n.ZhHans, i18n.En, i18n.Ja} {
+		wire := v.wire(lang)
+		want := i18n.T(lang, "assistant-execution.reason_channel_unconfigured")
+		if len(wire.Reasons) != 1 || wire.Reasons[0].Code != proto.ReasonChannelUnknown || wire.Reasons[0].Text != want {
+			t.Errorf("%s empty missingChannel = %+v, want %q", lang, wire.Reasons, want)
+		}
+	}
+	named := candidateVerdict{launcher: "foo", missingChannel: true}
+	wire := named.wire(i18n.ZhHans)
+	want := i18n.T(i18n.ZhHans, "assistant-execution.reason_channel_unknown", i18n.Args{"channel": "foo"})
+	if len(wire.Reasons) != 1 || wire.Reasons[0].Text != want {
+		t.Errorf("named missingChannel = %+v, want %q", wire.Reasons, want)
+	}
+}

@@ -3,6 +3,7 @@ import ActivityKit
 #endif
 import Foundation
 import OSLog
+import PersonaWire
 import Security
 import SwiftUI
 import UIKit
@@ -20,13 +21,35 @@ final class LiveActivityController {
     static let shared = LiveActivityController()
 
     /// Settings › Notifications › Live Activities. Mirrored from the hub prefs so the app can decide without asking.
-    static let enabledKey = "liveActivity.enabled"
-    static let detailsKey = "liveActivity.lockDetails"
-    static let islandKey = "liveActivity.island"
-    var enabled: Bool { UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true }
-    var lockDetails: Bool { UserDefaults.standard.bool(forKey: Self.detailsKey) }
-    var island: IslandPrefs {
-        UserDefaults.standard.data(forKey: Self.islandKey).flatMap { try? JSONDecoder().decode(IslandPrefs.self, from: $0) } ?? IslandPrefs()
+    nonisolated static let enabledKey = "liveActivity.enabled"
+    nonisolated static let detailsKey = "liveActivity.lockDetails"
+    nonisolated static let islandKey = "liveActivity.island"
+    nonisolated static let islandCacheName = "live-activity-island"
+    nonisolated static let enabledPref = PrefKey<Bool>(enabledKey, default: true)
+    nonisolated static let detailsPref = PrefKey<Bool>(detailsKey, default: false)
+    var enabled: Bool { UserDefaults.standard.pref(Self.enabledPref) }
+    var lockDetails: Bool { UserDefaults.standard.pref(Self.detailsPref) }
+    var island: IslandPrefs { Self.loadIsland() }
+
+    static func loadIsland(from defaults: UserDefaults = .standard, folder: URL? = nil) -> IslandPrefs {
+        StateCacheMigration.loadOrMigrate(
+            cacheName: islandCacheName,
+            as: IslandPrefs.self,
+            legacyKeys: [islandKey],
+            defaults: defaults,
+            folder: folder,
+            legacyDecoder: JSON.plainDecoder
+        ) ?? IslandPrefs()
+    }
+
+    static func saveIsland(_ island: IslandPrefs, defaults: UserDefaults = .standard, folder: URL? = nil) {
+        StateCacheMigration.save(
+            island,
+            cacheName: islandCacheName,
+            legacyKeys: [islandKey],
+            defaults: defaults,
+            folder: folder
+        )
     }
 
     private var watching: Set<String> = []
@@ -62,9 +85,9 @@ final class LiveActivityController {
     /// current fleet.
     func settings(_ prefs: NotifyPrefs) {
         let was = (enabled, lockDetails, island)
-        UserDefaults.standard.set(prefs.liveActivity, forKey: Self.enabledKey)
-        UserDefaults.standard.set(prefs.lockDetails, forKey: Self.detailsKey)
-        UserDefaults.standard.set(try? JSONEncoder().encode(prefs.island), forKey: Self.islandKey)
+        UserDefaults.standard.setPref(prefs.liveActivity, for: Self.enabledPref)
+        UserDefaults.standard.setPref(prefs.lockDetails, for: Self.detailsPref)
+        Self.saveIsland(prefs.island)
         guard was != (prefs.liveActivity, prefs.lockDetails, prefs.island) else { return }
         if !prefs.liveActivity {
             endAll()
@@ -366,7 +389,7 @@ extension LiveActivityController {
     /// `offline` is the working sample made stale once it shows; `cleared` is a lone request answered elsewhere two
     /// seconds after it shows (the fleet then empty, the minute before the end, #8636).
     func showSample(_ phase: String, details: Bool, island spec: String?, count: Int = 0) {
-        UserDefaults.standard.set(details, forKey: Self.detailsKey)
+        UserDefaults.standard.setPref(details, for: Self.detailsPref)
         var island = IslandPrefs()
         if let spec {
             let parts = spec.split(separator: ":", maxSplits: 1)
@@ -377,7 +400,7 @@ extension LiveActivityController {
                 island.right = sides.count > 1 ? sides[1] : nil
             }
         }
-        UserDefaults.standard.set(try? JSONEncoder().encode(island), forKey: Self.islandKey)
+        Self.saveIsland(island)
         let now = Date.now.timeIntervalSince1970
         let ask = FleetState.Item(id: "macbook/s1", title: "补齐网络层的单元测试", place: "MacBook · weather", kind: .permission, // i18n-ignore
                                   detail: "Bash: swift test --parallel", interaction: "ix_sample", since: now - 90)

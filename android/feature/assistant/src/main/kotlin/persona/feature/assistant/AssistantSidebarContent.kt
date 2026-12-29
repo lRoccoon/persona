@@ -159,7 +159,7 @@ fun AssistantSidebarContent(
     sidebarNavigation: SidebarNavigationStore? = null,
     /** Explicit sidebar arrangement for previews/tests when [sidebarNavigation] is not attached. */
     sidebarPrefs: SidebarPrefs = SidebarPrefs.Empty,
-    /** Explicit opt-in built-in page keys for previews/tests when [sidebarNavigation] is not attached. */
+    /** Explicit opt-in sidebar page keys (built-in and extension) for previews/tests when [sidebarNavigation] is not attached. */
     sidebarEnabled: List<String> = emptyList(),
     onOverview: (() -> Unit)? = null,
     overviewCount: Int = 0,

@@ -28,12 +28,25 @@ class SidebarPagesTest {
         val pages = listOf("home", "inbox", "tasks", "todos", "routines", "kb", "machines", "messages",
             "published", "future", "p:sample/page")
         val split = arrangeSidebarSections(pages, display.prefs, { it }, { null },
-            sidebarOmitted = display.omitted, sidebarEnabled = display.enabled)
+            sidebarOmitted = display.omitted, sidebarEnabled = display.enabled, legacySidebar = display.legacySidebar)
         assertEquals(listOf("messages", "home", "tasks"), split.sections.first { it.id == "" }.pages)
         assertEquals(listOf("kb"), split.sections.first { it.id == "u:read" }.pages)
         assertEquals(listOf("inbox", "machines", "p:sample/page"), split.more)
         assertEquals(listOf("messages"), state.prefs.shown)
-        assertTrue(state.copy(legacySidebar = false).sidebarDisplay().enabled.isEmpty())
+        assertTrue(display.legacySidebar)
+        // Omitting an extension on a v1 hub still hides it.
+        val omittedExtDisplay = state.copy(sidebarOmitted = listOf("todos", "p:sample/page")).sidebarDisplay()
+        val omittedExtSplit = arrangeSidebarSections(pages, omittedExtDisplay.prefs, { it }, { null },
+            sidebarOmitted = omittedExtDisplay.omitted, sidebarEnabled = omittedExtDisplay.enabled, legacySidebar = omittedExtDisplay.legacySidebar)
+        assertEquals(listOf("inbox", "machines"), omittedExtSplit.more)
+        // Under v2 (legacySidebar = false), both built-in and extension pages stay hidden unless enabled.
+        val v2Display = state.copy(legacySidebar = false).sidebarDisplay()
+        assertFalse(v2Display.legacySidebar)
+        assertTrue(v2Display.enabled.isEmpty())
+        val v2Split = arrangeSidebarSections(pages, v2Display.prefs, { it }, { null },
+            sidebarOmitted = v2Display.omitted, sidebarEnabled = v2Display.enabled, legacySidebar = v2Display.legacySidebar)
+        assertTrue(v2Split.sections.all { it.pages.isEmpty() })
+        assertTrue(v2Split.more.isEmpty())
         assertTrue("published" in state.copy(prefs = saved.withSidebarPageShown("published", true)).sidebarDisplay().enabled)
     }
 
@@ -42,6 +55,37 @@ class SidebarPagesTest {
         val key: String,
         val group: SidebarPageGroup? = null,
     )
+
+    @Test fun extensionPagesDefaultHiddenUnderV2AndVisibleUnderLegacyV1() {
+        val notes = SidebarPageGroup("notes", "Notes")
+        val pages = listOf(
+            Page("home"),
+            Page("p:markets/watchlist"),
+            Page("p:weekly-review/reviews"),
+            Page("p:notes/index", notes),
+        )
+        val prefs = SidebarPrefs(shown = listOf("p:markets/watchlist", "p:notes/index"))
+        // v2 default: all extension pages stay hidden until listed in sidebarEnabled, even if in pages.shown or grouped.
+        val v2Default = arrangeSidebarSections(pages, prefs, { it.key }, { it.group })
+        assertTrue(v2Default.sections.all { it.pages.isEmpty() })
+        assertTrue(v2Default.more.isEmpty())
+        // Explicit opt-in reveals only enabled extension pages; sidebarOmitted still wins over sidebarEnabled.
+        val v2OptIn = arrangeSidebarSections(
+            pages, prefs, { it.key }, { it.group },
+            sidebarEnabled = listOf("p:markets/watchlist", "p:weekly-review/reviews", "p:notes/index"),
+            sidebarOmitted = listOf("p:notes/index"),
+        )
+        assertEquals(listOf("p:markets/watchlist"), v2OptIn.sections.flatMap { it.pages }.map { it.key })
+        assertEquals(listOf("p:weekly-review/reviews"), v2OptIn.more.map { it.key })
+        // Pre-v2 (legacySidebar = true): extension pages remain visible unless omitted.
+        val v1Visible = arrangeSidebarSections(
+            pages, prefs, { it.key }, { it.group },
+            sidebarOmitted = listOf("p:notes/index"),
+            legacySidebar = true,
+        )
+        assertEquals(listOf("p:markets/watchlist"), v1Visible.sections.flatMap { it.pages }.map { it.key })
+        assertEquals(listOf("p:weekly-review/reviews"), v1Visible.more.map { it.key })
+    }
 
     @Test fun builtInPagesDefaultHiddenUntilExplicitlyEnabledAndOmissionsAlwaysWin() {
         val keys = listOf("home", "published", "todos", "settings")
@@ -82,7 +126,7 @@ class SidebarPagesTest {
         val work = SidebarPageGroup("work", "Work")
         val pages = listOf(Page("home"), Page("inbox"), Page("todos"), Page("kb"), Page("p:ext/a", work), Page("settings"))
         val prefs = SidebarPrefs(shown = listOf("home", "inbox"), hidden = listOf("todos", "kb", "settings"), assign = mapOf("inbox" to "work"))
-        val enabled = listOf("home", "inbox", "todos", "kb", "settings")
+        val enabled = listOf("home", "inbox", "todos", "kb", "p:ext/a", "settings")
         val omitted = listOf("home", "inbox", "extension:ext/a", "kb", "settings")
         val drawer = arrangeSidebarSections(pages, prefs, { it.key }, { it.group }, sidebarOmitted = omitted, sidebarEnabled = enabled)
         assertTrue(drawer.sections.all { it.pages.isEmpty() })
@@ -291,7 +335,7 @@ class SidebarPagesTest {
 
         val arranged = arrangeSidebarSections(
             pages, prefs, { it.key }, { it.group },
-            sidebarEnabled = listOf("inbox", "health", "routines", "settings"),
+            sidebarEnabled = listOf("inbox", "health", "routines", "p:fin/budget", "p:tool/calc", "p:ext/3", "p:ext/4", "settings"),
         )
         assertEquals(listOf("routines", "p:tool/calc", "p:ext/4"), arranged.more.map { it.key })
         assertEquals(3, arranged.sections.size)
@@ -396,7 +440,7 @@ class SidebarPagesTest {
 
         val arranged = arrangeSidebarSections(
             pages, prefs, { it.key }, { it.group },
-            sidebarEnabled = listOf("inbox", "settings"),
+            sidebarEnabled = listOf("inbox", "p:fin/budget", "p:fin/ledger", "p:tool/calc", "settings"),
         )
         assertEquals(listOf("", "finance"), arranged.sections.map { it.id })
         assertEquals(listOf("inbox", "p:fin/ledger", "p:tool/calc", "settings"), arranged.sections[0].pages.map { it.key })

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	preparedapproval "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -154,13 +156,13 @@ func TestInternalRouteRestoresAndRejectsStaleRelay(t *testing.T) {
 		}
 		return false
 	})
-	e.s.fleet.mu.Lock()
-	e.s.fleet.interactions[ix.ID].route = nil
-	e.s.fleet.mu.Unlock()
+	if _, ok := e.s.fleet.cards.Unroute(ix); !ok { // as the next manager reads it back: with nobody
+		t.Fatal("the routed permission is not pending")
+	}
 	if !e.s.restoreRoute(context.Background(), ix) {
 		t.Fatal("restored supervisor permission lost its route")
 	}
-	if _, ok := e.s.pendingStandalonePermission("conv1", old, time.Now()); ok {
+	if _, ok := e.s.fleet.cards.Woken(old.wake("conv1"), time.Now()); ok {
 		t.Fatal("pre-restart relay can still act on new route")
 	}
 	e.supervisorState(proto.StatusIdle, proto.StatusIdle)
@@ -438,9 +440,8 @@ func TestInternalQuestionNobodyReviewedStaysInTheApp(t *testing.T) {
 				waitFor(t, "its reviewer has it", func() bool { return hasRelayFrom(e.s, "bg1", cardAskUser, "") })
 				setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisor = "" })
 				ix, _ := e.s.pendingIx(e.s.pendingQuestions()[0].ID)
-				e.s.fleet.mu.Lock()
-				head := relayMsg{Card: ix.ID, Tool: cardAskUser, From: cardAskUser, At: e.s.fleet.interactions[ix.ID].route.Held(), CardCreatedAt: ix.CreatedAt}
-				e.s.fleet.mu.Unlock()
+				held, _ := cardbooktest.RungHeld(t, &e.s.fleet.cards, ix.ID)
+				head := relayMsg{Card: ix.ID, Tool: cardAskUser, From: cardAskUser, At: held, CardCreatedAt: ix.CreatedAt}
 				if out := e.s.fallbackGoneCardReviewerCurrentOutcome(ctx, "server", "bg1", head); !out.terminal {
 					t.Fatalf("the gone reviewer's question: %+v, want it settled", out)
 				}
@@ -995,11 +996,9 @@ func (e *routeEnv) ask(machine, session, args string) (ix proto.Interaction, got
 		got <- text
 	}()
 	waitFor(e.t, "the question is routed", func() bool {
-		e.s.fleet.mu.Lock()
-		defer e.s.fleet.mu.Unlock()
-		for _, p := range e.s.fleet.interactions {
-			if p.ix.SessionID == session && (p.route != nil || p.told) {
-				ix = p.ix
+		for _, v := range e.s.fleet.cards.ViewsOf(session) {
+			if v.Routed() || v.Told() {
+				ix = v.Ix()
 				return true
 			}
 		}
@@ -1105,10 +1104,8 @@ func TestAnswerDuringReleaseGoesToTheCall(t *testing.T) {
 		q := e.s.questions.m[ix.ID]
 		return q == nil || !q.releasing
 	})
-	e.s.fleet.mu.Lock()
-	card := e.s.fleet.interactions[ix.ID] // claimed, and still there until its answer is through
-	changed := card != nil && card.ix.Resumable
-	e.s.fleet.mu.Unlock()
+	card, _ := e.s.fleet.cards.View(ix.ID) // claimed, and still there until its answer is through
+	changed := card.Ix().Resumable
 	close(finish)
 	work.Wait()
 	if text := e.returned(got); w.Code != http.StatusOK || changed || !strings.Contains(text, "The user answered:") || !strings.Contains(text, "North") {
@@ -1141,7 +1138,7 @@ func TestAnswersWhileTheHoldEndsAreSafe(t *testing.T) {
 			})
 			refused.Go(func() {
 				for !over.Load() {
-					if _, err := e.s.Action(t.Context(), Action{Op: "answer", InteractionID: ix.ID, Answer: json.RawMessage(`{"edited_text":"North"}`)}); !errors.Is(err, errInvalidEditedAnswer) {
+					if _, err := e.s.Action(t.Context(), Action{Op: "answer", InteractionID: ix.ID, Answer: json.RawMessage(`{"edited_text":"North"}`)}); !errors.Is(err, cardanswer.ErrInvalidEditedAnswer) {
 						t.Errorf("an edit of a question: %v", err)
 					}
 				}

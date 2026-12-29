@@ -34,6 +34,8 @@ export interface ModelList {
   loading?: boolean;
   /** The first read or a requested refresh failed. */
   error?: string;
+  /** Stable machine-readable code from the failed catalog request (e.g. `claude_missing`). */
+  errorCode?: string;
 }
 
 // ── what was read, kept for the page's life ──────────────────────────────────
@@ -312,9 +314,11 @@ export function readModels(mid: string, launcher: string, o: { again?: boolean; 
       // Keep the catalog on a failed refresh. A new omp start still needs the node to confirm its capability.
       const list = lists.get(key)?.list;
       const error = list === undefined || o.refresh ? errorText(e) : undefined;
+      const errorCode = error && e instanceof ApiError ? e.code : undefined;
       lists.set(key, {
         ...(list !== undefined && { list: list?.supports_start_model ? { ...list, supports_start_model: false } : list }),
         ...(error && { error }),
+        ...(errorCode && { errorCode }),
       });
     } finally {
       done();

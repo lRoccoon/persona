@@ -239,7 +239,12 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "actions.list":
 		return map[string]any{"tools": actionTools}, nil
 	case "actions.describe":
-		return describeAction(in.Name, in.Args)
+		c, _, _ := a.snapshot()
+		token := ""
+		if c != nil {
+			token = c.token
+		}
+		return describeActionWithToken(in.Name, in.Args, token)
 	case "actions.do":
 		if err := validRequestID(in.RequestID); err != nil {
 			return nil, err

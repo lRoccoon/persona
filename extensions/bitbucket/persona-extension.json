@@ -2,9 +2,9 @@
   "manifest_version": 1,
   "id": "bitbucket",
   "name": "Bitbucket 评审",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
-  "description": "在 Persona 里处理自建 Bitbucket 的代码评审：打开 PR 看项目/仓库、作者、审查人、描述和讨论；批准或取消批准前在手机上确认。个人访问令牌加密存在 hub，不合并 PR，不改仓库设置。",
+  "description": "在 Persona 里处理自建 Bitbucket 的代码评审：打开 PR 看项目/仓库、作者、审查人、描述和讨论；只读汇总聚焦 PR，列表页按全部/待评审/已批准快捷筛选，详情页导出可复制 Markdown 评审简报；批准或取消批准会修改远端 Bitbucket 数据，并列入 confirm_always，是否弹出确认由运行时编排档位与 hub gate 决定。个人访问令牌加密存在 hub，不合并 PR，不改仓库设置。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/bitbucket/README.md",
   "tags": ["Bitbucket", "代码评审", "PR", "自托管"],
@@ -23,7 +23,12 @@
       "hosts": [], "agent_tools": ["bitbucket_*"],
       "confirm_always": ["bitbucket_approve", "bitbucket_unapprove"]
     }],
-    "ui": [{"id": "bitbucket", "title": "代码评审", "placement": "nav_page", "icon": "pull_request"}]
+    "ui": [{"id": "bitbucket", "title": "代码评审", "placement": "nav_page", "icon": "pull_request"}],
+    "skills": [{
+      "id": "bitbucket",
+      "title": "Bitbucket pull request reviews",
+      "dir": "skills/bitbucket"
+    }]
   },
   "configuration": {
     "type": "object",

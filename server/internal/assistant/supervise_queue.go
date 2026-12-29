@@ -58,7 +58,7 @@ func (s *Service) recoverOutsideDirectionDigests(ctx context.Context) {
 	}
 	moved := false
 	for _, from := range s.queuedConversations(ctx) {
-		d, _, _ := s.directionSnapshot(ctx, from)
+		d, _, _ := s.directions().Snapshot(ctx, from)
 		if d.Outside != nil && from != here.Main && s.moveOutsideDirectionDigests(ctx, from, here.Main) {
 			moved = true
 		}
@@ -430,7 +430,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 				}
 			}
 			e, ok, retry = s.digestEntryRecheck(ctx, g, web, tried) // retry: an Inbox item or wake whose task's PR roles are unread now
-			retry = retry || !ok && g.Kind == sigAsk && s.hasInFlightWakeAsk(g.Todo, g.To)
+			retry = retry || !ok && g.Kind == sigAsk && s.fleet.cards.WakeInFlight(g.Todo, g.To)
 		}
 		if retry {
 			return msg, false, true, false

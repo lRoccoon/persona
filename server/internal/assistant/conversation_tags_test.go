@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/mainchat"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
@@ -42,7 +44,7 @@ func groupManager(t *testing.T, st Store) *Service {
 	t.Helper()
 	n := g.Inventory("server", g.Main, g.Other)
 	s := New(Options{Hub: g.ObservedHub{Hub: n}, Store: func() Store { return st }, ModulesOff: ReadModuleSwitch(t.Context(), st, t.Logf)})
-	s.directions.after = newFakeClock().After
+	directionsOn(s, time.Now, directiontest.After(newFakeClock().After))
 	return s
 }
 
@@ -203,7 +205,7 @@ func TestProfileGroupWritersDirectionAndRotation(t *testing.T) {
 			switch mode {
 			case "outside binding":
 				old := db.OutsideDirection{MachineID: "server", SessionID: "old-agent"}
-				g.Put(t, st, directionsKey, map[string]*direction{"old": {Name: "Old", By: directionByUser}})
+				g.Put(t, st, settings.DirectionsKey, map[string]*directionowner.Direction{"old": {Name: "Old", By: directionowner.ByUser}})
 				g.Put(t, st, g.BindingsRow, map[string]db.OutsideDirection{"old": old})
 				f.hello.KB = &KBSettings{}
 				f.setSessions("server", proto.Session{MachineID: "server", SessionID: "agent"})
@@ -211,18 +213,16 @@ func TestProfileGroupWritersDirectionAndRotation(t *testing.T) {
 				t.Cleanup(s.knowledge.End)
 				_, err := kbEng(t, s).Apply(kb.KindProject, "release", kb.Update{Name: "Release", Kind: "long"})
 				mustDo(t, err)
-				if d := s.directionOf("old"); d == nil || d.Outside == nil {
+				if d := s.directions().Of("old"); d == nil || d.Outside == nil {
 					t.Fatal("could not prime the old direction")
 				}
-				sides = []string{directionsKey, g.BindingsRow}
-				writes = []string{settings.ProfileKey, directionsKey, g.BindingsRow}
+				sides = []string{settings.DirectionsKey, g.BindingsRow}
+				writes = []string{settings.ProfileKey, settings.DirectionsKey, g.BindingsRow}
 				lose = func(p *g.Trace) {
 					p.Refusal(t, s, "POST", g.Root+"/directions", `{"name":"New","project":"release","machine_id":"server","session_id":"agent"}`)
 				}
 				privateCheck = func() {
-					s.directions.mu.Lock()
-					defer s.directions.mu.Unlock()
-					if len(s.directions.m) != 1 || s.directions.m["old"].Outside.SessionID != old.SessionID {
+					if all, _ := s.directions().All(t.Context()); len(all) != 1 || all["old"].Outside.SessionID != old.SessionID {
 						t.Fatal("refused creation changed the in-memory directions")
 					}
 				}
@@ -255,15 +255,15 @@ func TestProfileGroupWritersDirectionAndRotation(t *testing.T) {
 					writes = append(writes, settings.ProfileKey)
 				}
 				g.Put(t, st, archive.Key, map[string]any{"old": map[string]any{"machine_id": "server"}})
-				g.Put(t, st, directionsKey, map[string]*direction{g.Other: {MachineID: "server"}})
-				g.Put(t, st, supervisionRolesKey, map[string]string{supervisionRoleKey("server", g.Other): "leader"})
-				if !s.archive().Has("old") || s.directionOf(g.Other) == nil {
+				g.Put(t, st, settings.DirectionsKey, map[string]*directionowner.Direction{g.Other: {MachineID: "server"}})
+				g.Put(t, st, "assistant.supervision_roles", map[string]string{"6:server" + g.Other: "leader"})
+				if !s.archive().Has("old") || s.directions().Of(g.Other) == nil {
 					t.Fatal("could not prime archive and directions")
 				}
-				sides, guarded = []string{archive.Key, directionsKey, supervisionRolesKey}, map[string]int64{archive.Key: g.ReadRow(t, st, archive.Key).Rev, deletedConversationsKey: 0}
+				sides, guarded = []string{archive.Key, settings.DirectionsKey, "assistant.supervision_roles"}, map[string]int64{archive.Key: g.ReadRow(t, st, archive.Key).Rev, deletedConversationsKey: 0}
 				lose = func(p *g.Trace) { p.Refusal(t, s, "POST", g.Root+"/conversations/"+g.Other+"/archive", "") }
 				privateCheck = func() {
-					if s.archive().Has(g.Other) || s.directionOf(g.Other).RoleInEffect != "" {
+					if s.archive().Has(g.Other) || s.directions().Of(g.Other).RoleInEffect != "" {
 						t.Fatal("refused archive changed direction or archive cache")
 					}
 				}

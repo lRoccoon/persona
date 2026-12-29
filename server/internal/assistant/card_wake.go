@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	"github.com/nwverse/persona/server/internal/assistant/missingreply"
@@ -45,7 +46,7 @@ func (s *Service) checkRoutedWake(ctx context.Context, method string) error {
 		return nil
 	}
 	msg := relayMsg{Card: w.Card, At: w.At, CardRouted: w.Routed}
-	if _, pending := s.pendingStandalonePermission(w.To, msg, time.Now()); !pending {
+	if _, pending := s.fleet.cards.Woken(msg.wake(w.To), time.Now()); !pending {
 		return errStandalonePermissionStale
 	}
 	return nil
@@ -53,6 +54,9 @@ func (s *Service) checkRoutedWake(ctx context.Context, method string) error {
 func (m relayMsg) watchesCardWake() bool {
 	return m.Tool == askAnswerTool && m.Owner || m.standalonePermission()
 }
+
+// cardSourceOfKind is the source a card a supervision message carries is relayed under; other kinds are not.
+var cardSourceOfKind = map[string]string{proto.IxQuestion: cardAgentQuestion, proto.IxPermission: cardAgentPermission, proto.IxPlan: cardAgentPlan}
 
 // cardWakesForRelay also takes the exact cards included in a supervision
 func (s *Service) cardWakesForRelay(to, delivery string, msg relayMsg) map[string]cardWake {
@@ -64,26 +68,16 @@ func (s *Service) cardWakesForRelay(to, delivery string, msg relayMsg) map[strin
 	}
 	signals, _ := decodeDigestSignals(msg.Signals)
 	wakes := make(map[string]cardWake)
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
 	for _, signal := range signals {
 		if signal.Kind != sigAsk {
 			continue
 		}
 		for _, card := range signal.Cards {
-			p := s.fleet.interactions[card.ID]
-			if p == nil || p.claimed || p.route == nil || !p.route.IsFor(to, signal.Todo) || (p.ix.Kind != proto.IxQuestion && p.ix.Kind != proto.IxPermission && p.ix.Kind != proto.IxPlan) {
-				continue
+			ix, held, ok := s.fleet.cards.HeldFor(card.ID, to, signal.Todo)
+			src, carried := cardSourceOfKind[ix.Kind]
+			if ok && carried {
+				wakes[delivery+"-"+card.ID] = cardWake{Delivery: delivery, To: to, Msg: routedCardRelay(ix, src, held, prompts.RoutedCard{Supervisory: true})}
 			}
-			src := cardAgentQuestion
-			switch p.ix.Kind {
-			case proto.IxPermission:
-				src = cardAgentPermission
-			case proto.IxPlan:
-				src = cardAgentPlan
-			}
-			cardMsg := routedCardRelay(p.ix, src, p.route.Held(), prompts.RoutedCard{Supervisory: true})
-			wakes[delivery+"-"+card.ID] = cardWake{Delivery: delivery, To: to, Msg: cardMsg}
 		}
 	}
 	return wakes
@@ -103,7 +97,7 @@ func (s *Service) keepCardWakes(ctx context.Context, wakes map[string]cardWake) 
 			}
 			// The route can be released between the send's admission and wake registration.
 			if !wake.Msg.Owner {
-				if _, pending := s.pendingStandalonePermission(wake.To, wake.Msg, time.Now()); !pending {
+				if _, pending := s.fleet.cards.Woken(wake.Msg.wake(wake.To), time.Now()); !pending {
 					wake = wake.retired()
 				}
 			}
@@ -282,18 +276,8 @@ func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess pro
 		}
 		var todo string
 		if !msg.Owner {
-			s.fleet.mu.Lock()
-			p := s.fleet.interactions[msg.Card]
-			now := time.Now()
-			pending := msg.pendingCardWakeAt(p, to, now)
-			release := false
-			if pending {
-				release = failed && p.route.ReleaseFailedUnattended(now, failed)
-				if !release {
-					todo = p.route.Todo()
-				}
-			}
-			s.fleet.mu.Unlock()
+			var pending, release bool
+			todo, pending, release = s.fleet.cards.AfterWake(msg.wake(to), failed, time.Now())
 			if !pending || release {
 				s.finishCardWake(ctx, id, wake, nil)
 			}
@@ -366,36 +350,21 @@ func (s *Service) escalateCardWakeWithContext(ctx context.Context, machine strin
 		return true
 	}
 	// An internal card falls back to the in-app controls. No approval is
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[msg.Card]
-	now := time.Now()
-	if !msg.pendingCardWakeAt(p, wake.To, now) {
-		s.fleet.mu.Unlock()
-		return true
-	}
-	r := p.route
-	ix := p.ix
-	if msg.CardRouted && r.OnChain() {
-		s.escalateChainCardWakeLocked(p, wake.To, now) // up the custody chain, stopping at main; never the owner
-		return true
-	}
-	if msg.CardRouted && !r.Parked() && r.Step()+1 < r.Len() {
-		todo, next, step := r.AdvanceAfterWake(now)
-		s.fleet.mu.Unlock()
-		s.signalAsk(todo, next, ix, step)
-		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_escalated", map[string]any{"id": ix.ID, "from": wake.To, "to": next})
-		return true
-	}
-	p.route, p.ix.Delegating, p.told = nil, false, true
-	if r.Todo() != "" {
-		if s.askUp.escalated == nil {
-			s.askUp.escalated = make(map[string]escalatedCard)
+	end, m, onChain := s.fleet.cards.EndWakeUndecided(msg.wake(wake.To), askRemindMax, time.Now())
+	ix := m.Ix
+	switch end {
+	case cardbook.WakeParked:
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_chain_parked", map[string]any{"id": ix.ID, "at": wake.To})
+	case cardbook.WakeClimbed:
+		if onChain { // up the custody chain, stopping at main; never the owner
+			s.climbChainCards([]cardbook.RouteMove{m})
+			return true
 		}
-		s.askUp.escalated[ix.ID] = escalatedCard{todo: r.Todo(), at: now, inApp: true}
+		s.signalAsk(m.Todo, m.To, ix, m.Step)
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_escalated", map[string]any{"id": ix.ID, "from": wake.To, "to": m.To})
+	case cardbook.WakeReleased:
+		s.tellApps(ix)
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_escalated", map[string]any{"id": ix.ID, "from": wake.To, "to": "owner"})
 	}
-	ix.Delegating = false
-	s.fleet.mu.Unlock()
-	s.tellApps(ix)
-	s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_escalated", map[string]any{"id": ix.ID, "from": wake.To, "to": "owner"})
 	return true
 }

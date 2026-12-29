@@ -136,6 +136,17 @@ struct ConversationLayoutSettingsPage: View {
                 Text("Sidebar pages sync across all devices on this hub.")
                 #endif
             }
+            if let reader {
+                let region = SecondaryPlacementRegion.assistantMigration
+                Section {
+                    ForEach(region.rows, id: \.id) { row in
+                        LayoutPlacementRow(title: String(localized: row.title), id: row.id, reader: reader,
+                                           defaultVisibility: row.defaultVisibility(on: scope), region: region.id,
+                                           showsDeviceChoice: true, fixedPosition: true,
+                                           isCurrent: { model.hub?.uiPlacementEditor === reader })
+                    }
+                } header: { Text(region.title) } footer: { LayoutScopeNote() }
+            }
             Section("Other Pages") {
                 ForEach(SecondaryLayoutPage.allCases) { page in
                     NavigationLink {

@@ -8,15 +8,14 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/extmgr"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Owner-only cards (#19438, #9063): extensions and scoped credentials may only decline/dismiss owner-only cards;
-// other answers get 403 owner_only_card before claiming, and Always is stripped.
-var errOwnerOnlyCard = i18n.Err("assistant-owner_only_cards.refused")
+// other answers get 403 owner_only_card before claiming (cardbook.ErrOwnerOnly), and Always is stripped.
 
 const ownerOnlyCardAudit = "owner_only_card_refused"
 
@@ -31,16 +30,6 @@ func ownerOnlyCardOf(ix proto.Interaction) ownerOnlyCard {
 	return newOwnerOnlyCard(ownercard.ClassifyOnly(ix, ownerSettingsCardID(ix.ID), extmgr.UIConfirmTool))
 }
 
-func (s *Service) openForAnswer(id string) (proto.Interaction, bool) {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id]
-	if p == nil || p.claimed || p.persisting != nil || !p.answerDelivery.IsOpen() {
-		return proto.Interaction{}, false
-	}
-	return p.displayInteraction(), true
-}
-
 // extensionAnswerRefused says whether an extension's answer may not settle card ix, and why.
 func extensionAnswerRefused(ix proto.Interaction, r proto.Resolution) ownerOnlyCard {
 	return newOwnerOnlyCard(ownercard.ExtensionAnswerRefused(ix, r, ownerSettingsCardID(ix.ID), extmgr.UIConfirmTool))
@@ -52,13 +41,13 @@ type ownerOnlyReanswer struct {
 	card ownerOnlyCard
 }
 
-func (e *ownerOnlyReanswer) Error() string { return errOwnerOnlyCard.Error() }
+func (e *ownerOnlyReanswer) Error() string { return cardbook.ErrOwnerOnly.Error() }
 
 // refuseOwnerOnly answers a refused answer to card ix (403 owner_only_card, with the reason) and, for an extension's
 // token, records it in that extension's audit log, from route (resolve, reanswer).
 func (s *Service) refuseOwnerOnly(w http.ResponseWriter, r *http.Request, ix proto.Interaction, card ownerOnlyCard, route string) {
 	s.auditOwnerOnly(r.Context(), r.Header.Get(ExtensionHeader), ix, card, route)
-	body := apierr.CodeBody(w, http.StatusForbidden, proto.CodeOwnerOnlyCard, errOwnerOnlyCard)
+	body := apierr.CodeBody(w, http.StatusForbidden, proto.CodeOwnerOnlyCard, cardbook.ErrOwnerOnly)
 	body["reason"] = card.reason
 	apierr.WriteBody(w, http.StatusForbidden, body)
 }

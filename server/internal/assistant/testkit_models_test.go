@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -193,7 +194,7 @@ func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allo
 		beforeAnswer()
 	}
 	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); slices.Contains(expectNotPending, true) != errors.Is(err, errNotPending) || (!slices.Contains(expectNotPending, true) && err != nil) {
+	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); slices.Contains(expectNotPending, true) != errors.Is(err, cardanswer.ErrNotPending) || (!slices.Contains(expectNotPending, true) && err != nil) {
 		t.Fatal(err)
 	}
 	select {

@@ -27,10 +27,10 @@ func TestMeterObserveRuntimeFeedsLiveWindow(t *testing.T) {
 	m, _ := newRuntimeTestMeter(t, now)
 
 	// Latest complete bucket T-5: two runtime sessions, one request each.
-	m.ObserveRuntime(liveNanos(now.Unix()-4), "toy-model", "toy-launcher", "s1", 60)
-	m.ObserveRuntime(liveNanos(now.Unix()-3), "toy-model", "toy-launcher", "s2", 40)
+	m.ObserveRuntime(liveNanos(now.Unix()-4), "toy-model", "toy-launcher", "s1", 100, 200, 1700, 60)
+	m.ObserveRuntime(liveNanos(now.Unix()-3), "toy-model", "toy-launcher", "s2", 50, 50, 900, 40)
 	// An older request inside the 180s window adds to average RPM/output.
-	m.ObserveRuntime(liveNanos(now.Unix()-9), "toy-model", "toy-launcher", "s1", 50)
+	m.ObserveRuntime(liveNanos(now.Unix()-9), "toy-model", "toy-launcher", "s1", 100, 0, 900, 50)
 
 	rep := m.Live.Snapshot(now, proto.LiveRateWindowDefaultSeconds)
 	if rep.LatestTPS != 20 { // 100 output tokens / 5s
@@ -45,8 +45,18 @@ func TestMeterObserveRuntimeFeedsLiveWindow(t *testing.T) {
 	if abs(rep.AvgRPM-3*60.0/180.0) > 1e-9 {
 		t.Fatalf("AvgRPM = %v, want %v", rep.AvgRPM, 3*60.0/180.0)
 	}
-	if rep.Points[35] != 20 || rep.RPMPoints[35] != 24 || rep.Sessions[35] != 2 {
-		t.Fatalf("last series point = %v/%v/%v, want 20/24/2", rep.Points[35], rep.RPMPoints[35], rep.Sessions[35])
+	// Trailing 60s covers T-10 and T-5:
+	// in=250, cw=250, cr=3500, out=150 => total=4150, non_cache=650, prompt=4000, hit=3500/4000=0.875.
+	if !rep.TotalTokensSupported || rep.LatestTotalTPM != 4150 || rep.LatestNonCacheTPM != 650 {
+		t.Fatalf("LatestTotalTPM/LatestNonCacheTPM = %v/%v, want 4150/650", rep.LatestTotalTPM, rep.LatestNonCacheTPM)
+	}
+	if rep.LatestCacheHitRate == nil || abs(*rep.LatestCacheHitRate-0.875) > 1e-9 {
+		t.Fatalf("LatestCacheHitRate = %v, want 0.875", rep.LatestCacheHitRate)
+	}
+	if rep.Points[35] != 20 || rep.RPMPoints[35] != 24 || rep.Sessions[35] != 2 ||
+		rep.TotalTPMPoints[35] != 4150 || rep.NonCacheTPMPoints[35] != 650 {
+		t.Fatalf("last series point = %v/%v/%v/%v/%v",
+			rep.Points[35], rep.RPMPoints[35], rep.Sessions[35], rep.TotalTPMPoints[35], rep.NonCacheTPMPoints[35])
 	}
 	var models map[string]proto.LiveRateBreakdown
 	for _, b := range rep.Models {
@@ -55,8 +65,9 @@ func TestMeterObserveRuntimeFeedsLiveWindow(t *testing.T) {
 		}
 		models[b.Name] = b
 	}
-	if models["toy-model"].Output != 150 || models["toy-model"].Requests != 3 {
-		t.Fatalf("runtime model breakdown = %+v, want 150 out / 3 req", models["toy-model"])
+	if models["toy-model"].Output != 150 || models["toy-model"].Requests != 3 ||
+		models["toy-model"].TotalTokens != 4150 || models["toy-model"].NonCacheTokens != 650 {
+		t.Fatalf("runtime model breakdown = %+v", models["toy-model"])
 	}
 }
 
@@ -66,8 +77,8 @@ func TestMeterObserveRuntimeMultipleSessions(t *testing.T) {
 	now := liveBase
 	m, _ := newRuntimeTestMeter(t, now)
 	for _, session := range []string{"a", "b", "c"} {
-		m.ObserveRuntime(liveNanos(now.Unix()-4), "m", "l", session, 10)
-		m.ObserveRuntime(liveNanos(now.Unix()-3), "m", "l", session, 10) // same bucket+session
+		m.ObserveRuntime(liveNanos(now.Unix()-4), "m", "l", session, 0, 0, 0, 10)
+		m.ObserveRuntime(liveNanos(now.Unix()-3), "m", "l", session, 0, 0, 0, 10) // same bucket+session
 	}
 	rep := m.Live.Snapshot(now, proto.LiveRateWindowDefaultSeconds)
 	if rep.ActiveSessions != 3 {
@@ -87,7 +98,7 @@ func TestMeterObserveRuntimeMultipleSessions(t *testing.T) {
 func TestMeterObserveRuntimeWindowExpiry(t *testing.T) {
 	now := liveBase
 	m, clock := newRuntimeTestMeter(t, now)
-	m.ObserveRuntime(liveNanos(now.Unix()-4), "m", "l", "s1", 100)
+	m.ObserveRuntime(liveNanos(now.Unix()-4), "m", "l", "s1", 10, 20, 30, 100)
 
 	// Advance past the default 180s query window: the bucket is off the grid.
 	*clock = now.Add(181 * time.Second)
@@ -114,18 +125,21 @@ func TestMeterObserveRuntimeWindowExpiry(t *testing.T) {
 // fakeRuntimeSource is a RuntimeLiveSource the frame helper drains.
 type fakeRuntimeSource struct {
 	obs []struct {
-		atNanos  int64
-		model    string
-		launcher string
-		session  string
-		out      int64
+		atNanos    int64
+		model      string
+		launcher   string
+		session    string
+		in         int64
+		cacheWrite int64
+		cacheRead  int64
+		out        int64
 	}
 	drained int
 }
 
-func (f *fakeRuntimeSource) DrainLive(emit func(int64, string, string, string, int64)) {
+func (f *fakeRuntimeSource) DrainLive(emit func(int64, string, string, string, int64, int64, int64, int64)) {
 	for _, o := range f.obs {
-		emit(o.atNanos, o.model, o.launcher, o.session, o.out)
+		emit(o.atNanos, o.model, o.launcher, o.session, o.in, o.cacheWrite, o.cacheRead, o.out)
 	}
 	f.drained++
 }
@@ -137,18 +151,23 @@ func TestMeterLiveFrameFromRuntimeDrainsBeforeFrame(t *testing.T) {
 	now := liveBase
 	m, _ := newRuntimeTestMeter(t, now)
 	src := &fakeRuntimeSource{obs: []struct {
-		atNanos  int64
-		model    string
-		launcher string
-		session  string
-		out      int64
-	}{{liveNanos(now.Unix() - 4), "m", "l", "s1", 50}}}
+		atNanos    int64
+		model      string
+		launcher   string
+		session    string
+		in         int64
+		cacheWrite int64
+		cacheRead  int64
+		out        int64
+	}{{liveNanos(now.Unix() - 4), "m", "l", "s1", 100, 200, 300, 50}}}
 
 	fr := m.LiveFrameFromRuntime(now, src)
 	if src.drained != 1 {
 		t.Fatalf("source drained %d times, want 1", src.drained)
 	}
-	if fr == nil || !fr.Full || len(fr.Buckets) != 1 || fr.Buckets[0].Out != 50 || fr.Buckets[0].Req != 1 {
+	if fr == nil || !fr.Full || !fr.TotalTokens || len(fr.Buckets) != 1 ||
+		fr.Buckets[0].In != 100 || fr.Buckets[0].CacheWrite != 200 || fr.Buckets[0].CacheRead != 300 ||
+		fr.Buckets[0].Out != 50 || fr.Buckets[0].Req != 1 {
 		t.Fatalf("frame did not carry drained runtime observation: %+v", fr)
 	}
 	if m.LiveFrameFromRuntime(now, nil) != nil {
@@ -160,8 +179,8 @@ func TestMeterLiveFrameFromRuntimeDrainsBeforeFrame(t *testing.T) {
 // nil meters from panicking.
 func TestMeterObserveRuntimeNilSafe(t *testing.T) {
 	var m *Meter
-	m.ObserveRuntime(1, "m", "l", "s", 10) // nil receiver
-	NewMeter().ObserveRuntime(1, "m", "l", "s", 10)
+	m.ObserveRuntime(1, "m", "l", "s", 1, 2, 3, 10) // nil receiver
+	NewMeter().ObserveRuntime(1, "m", "l", "s", 1, 2, 3, 10)
 }
 
 // TestMeterObserveRuntimeConcurrent races runtime observations against snapshot
@@ -175,7 +194,7 @@ func TestMeterObserveRuntimeConcurrent(t *testing.T) {
 		go func(g int) {
 			defer wg.Done()
 			for i := 0; i < 300; i++ {
-				m.ObserveRuntime(liveNanos(now.Unix()-int64(i%300)), "m", "l", "s"+strconv.Itoa(g), int64(i))
+				m.ObserveRuntime(liveNanos(now.Unix()-int64(i%300)), "m", "l", "s"+strconv.Itoa(g), int64(i), int64(i*2), int64(i*10), int64(i))
 			}
 		}(g)
 	}

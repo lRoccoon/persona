@@ -468,3 +468,30 @@ test('device-only menu choices persist together, survive invalid storage, and ke
   assert.equal(await next.setChatToolVisible('ocr', true), true);
   assert.deepEqual((await openModel()).hiddenChatTools, ['doc_scan', 'read-aloud']);
 });
+
+test('phoneChatsEnabled defaults off, persists on device across Hub changes, and rolls back on storage failure', async () => {
+  deviceLookBoundary.reset();
+  const look = await openModel();
+  assert.equal(look.phoneChatsEnabled, false);
+  assert.equal(await look.setPhoneChatsEnabled(true), true);
+  assert.equal(deviceLookBoundary.saved.get('labs.phoneChats'), '1');
+
+  const restored = new DeviceLook();
+  const events = [];
+  const unsub = restored.subscribePhoneChatsEnabled(v => events.push(v));
+  await restored.initialize({ filesDir: '/private/app' });
+  assert.equal(restored.phoneChatsEnabled, true);
+  assert.deepEqual(events, [true]);
+
+  deviceLookBoundary.putError = true;
+  assert.equal(await restored.setPhoneChatsEnabled(false), false);
+  assert.equal(restored.phoneChatsEnabled, true);
+  assert.equal(restored.error, 'device_look_storage_failed');
+  deviceLookBoundary.putError = false;
+  assert.equal(await restored.setPhoneChatsEnabled(false), true);
+  assert.equal((await openModel()).phoneChatsEnabled, false);
+  unsub();
+
+  assert.equal(await restored.writeDevicePreference('phoneChats.bar.test', '["agents"]'), true);
+  assert.equal(await restored.readDevicePreference('phoneChats.bar.test'), '["agents"]');
+});

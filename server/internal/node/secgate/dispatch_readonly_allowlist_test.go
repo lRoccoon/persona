@@ -327,8 +327,9 @@ func TestMatchDispatchReadonlyPrefixChecksArguments(t *testing.T) {
 		{".ssh/config", false}, {"--file=.aws/credentials", false}, {".persona/data", false},
 		{"--config=hub.json", false}, {".lark-cli/profile", false}, {"id_rsa", false}, {"id_ed25519", false},
 		{"/proc/1/environ", false}, {"file:///proc/1/environ", false}, {"--file=%2Eenv", false}, {"--file=work/.ENV.local", false},
-		{"file://localhost/proc/1/environ", false}, {"-f.ssh/keys", false}, {".envrc", false},
-		{"--config=private/*.json", false},
+		{"file://localhost/proc/1/environ", false}, {"file://localhost/etc/passwd", false},
+		{"--file=file://localhost/etc/passwd", false}, {"-vf.ssh/keys", false},
+		{".envrc", false}, {"--config=private/*.json", false},
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			args := append([]string{"list"}, strings.Fields(tc.args)...)

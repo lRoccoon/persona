@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -28,14 +29,14 @@ func (p workspaceConfigPort) CheckTarget(w http.ResponseWriter, r *http.Request)
 // WriteError preserves the details clients need to resolve configuration conflicts.
 // A stale notes edit returns the current notes and revision with the 409 response.
 func (p workspaceConfigPort) WriteError(w http.ResponseWriter, err error) {
-	var notes *notesChanged
+	var notes *directionowner.NotesChanged
 	var naming workspacenaming.Problem
 	switch {
-	case errors.Is(err, errNoDirection):
+	case errors.Is(err, directionowner.ErrNoDirection):
 		apierr.Write(w, http.StatusNotFound, err)
 	case errors.Is(err, errDirectionInvalid), errors.Is(err, modapi.ErrWorkspaceConfigInvalid):
 		apierr.Write(w, http.StatusBadRequest, err)
-	case errors.Is(err, errDirectionConflict), errors.Is(err, settings.ErrProfileConflict):
+	case errors.Is(err, directionowner.ErrConflict), errors.Is(err, settings.ErrProfileConflict):
 		apierr.Write(w, http.StatusConflict, err)
 	case errors.As(err, &notes):
 		writeDirectionNotesError(w, err)

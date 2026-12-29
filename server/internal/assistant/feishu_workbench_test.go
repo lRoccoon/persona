@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -558,8 +559,8 @@ func TestWorkbenchInboxCardFilesAnItem(t *testing.T) {
 func TestWorkbenchHomeRowsArePressedWhole(t *testing.T) {
 	needsLarkLayer(t)
 	e := newWorkbenchEnv(t, workbenchOnFeatures)
-	e.s.fleet.interactions["ix_q"] = &pending{ix: proto.Interaction{ID: "ix_q", MachineID: "box", SessionID: "ag1", Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: "用哪个库？"}}}}
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_q", MachineID: "box", SessionID: "ag1", Kind: proto.IxQuestion,
+		Questions: []proto.Question{{Question: "用哪个库？"}}}})
 	card, _, _ := e.s.larkModule().HomeCard(context.Background(), workbenchOnFeatures)
 	js := card.JSON()
 	if !strings.Contains(js, `"tag":"interactive_container"`) || !strings.Contains(js, `"value":{"a":"nav","id":"ix_q","to":"ix"}`) ||

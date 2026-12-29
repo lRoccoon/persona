@@ -10,19 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func editableAnswerFleet(t *testing.T) (*fleetTest, proto.Interaction, chan proto.Resolution) {
+func editableAnswerFleet(t *testing.T) (*fleetTest, proto.Interaction, <-chan proto.Resolution) {
 	t.Helper()
 	ft := newFleetTest(t)
 	ix := proto.Interaction{ID: "ix_edit", MachineID: "mac", SessionID: "agent", Kind: proto.IxPermission, ToolName: "Bash",
 		EditableText: "original text", CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC()}
-	done := make(chan proto.Resolution, 1)
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, done: done}
-	ft.s.fleet.mu.Unlock()
-	return ft, ix, done
+	return ft, ix, cardbooktest.AnswersTo(t, &ft.s.fleet.cards, pendCard(ft.s, cardbooktest.Card{Ix: ix}))
 }
 
 func TestEditedTextAnswerValidation(t *testing.T) {
@@ -40,12 +38,13 @@ func TestEditedTextAnswerValidation(t *testing.T) {
 		{name: "blank text", r: proto.Resolution{Allow: &yes, EditedText: "  \n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ft := ft
 			if tc.name == "not an editable card" {
-				ft.s.fleet.interactions[ix.ID].ix.EditableText = ""
-				defer func() { ft.s.fleet.interactions[ix.ID].ix.EditableText = "original text" }()
+				ft, _, _ = editableAnswerFleet(t)
+				cardbooktest.Change(t, &ft.s.fleet.cards, ix.ID, func(ix *proto.Interaction) { ix.EditableText = "" })
 			}
-			if err := ft.s.resolve(ix.ID, tc.r); !errors.Is(err, errInvalidEditedAnswer) {
-				t.Fatalf("resolve(%+v) = %v, want errInvalidEditedAnswer", tc.r, err)
+			if err := ft.s.resolve(ix.ID, tc.r); !errors.Is(err, cardanswer.ErrInvalidEditedAnswer) {
+				t.Fatalf("resolve(%+v) = %v, want cardanswer.ErrInvalidEditedAnswer", tc.r, err)
 			}
 			if _, ok := ft.s.pendingIx(ix.ID); !ok {
 				t.Fatal("an invalid edit consumed the card")

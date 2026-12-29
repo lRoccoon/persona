@@ -335,3 +335,59 @@ func TestReportModulesFollowRegistry(t *testing.T) {
 	}
 	modules("uninstalled")
 }
+
+// Nothing but the complete, officially signed market package gets into a slot with a contract; a manager without
+// contracts asks nothing.
+func TestPackageContractsGuardTheirSlot(t *testing.T) {
+	h, old, whole, rec := realAutoHandoffHub(t, "recording", true)
+	partial := whole.Without([]string{"api/recording"})
+	contracts := h.opts.PackageContracts
+	upgrade := func(m *extension.Manifest) bool {
+		return h.builtinMarketUpgrade(rec, &extension.MarketEntry{Parsed: m})
+	}
+	if !upgrade(whole) || upgrade(partial) {
+		t.Errorf("upgrade: whole %v, partial %v, want only the whole package", upgrade(whole), upgrade(partial))
+	}
+	granted := old.Record.Granted
+	h.extensions.reg.GetExact("recording").Record.Granted = extension.Permissions{}
+	if upgrade(whole) {
+		t.Error("an upgrade that asks for more than was granted needs no confirmation")
+	}
+	h.extensions.reg.GetExact("recording").Record.Granted = granted
+
+	other := *whole
+	other.ID = "other" // it claims the slot by its routes
+	for _, m := range []*extension.Manifest{whole, partial, &other} {
+		for _, market := range []string{"", "m"} {
+			h.opts.PackageContracts = contracts
+			if got, want := h.breaksPackageContract(m, market != ""), market == "" || m != whole; got != want {
+				t.Errorf("%s from market %q breaks the contract %v, want %v", m.ID, market, got, want)
+			}
+			if _, err := h.guardExtensionPlan(t.Context(), []*extension.Preview{{Manifest: m}}); err != extension.ErrIdentity {
+				t.Errorf("%s from outside a market: %v, want ErrIdentity", m.ID, err)
+			}
+			h.opts.PackageContracts = nil
+			if h.breaksPackageContract(m, market != "") {
+				t.Errorf("%s breaks a contract nobody made", m.ID)
+			}
+		}
+	}
+
+	// In a market the plan also needs the official signature.
+	h.opts.PackageContracts = contracts
+	if err := h.store.(*marketTestStore).PutExtensionMarket(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+	ms := h.marketsState()
+	entry := &extension.MarketEntry{Parsed: whole}
+	ms.mu.Lock()
+	ms.loaded, ms.byID = true, map[string]*marketState{rec.ID: {rec: rec, index: &extension.MarketIndex{Extensions: []extension.MarketEntry{*entry}}}}
+	ms.mu.Unlock()
+	unlock, err := h.guardExtensionPlan(t.Context(), []*extension.Preview{{Manifest: whole, Market: rec.ID}})
+	if unlock != nil {
+		unlock()
+	}
+	if err != extension.ErrIdentity {
+		t.Errorf("a market package without the official signature: %v, want ErrIdentity", err)
+	}
+}

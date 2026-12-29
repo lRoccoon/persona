@@ -135,6 +135,7 @@ internal fun SidebarPagesSettingsPage(
             groupOf = { it.group },
             sidebarOmitted = display.omitted,
             sidebarEnabled = display.enabled,
+            legacySidebar = display.legacySidebar,
         )
     }
 

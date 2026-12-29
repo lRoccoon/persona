@@ -145,11 +145,11 @@ func (m *Meter) liveFrame(now time.Time) *proto.LiveRateFrame {
 // ring file-metered records use. Each accepted report is one counted request;
 // request-id deduplication already happened before the observation was buffered.
 // A nil meter or ring (historical/backfill meters) drops the event.
-func (m *Meter) ObserveRuntime(whenNanos int64, model, launcher, session string, out int64) {
+func (m *Meter) ObserveRuntime(whenNanos int64, model, launcher, session string, input, cacheWrite, cacheRead, output int64) {
 	if m == nil || m.Live == nil {
 		return
 	}
-	m.Live.observe(whenNanos, model, launcher, session, out, true)
+	m.Live.observe(whenNanos, model, launcher, session, input, cacheWrite, cacheRead, output, true)
 }
 
 // RuntimeLiveSource is the node's buffer of accepted, deduplicated runtime
@@ -157,7 +157,7 @@ func (m *Meter) ObserveRuntime(whenNanos int64, model, launcher, session string,
 // never imports internal/node. DrainLive hands over every buffered observation
 // once and clears the buffer.
 type RuntimeLiveSource interface {
-	DrainLive(emit func(atNanos int64, model, launcher, session string, output int64))
+	DrainLive(emit func(atNanos int64, model, launcher, session string, input, cacheWrite, cacheRead, output int64))
 }
 
 // LiveFrameFromRuntime drains the node's buffered runtime observations into the
@@ -325,7 +325,7 @@ func (m *Meter) addTo(k Key, session string, t tokenuse.Tokens, request bool, wh
 	b.Add(session, m.Sessions, delta)
 	m.Dirty[k] = true
 	if m.Live != nil {
-		m.Live.observe(whenNanos, k.Model, k.Launcher, session, t.Output, request)
+		m.Live.observe(whenNanos, k.Model, k.Launcher, session, t.Input, t.CacheWrite, t.CacheRead, t.Output, request)
 	}
 }
 

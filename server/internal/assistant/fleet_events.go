@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
@@ -175,9 +176,9 @@ func handleCompactDeliveryEvent(s *Service, machine string, params json.RawMessa
 }
 
 type nodeInteractionEnd struct {
-	ID        string    `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	target    *pending  // exact live occurrence pinned before admission, including legacy zero timestamps
+	ID        string         `json:"id"`
+	CreatedAt time.Time      `json:"created_at"`
+	target    *cardbook.Card // exact live occurrence pinned before admission, including legacy zero timestamps
 }
 
 // endNodeInteraction applies a node's cancellation only to the occurrence that node was waiting on (occurrence-less
@@ -198,18 +199,18 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 	}
 	// Serialize the absent-card check and its durable end with installation
 	// of this ID. Once installed, only the live coordinator may decide it.
-	release := s.acquireInteractionAdmission(p.ID, p.target != nil || !p.CreatedAt.IsZero())
+	var release func()
+	if p.target != nil || !p.CreatedAt.IsZero() {
+		release = s.fleet.admissions.Lock(p.ID)
+	} else {
+		release = s.fleet.admissions.TryLock(p.ID)
+	}
 	if release == nil {
 		// A legacy event has no occurrence yet. Pin the card already visible
 		// in history before waiting behind a same-ID registration.
-		s.fleet.mu.Lock()
-		live := s.fleet.interactions[p.ID]
-		if live != nil {
-			p.target = live
-			p.CreatedAt = live.ix.CreatedAt
-		}
-		s.fleet.mu.Unlock()
-		if live == nil {
+		if live, at := s.fleet.cards.PinNamed(p.ID); live != nil {
+			p.target, p.CreatedAt = live, at
+		} else {
 			if recorder, ok := s.store().(interactionRecorder); ok {
 				ctx, cancel := context.WithTimeout(runCtx, historyTimeout)
 				rec, err := recorder.InteractionRecord(ctx, p.ID)
@@ -229,47 +230,32 @@ func (s *Service) endNodeInteraction(p nodeInteractionEnd, status, preparedText 
 		return
 	}
 	defer release()
-	s.fleet.mu.Lock()
-	live := s.fleet.interactions[p.ID]
-	if p.target != nil && live != p.target {
-		s.fleet.mu.Unlock()
+	inTerminal := resolution != nil && resolution.AnsweredBy == proto.AnsweredByTerminal
+	end, live, ix := s.fleet.cards.EndedAtNode(p.ID, p.target, p.CreatedAt, inTerminal)
+	switch end {
+	case cardbook.NodeEndOther: // never wait for a clarification send on the node's event reader
 		return
-	}
-	if live != nil {
-		ix := live.ix
-		prepared := live.prepared != nil
-		released := prepared && ix.Detachable && live.prepared.Waiting
-		live.inTerminal = live.inTerminal || !prepared && resolution != nil && resolution.AnsweredBy == proto.AnsweredByTerminal && (p.CreatedAt.IsZero() || p.CreatedAt.Equal(ix.CreatedAt))
-		s.fleet.mu.Unlock()
-		if released {
-			return // never wait for a clarification send on the node's event reader
+	case cardbook.NodeEndApproval:
+		by := ""
+		if resolution != nil {
+			by = resolution.AnsweredBy
 		}
-		if !p.CreatedAt.IsZero() && !p.CreatedAt.Equal(ix.CreatedAt) {
-			return
-		}
-		if prepared {
-			by := ""
-			if resolution != nil {
-				by = resolution.AnsweredBy
-			}
-			// Once the hook has released its turn, transport cancellation and
-			// terminal dismissal cannot take the decision away from the owner.
-			resolveFlow.EndPreparedIfBy(resolvePortFor(s), live, status, "", preparedText, func(a *approvaldurable.Prepared) bool {
-				return !ix.Detachable || !a.Waiting
-			}, by)
-			return
-		}
+		// Once the hook has released its turn, transport cancellation and terminal dismissal cannot take the decision
+		// away from the owner.
+		resolveFlow.End(resolvePortFor(s), live, cardbook.NewEnding(status, "", preparedText).UnlessKept().By(by))
+		return
+	case cardbook.NodeEndCard:
 		if p.CreatedAt.IsZero() {
 			s.recordEnd(p.ID, status, resolution)
 			s.finishInteraction(p.ID)
 			return
-		} else if err := s.recordEndOccurrenceStrict(ix, status, resolution); err != nil {
+		}
+		if err := s.recordEndOccurrenceStrict(ix, status, resolution); err != nil {
 			s.logf("record node interaction occurrence outcome: %v", err)
 		}
 		s.finishPending(live)
 		return
 	}
-	s.fleet.mu.Unlock()
 
 	// Legacy nodes send only an ID. Preserve their direct terminal write for
 	// unjournaled cards; no occurrence read or delayed ID-only write is needed.
@@ -390,12 +376,12 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		}
 		var in struct {
 			ID string `json:"id"`
-			directionProgressInput
+			assistantwire.LeaderProgressInput
 		}
 		if err := json.Unmarshal(params, &in); err != nil {
 			return directionNodeReply(nil, directionInvalidf("arguments: %v", err)), true, nil
 		}
-		view, err := s.writeDirectionProgress(ctx, strings.TrimSpace(in.ID), in.directionProgressInput)
+		view, err := s.writeDirectionProgress(ctx, strings.TrimSpace(in.ID), in.LeaderProgressInput)
 		return directionNodeReply(view, err), true, nil
 	case assistantwire.MethodConversationQuietSend:
 		if !s.fleetOn() {
@@ -436,7 +422,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			}
 			e, ok := s.directionEntries(records)[k]
 			return e.Direction, ok && e.live(), nil
-		}, func(id string) string { d, _, _ := s.directionSnapshot(ctx, id); return d.Project }), true, nil
+		}, func(id string) string { d, _, _ := s.directions().Snapshot(ctx, id); return d.Project }), true, nil
 	}
 	if err := s.conversationParamsAvailable(ctx, machine, params); err != nil {
 		return nil, true, err
@@ -479,15 +465,15 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if p.Origin != "" {
 			ctx = withInteractionOrigin(ctx, p.Origin)
 		}
-		var native *nativeCodexCard
+		var native *cardbook.NativeRequest
 		if (p.CodexParent != "" && p.CodexParent != p.Interaction.SessionID || p.SupervisorAnswers) &&
 			p.Interaction.Agent == "codex" && p.Interaction.Kind == proto.IxPermission && strings.HasPrefix(p.Interaction.ID, "codex-") {
-			native = &nativeCodexCard{parent: p.CodexParent, answerable: p.SupervisorAnswers, declineOkay: p.SupervisorDecline == nil || *p.SupervisorDecline}
+			native = cardbook.NewNativeRequest(p.CodexParent, p.SupervisorAnswers, p.SupervisorDecline == nil || *p.SupervisorDecline)
 			ctx = context.WithValue(ctx, nativeCodexCardKey{}, native)
 		}
 		r, err := s.nodeInteraction(ctx, p.Interaction)
 		cardreceipt.StampDenyResolution(s.lang(ctx), p.Interaction.Kind, &r, err)
-		if native != nil && native.supervised.Load() {
+		if native != nil && native.Supervised() {
 			return struct {
 				proto.Resolution
 				SupervisorDecision bool `json:"supervisor_decision"`
@@ -869,6 +855,7 @@ func (s *Service) FleetEvent(ctx context.Context, name string, params json.RawMe
 			for _, m := range s.listFleetMachines(true) {
 				s.publishSessions(m.ID)
 			}
+			s.refreshDirectionTree(false)
 		}
 	case assistantwire.EventSeen:
 		var p assistantwire.FleetSeen

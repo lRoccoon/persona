@@ -68,7 +68,7 @@ vi.mock("../../lib/sidebar-pages", async (orig) => ({
   ...(await orig<typeof import("../../lib/sidebar-pages")>()),
   isBuiltInSidebarPage: (k: string) => !k.startsWith("ext:"),
   isSidebarPageVisible: (k: string, enabled: Set<string>, hidden: Set<string>) =>
-    k.startsWith("ext:") ? !hidden.has(k) : enabled.has(k) && !hidden.has(k),
+    !hidden.has(k) && enabled.has(k),
   sidebarPageEnabled: () => true,
   setPageShown: (k: string, on: boolean) => {
     localOps.push({ op: "setPageShown", scope: currentScope, args: [k, on] });
@@ -76,7 +76,7 @@ vi.mock("../../lib/sidebar-pages", async (orig) => ({
   useSidebarPrefs: () => ({ shown: [], hidden: [], assign: {} }),
 }));
 
-vi.mock("../../lib/start-page", () => ({
+vi.mock("../../lib/sidebar-visibility-write", () => ({
   patchSidebarVisibility: (op: string, key: string) =>
     new Promise<"saved" | "failed">((resolve, reject) => {
       writes.push({ kind: "omit", arg: { op, key }, scopeAtStart: currentScope, resolve, reject });

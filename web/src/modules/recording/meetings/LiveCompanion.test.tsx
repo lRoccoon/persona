@@ -11,6 +11,7 @@ import type { Recording } from "./recorder";
 
 const mockHub = vi.hoisted(() => ({
   listeners: new Map<string, Set<(msg: Record<string, unknown>) => void>>(),
+  sessionListeners: new Map<string, Set<{ rev?: () => void }>>(),
   explainerSupported: true,
   explainer: { enabled: false, context: "" },
   explanations: [] as LiveExplanation[],
@@ -34,6 +35,16 @@ vi.mock("../../../lib/store", async (orig) => ({
     }
     set.add(cb);
     return () => set?.delete(cb);
+  },
+  listenSession: (mid: string, sid: string, listener: { rev?: () => void }) => {
+    const k = `${mid}\0${sid}`;
+    let set = mockHub.sessionListeners.get(k);
+    if (!set) {
+      set = new Set();
+      mockHub.sessionListeners.set(k, set);
+    }
+    set.add(listener);
+    return () => set?.delete(listener);
   },
 }));
 
@@ -120,6 +131,16 @@ function fireHub(type: string, msg: Record<string, unknown>) {
   for (const cb of mockHub.listeners.get(type) ?? []) cb(msg);
 }
 
+function fireSessionRev(mid: string, sid: string) {
+  for (const l of mockHub.sessionListeners.get(`${mid}\0${sid}`) ?? []) l.rev?.();
+}
+
+async function flushMicrotasks() {
+  await act(async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  });
+}
+
 beforeEach(async () => {
   vi.resetModules();
   const { addCatalogs, initI18n } = await import("../../../i18n");
@@ -127,6 +148,7 @@ beforeEach(async () => {
   await initI18n("en");
   if (recording.locales) await addCatalogs(recording.locales);
   mockHub.listeners.clear();
+  mockHub.sessionListeners.clear();
   mockHub.explainerSupported = true;
   mockHub.explainer = { enabled: false, context: "" };
   mockHub.explanations = [];
@@ -387,5 +409,264 @@ describe("LiveExplainer + LiveAsk parallel companion", () => {
 
     expect(host.querySelector('[data-testid="meeting-ask-panel"]')).toBeNull();
     expect(host.querySelector('[data-testid="meeting-explanation-followup"]')).toBeNull();
+  });
+
+  it("auto-scrolls LiveExplainer cards, pauses on scroll up, and resumes via Jump button or scrolling near bottom", async () => {
+    mockHub.explanations = [
+      { id: "exp_1", term: "KV Cache", at: 10, clock: "10:00", explanation: "Caches attention keys and values." },
+    ];
+    mockHub.revs.explanations = 1;
+
+    await mountHarness();
+
+    const list = host.querySelector('[data-testid="meeting-explanations"]') as HTMLDivElement;
+    const metrics = { scrollHeight: 800, clientHeight: 300, scrollTop: 500 };
+    Object.defineProperty(list, "scrollHeight", { get: () => metrics.scrollHeight, configurable: true });
+    Object.defineProperty(list, "clientHeight", { get: () => metrics.clientHeight, configurable: true });
+    Object.defineProperty(list, "scrollTop", {
+      get: () => metrics.scrollTop,
+      set: (v: number) => {
+        metrics.scrollTop = v;
+      },
+      configurable: true,
+    });
+
+    // Incoming explanation while following scrolls to bottom.
+    metrics.scrollHeight = 950;
+    mockHub.explanations.push({ id: "exp_2", term: "RoPE", at: 20, clock: "10:00", explanation: "Rotary position embedding." });
+    mockHub.revs.explanations = 2;
+    await act(async () => {
+      fireHub("meeting_live", { type: "meeting_live", recording_id: baseRec.id, changed: ["explanations"], revs: { explanations: 2 } });
+    });
+    expect(metrics.scrollTop).toBe(950);
+    expect(host.querySelector('[data-testid="meeting-explainer-jump-latest"]')).toBeNull();
+
+    // User scrolls up to read history.
+    metrics.scrollTop = 40;
+    await act(async () => {
+      list.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.querySelector('[data-testid="meeting-explainer-jump-latest"]')).not.toBeNull();
+
+    // New card arrives while paused: keep scrollTop at 40 and highlight button.
+    metrics.scrollHeight = 1150;
+    mockHub.explanations.push({ id: "exp_3", term: "FlashAttention", at: 30, clock: "10:00", explanation: "IO-aware exact attention." });
+    mockHub.revs.explanations = 3;
+    await act(async () => {
+      fireHub("meeting_live", { type: "meeting_live", recording_id: baseRec.id, changed: ["explanations"], revs: { explanations: 3 } });
+    });
+    expect(metrics.scrollTop).toBe(40);
+    expect(host.querySelector('[data-testid="meeting-explainer-jump-latest"]')?.getAttribute("data-has-new")).toBe("true");
+
+    // Clicking Jump returns to bottom and resumes following.
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-explainer-jump-latest"]') as HTMLButtonElement).click();
+    });
+    expect(metrics.scrollTop).toBe(1150);
+    expect(host.querySelector('[data-testid="meeting-explainer-jump-latest"]')).toBeNull();
+
+    // Scroll up, then manually scroll back near bottom (within 40px) -> resumes.
+    metrics.scrollTop = 10;
+    await act(async () => {
+      list.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.querySelector('[data-testid="meeting-explainer-jump-latest"]')).not.toBeNull();
+
+    metrics.scrollTop = 830; // 1150 - 830 - 300 = 20 <= 40
+    await act(async () => {
+      list.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.querySelector('[data-testid="meeting-explainer-jump-latest"]')).toBeNull();
+  });
+
+  it("renders LiveAsk as side-chat with smart auto-scroll and focus on Follow up", async () => {
+    mockHub.explanations = [
+      { id: "exp_1", term: "GQA", at: 15, clock: "10:00", explanation: "Grouped-query attention." },
+    ];
+    mockHub.revs.explanations = 1;
+    mockHub.privateAsks = [
+      { id: "a1", question: "Why GQA?", state: "answered", answer: "Reduces KV cache memory.", asked_at: "2026-12-24T10:00:15Z" },
+    ];
+    mockHub.revs.private_asks = 1;
+
+    await mountHarness();
+
+    const panel = host.querySelector('[data-testid="meeting-ask-panel"]')!;
+    expect(panel.getAttribute("data-layout")).toBe("side-chat");
+
+    const list = host.querySelector('[data-testid="meeting-ask-list"]') as HTMLDivElement;
+    const metrics = { scrollHeight: 700, clientHeight: 280, scrollTop: 420 };
+    Object.defineProperty(list, "scrollHeight", { get: () => metrics.scrollHeight, configurable: true });
+    Object.defineProperty(list, "clientHeight", { get: () => metrics.clientHeight, configurable: true });
+    Object.defineProperty(list, "scrollTop", {
+      get: () => metrics.scrollTop,
+      set: (v: number) => {
+        metrics.scrollTop = v;
+      },
+      configurable: true,
+    });
+
+    // Follow-up focuses the side chat input and populates chip.
+    const followBtn = host.querySelector('[data-testid="meeting-explanation-followup"]') as HTMLButtonElement;
+    await act(async () => {
+      followBtn.click();
+    });
+    const askInput = host.querySelector('[data-testid="meeting-ask-input"]') as HTMLInputElement;
+    expect(document.activeElement).toBe(askInput);
+    expect(host.querySelector('[data-testid="meeting-ask-followup-chip"]')?.textContent).toContain("GQA");
+
+    // Pause auto-scroll by scrolling upward.
+    metrics.scrollTop = 20;
+    await act(async () => {
+      list.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')).not.toBeNull();
+
+    // New answer pushed via meeting_live while paused keeps scrollTop at 20.
+    metrics.scrollHeight = 920;
+    mockHub.privateAsks = [
+      ...mockHub.privateAsks,
+      { id: "a2", question: "Any latency impact?", state: "answered", answer: "Faster decode throughput.", asked_at: "2026-12-24T10:01:00Z" },
+    ];
+    mockHub.revs.private_asks = 2;
+    await act(async () => {
+      fireHub("meeting_live", { type: "meeting_live", recording_id: baseRec.id, changed: ["private_asks"], revs: { private_asks: 2 } });
+    });
+    expect(metrics.scrollTop).toBe(20);
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')?.getAttribute("data-has-new")).toBe("true");
+
+    // Submitting a new question jumps to latest and clears paused state.
+    metrics.scrollHeight = 1050;
+    await act(async () => {
+      setInputValue(askInput, "Compare MHA vs GQA?");
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-ask-send"]') as HTMLButtonElement).click();
+    });
+    expect(metrics.scrollTop).toBe(1050);
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')).toBeNull();
+  });
+
+  it("marks arriving and growing main_chat answers as new while paused and follows them when unpaused", async () => {
+    mockHub.privateAskMode = "main_chat";
+    mockHub.privateAsks = [
+      {
+        id: "a1",
+        question: "First question?",
+        mode: "main_chat",
+        state: "sent",
+        conversation: { machine_id: "m1", session_id: "s-main" },
+        client_msg_id: "just-me-a1",
+        asked_at: "2026-12-24T10:00:00Z",
+      },
+      {
+        id: "a2",
+        question: "Second question?",
+        mode: "main_chat",
+        state: "sent",
+        conversation: { machine_id: "m1", session_id: "s-main" },
+        client_msg_id: "just-me-a2",
+        asked_at: "2026-12-24T10:01:00Z",
+      },
+    ];
+    mockHub.revs.private_asks = 2;
+    mockHub.sessionItems = [
+      { role: "user", kind: "text", client_msg_id: "just-me-a1", text: "First question?" },
+      { role: "assistant", kind: "text", text: "First main chat reply." },
+      { role: "user", kind: "text", client_msg_id: "just-me-a2", text: "Second question?" },
+    ];
+
+    await mountHarness();
+    await flushMicrotasks();
+
+    const initialRows = [...host.querySelectorAll('[data-testid="meeting-ask"]')];
+    expect(initialRows).toHaveLength(2);
+    expect(initialRows[0].getAttribute("data-state")).toBe("answered");
+    expect(initialRows[1].getAttribute("data-state")).toBe("sent");
+
+    const list = host.querySelector('[data-testid="meeting-ask-list"]') as HTMLDivElement;
+    const metrics = { scrollHeight: 700, clientHeight: 280, scrollTop: 420 };
+    Object.defineProperty(list, "scrollHeight", { get: () => metrics.scrollHeight, configurable: true });
+    Object.defineProperty(list, "clientHeight", { get: () => metrics.clientHeight, configurable: true });
+    Object.defineProperty(list, "scrollTop", {
+      get: () => metrics.scrollTop,
+      set: (v: number) => {
+        metrics.scrollTop = v;
+      },
+      configurable: true,
+    });
+
+    // Scroll upward to read earlier questions.
+    metrics.scrollTop = 20;
+    await act(async () => {
+      list.dispatchEvent(new Event("scroll"));
+    });
+    const jumpBefore = host.querySelector('[data-testid="meeting-ask-jump-latest"]');
+    expect(jumpBefore).not.toBeNull();
+    expect(jumpBefore?.getAttribute("data-has-new")).toBeNull();
+
+    // First main_chat answer arrives while paused.
+    mockHub.sessionItems = [
+      ...mockHub.sessionItems,
+      { role: "assistant", kind: "text", text: "Main chat reply part 1" },
+    ];
+    metrics.scrollHeight = 920;
+    await act(async () => {
+      fireSessionRev("m1", "s-main");
+    });
+    await flushMicrotasks();
+
+    const updatedRows = [...host.querySelectorAll('[data-testid="meeting-ask"]')];
+    expect(updatedRows[1].getAttribute("data-state")).toBe("answered");
+    expect(updatedRows[1].textContent).toContain("Main chat reply part 1");
+    expect(metrics.scrollTop).toBe(20);
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')?.getAttribute("data-has-new")).toBe("true");
+
+    // Clicking jump scrolls to bottom and clears paused state.
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-ask-jump-latest"]') as HTMLButtonElement).click();
+    });
+    expect(metrics.scrollTop).toBe(920);
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')).toBeNull();
+
+    // Scroll up again and verify growing answer sets hasNew again.
+    metrics.scrollTop = 30;
+    await act(async () => {
+      list.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')?.getAttribute("data-has-new")).toBeNull();
+
+    mockHub.sessionItems = [
+      ...mockHub.sessionItems,
+      { role: "assistant", kind: "text", text: "Main chat reply part 2" },
+    ];
+    metrics.scrollHeight = 1100;
+    await act(async () => {
+      fireSessionRev("m1", "s-main");
+    });
+    await flushMicrotasks();
+
+    expect(metrics.scrollTop).toBe(30);
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')?.getAttribute("data-has-new")).toBe("true");
+
+    // Resume following and verify subsequent growth auto-scrolls.
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-ask-jump-latest"]') as HTMLButtonElement).click();
+    });
+    expect(metrics.scrollTop).toBe(1100);
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')).toBeNull();
+
+    mockHub.sessionItems = [
+      ...mockHub.sessionItems,
+      { role: "assistant", kind: "text", text: "Main chat reply part 3" },
+    ];
+    metrics.scrollHeight = 1280;
+    await act(async () => {
+      fireSessionRev("m1", "s-main");
+    });
+    await flushMicrotasks();
+
+    expect(metrics.scrollTop).toBe(1280);
+    expect(host.querySelector('[data-testid="meeting-ask-jump-latest"]')).toBeNull();
   });
 });

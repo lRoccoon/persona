@@ -289,26 +289,13 @@ struct ManagerDetailView: View {
 
     /// The status with its dot, drawn like the other facts rows in either style.
     @ViewBuilder private func statusRow(_ status: (text: String, tone: ManagersText.Tone)) -> some View {
-        if AppStyle.current.usesBeautifulUI {
-            BUIListRow(String(localized: "Status"), value: status.text) { EmptyView() } trailing: { managerDot(status.tone) }
-        } else {
-            LabeledContent(String(localized: "Status")) {
-                HStack(spacing: Theme.Space.sm) {
-                    managerDot(status.tone)
-                    Text(status.text).font(Theme.Font.body).lineLimit(1)
-                }
-            }
+        SettingsStatusRow(String(localized: "Status"), statusText: status.text) {
+            managerDot(status.tone)
         }
     }
 
     @ViewBuilder private func info(_ title: String, _ value: String, code: Bool = false) -> some View {
-        if AppStyle.current.usesBeautifulUI {
-            BUIListRow(title, value: value)
-        } else {
-            LabeledContent(title) {
-                Text(value).font(code ? Theme.Font.code : Theme.Font.body).lineLimit(1).truncationMode(.middle)
-            }
-        }
+        SettingsInfoRow(title, value, code: code)
     }
 }
 

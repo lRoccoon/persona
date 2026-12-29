@@ -355,8 +355,8 @@ func (s *Service) snapshotTasksIncludingRecent(ctx context.Context, web string, 
 				}
 			}
 		}
-		if o, ok := s.orphanOf(t.ID); ok && t.DoneAt == nil {
-			task.Orphan = o.Reason   // nobody works on it any more (tasks_orphan.go)
+		if o, ok := s.orphans.Snapshot(t.ID); ok && t.DoneAt == nil {
+			task.Orphan = o.Reason() // nobody works on it any more (tasks_orphan.go)
 			if task.Health == "正常" { // i18n-ignore: the snapshot's words, as taskHealth has them
 				task.Health, rank = "没人在做", 2 // i18n-ignore: the snapshot's words
 			}

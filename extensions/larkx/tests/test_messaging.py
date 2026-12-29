@@ -12,7 +12,7 @@ from unittest.mock import Mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "src"))
 
 from larkx_persona.connector import Connector
-from larkx_persona.fixture import FixtureBackend, ME
+from larkx_persona.fixture import FixtureBackend, ME, _message
 from larkx_persona.messaging import PREFIX, start
 from larkx_persona.store import Store
 
@@ -87,3 +87,43 @@ class MessagingTest(unittest.TestCase):
         for _ in range(2):
             self.api(route, dict(args, client_id="unknown"), 502 if not self.backend.send.called else 409)
         self.backend.send.assert_called_once()
+
+    def test_attachment_reply_validation(self):
+        self.c.on_message(_message("m_sys", "c_dm", "dm", 5, "u_a", "system", msg_type="SYSTEM"))
+        upload = "conversations/c_dm/attachments?kind=file&name="
+        self.backend.upload = Mock(side_effect=AssertionError("nothing is uploaded for a rejected request"))
+        self.api(upload + "a.txt&client_id=bad-unknown&reply_to=missing", b"x", 400)
+        self.api(upload + "a.txt&client_id=bad-chat&reply_to=m5", b"x", 400)
+        self.api(upload + "a.txt&client_id=bad-system&reply_to=m_sys", b"x", 400)
+        self.api(upload + "a.txt&client_id=bad-thread&thread=true", b"x", 400)
+        self.api(upload + "a.txt&client_id=bad-thread-value&reply_to=m1&thread=maybe", b"x", 400)
+        self.backend.upload.assert_not_called()
+        self.assertEqual(self.backend.media_calls, [])
+
+    def test_attachment_replies_quote_or_use_a_thread(self):
+        upload = "conversations/c_dm/attachments?kind=file&name="
+        calls = []
+        original = self.backend.send_media
+
+        def send_media(chat, uploaded, root, *args, **kwargs):
+            calls.append((chat, uploaded, root, args, kwargs))
+            return original(chat, uploaded, root, *args, **kwargs)
+
+        self.backend.send_media = send_media
+        plain = self.api(upload + "plain.txt&client_id=attach-plain", b"plain")
+        self.assertEqual(plain["message_id"], "m_sent_1")
+        self.assertEqual((calls[-1][0], calls[-1][2], calls[-1][3], calls[-1][4]), ("c_dm", None, (), {}))
+
+        quoted = self.api(upload + "quote.txt&client_id=attach-quote&reply_to=m1", b"quote")
+        self.assertEqual((calls[-1][2], calls[-1][3], calls[-1][4]), ("m1", (), {"reply_in_thread": False}))
+        self.assertEqual(self.api(upload + "quote.txt&client_id=attach-quote&reply_to=m1", b"quote"), quoted)
+        self.assertEqual(len(calls), 2)
+
+        threaded = self.api(upload + "thread.txt&client_id=attach-thread&reply_to=m1&thread=true", b"thread")
+        self.assertEqual((calls[-1][2], calls[-1][3], calls[-1][4]), ("m1", (), {"reply_in_thread": True}))
+        self.assertNotEqual(threaded["message_id"], quoted["message_id"])
+        self.assertEqual(self.api(upload + "thread.txt&client_id=attach-thread&reply_to=m1&thread=true", b"thread"),
+                         threaded)
+        self.api(upload + "thread.txt&client_id=attach-thread-1&reply_to=m1&thread=1", b"thread")
+        self.assertEqual((calls[-1][2], calls[-1][3], calls[-1][4]), ("m1", (), {"reply_in_thread": True}))
+        self.assertEqual(len(calls), 4)

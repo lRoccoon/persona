@@ -101,7 +101,6 @@ import {
   arrangeHarmonyNavigationPages,
   buildNavigationPutPayload,
   emptySidebarPagesConfig,
-  isBuiltInSidebarPage,
   isValidNavigationPageKey,
   mergeNavigationRecord,
   readSidebarEnabled,
@@ -756,7 +755,7 @@ export class ClientSessionStore {
   }
   async setSidebarOmitted(key: string, omitted: boolean): Promise<boolean> {
     const page = sharedSidebarPageKey(key);
-    if (isBuiltInSidebarPage(page) && this.model.supportsSidebarVisibilityV2()) {
+    if (this.model.supportsSidebarVisibilityV2()) {
       return await this.setSidebarEnabled(page, !omitted);
     }
     const repo = this.repository;
@@ -820,10 +819,26 @@ export class ClientSessionStore {
     const previousEnabled = this.model.sidebarEnabled();
     const previousOmitted = this.model.sidebarOmitted();
     const previousPages = this.model.sidebarPagesConfig();
+    const supportsV1 = this.model.supportsSidebarVisibility();
+    const healthExtKey = 'p:health/home';
+    const hasHealthExtEnabled = page === 'health' && previousEnabled.includes(healthExtKey);
     const clearedHiddenPages = enabled ? removeHiddenSidebarPage(previousPages, page) : undefined;
-    const needsEnable = previousEnabled.includes(page) !== enabled;
-    const needsUnomit = enabled && previousOmitted.includes(page);
-    if (!needsEnable && !needsUnomit && !clearedHiddenPages) return false;
+    const enableTargets: string[] = [];
+    if (previousEnabled.includes(page) !== enabled) enableTargets.push(page);
+    if (!enabled && hasHealthExtEnabled) enableTargets.push(healthExtKey);
+    const restoreTargets: string[] = [];
+    if (enabled && supportsV1) {
+      if (previousOmitted.includes(page)) restoreTargets.push(page);
+      if (page === 'health' && previousOmitted.includes(healthExtKey)) restoreTargets.push(healthExtKey);
+    }
+    const omitMirrorTargets: string[] = [];
+    if (!enabled && supportsV1) {
+      if (page.startsWith('p:') && !previousOmitted.includes(page)) omitMirrorTargets.push(page);
+      if (hasHealthExtEnabled && !previousOmitted.includes(healthExtKey)) omitMirrorTargets.push(healthExtKey);
+    }
+    const needsEnable = enableTargets.length > 0;
+    const needsOmitSync = restoreTargets.length > 0 || omitMirrorTargets.length > 0;
+    if (!needsEnable && !needsOmitSync && !clearedHiddenPages) return false;
     const generation = this.model.connectionGeneration(), scope = this.model.scope();
     const current = (): boolean => this.model.owns(generation, scope) && this.repository === repo;
     this.model.sidebarVisibilitySaving = true;
@@ -831,29 +846,39 @@ export class ClientSessionStore {
     this.navEditSequence++;
     try {
       const change: Record<string, Object> = {};
-      if (needsEnable) {
+      for (const target of enableTargets) {
         const edit: Record<string, Object> = {};
         edit['op'] = enabled ? 'enable_page' : 'disable_page';
-        edit['page'] = page;
+        edit['page'] = target;
         const response = await repo.call('/api/v1/navigation', 'PATCH', edit);
         if (!current()) return false;
         if (!Array.isArray(response['sidebar_enabled'])) throw new Error('sidebar_enabled');
         change['sidebar_enabled'] = response['sidebar_enabled'];
       }
-      if (needsUnomit) {
+      for (const target of restoreTargets) {
         const restoreEdit: Record<string, Object> = {};
         restoreEdit['op'] = 'restore_page';
-        restoreEdit['page'] = page;
+        restoreEdit['page'] = target;
         const restoreResponse = await repo.call('/api/v1/navigation', 'PATCH', restoreEdit);
         if (!current()) return false;
         if (!Array.isArray(restoreResponse['sidebar_omitted'])) throw new Error('sidebar_omitted');
         change['sidebar_omitted'] = restoreResponse['sidebar_omitted'];
       }
+      // Mirror extension hides into v1 sidebar_omitted so N-1 clients also hide the extension.
+      for (const target of omitMirrorTargets) {
+        const omitEdit: Record<string, Object> = {};
+        omitEdit['op'] = 'omit_page';
+        omitEdit['page'] = target;
+        const omitResponse = await repo.call('/api/v1/navigation', 'PATCH', omitEdit);
+        if (!current()) return false;
+        if (!Array.isArray(omitResponse['sidebar_omitted'])) throw new Error('sidebar_omitted');
+        change['sidebar_omitted'] = omitResponse['sidebar_omitted'];
+      }
       if (clearedHiddenPages) {
         const pagesPayload = buildNavigationPutPayload(
           { pages: clearedHiddenPages },
           Wire.parse(this.model.sidebarConfig),
-          this.model.supportsSidebarVisibility()
+          supportsV1
         );
         const pagesResponse = await repo.call('/api/v1/navigation', 'PUT', pagesPayload);
         if (!current()) return false;
@@ -861,7 +886,7 @@ export class ClientSessionStore {
       }
       const unchanged = (model: ClientModel): boolean =>
         (!needsEnable || JSON.stringify(model.sidebarEnabled()) === JSON.stringify(previousEnabled)) &&
-        (!needsUnomit || JSON.stringify(model.sidebarOmitted()) === JSON.stringify(previousOmitted)) &&
+        (!needsOmitSync || JSON.stringify(model.sidebarOmitted()) === JSON.stringify(previousOmitted)) &&
         (!clearedHiddenPages || JSON.stringify(model.sidebarPagesConfig()) === JSON.stringify(previousPages));
       if (unchanged(this.model)) this.model.applyNavigationConfig(change);
       const parent = this.host.directoryParent();

@@ -355,7 +355,7 @@ export function devicePrefReceiver(setters: DevicePrefSetters, send: (receipt: D
     "device.terminal_watch": preference(ON_OFF, "off", flagOn1("persona.terminal.watch")),
     "device.terminal_mouse": preference(["local", "program"] as const, "local", localEnum("persona.terminal.mouse", ["local", "program"] as const, "local")),
     "device.sidebar_terminals": preference(ON_OFF, "off", flagOn1("sidebar.terminals")),
-    "device.sidebar_shell": preference(ON_OFF, "on", flagDefaultOn("sidebar.shell")),
+    "device.sidebar_shell": preference(ON_OFF, "off", flagOn1("sidebar.shell")),
     "device.put_in_terminal": preference(ON_OFF, "on", flagDefaultOn("chat.putInTerminal")),
     "device.agent_details": preference(ON_OFF, "off", flagOn1("agent.details")),
     "device.botmux_transcript_mode": preference(["decode", "all"] as const, "decode", localEnum("persona.agentBotmuxMode", ["decode", "all"] as const, "decode", {

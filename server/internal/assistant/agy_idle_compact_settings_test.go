@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/settings/idlecompact"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -40,12 +42,7 @@ func TestAgyIdleCompactSettingsToolAndNodeConfig(t *testing.T) {
 	}
 
 	// Verify a new connection gets node.configure with agy_idle_compaction and pending_interaction_sessions.
-	s.fleet.mu.Lock()
-	if s.fleet.interactions == nil {
-		s.fleet.interactions = map[string]*pending{}
-	}
-	s.fleet.interactions["ix-agy-1"] = &pending{ix: proto.Interaction{ID: "ix-agy-1", MachineID: "server", SessionID: "agy-11111111-2222-3333-4444-555555555555"}}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix-agy-1", MachineID: "server", SessionID: "agy-11111111-2222-3333-4444-555555555555"}})
 
 	connectedPolicy := func() assistantwire.AgyIdleCompaction {
 		t.Helper()
@@ -100,12 +97,9 @@ func TestAgyWarmCompactionConfigTracksActiveSessionAndSettings(t *testing.T) {
 	d.add("server", "Computer")
 	d.add("second", "Second computer")
 	s.devs = d
-	s.directions.mu.Lock()
-	s.directions.loaded = true
-	s.directions.m = map[string]*direction{
-		"direction-outside": {Outside: &directionOutside{MachineID: "server", SessionID: "outside-agent"}},
-	}
-	s.directions.mu.Unlock()
+	setDirections(t, s, map[string]*directionowner.Direction{
+		"direction-outside": {Outside: &directionowner.DirectionOutside{MachineID: "server", SessionID: "outside-agent"}},
+	})
 
 	setSettings(t, s, func(v *Settings) {
 		v.Main, v.MainMachineID, v.MachineID = "main", "server", "server"

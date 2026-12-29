@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -33,7 +34,8 @@ func outsideDirectionEnv(t *testing.T, st *memStore) *todoEventEnv {
 	clock := newFakeClock()
 	clock.install(s)
 	s.tevents.after = clock.After
-	s.directions.after, s.dtree.after = clock.After, clock.After
+	directionsOn(s, time.Now, directiontest.After(clock.After))
+	s.dtree.after = clock.After
 	s = withSettings(t, f.Hub.(*fakeHub), s)
 	shortSupervise(t, s)
 	t.Cleanup(s.knowledge.End)
@@ -186,7 +188,7 @@ func TestOutsideDirectionCreateProgressReadAndEvent(t *testing.T) {
 
 	// The same settings and binding rows survive a manager reload; no conversation appears meanwhile.
 	restarted := outsideDirectionEnv(t, st)
-	got := restarted.s.directionOf(standalone.ID)
+	got := restarted.s.directions().Of(standalone.ID)
 	if got == nil || got.Outside == nil || got.Progress == nil || got.Progress.Reached != "First milestone shipped" {
 		t.Fatalf("reloaded direction: %+v", got)
 	}
@@ -204,7 +206,7 @@ func TestOutsideDirectionWriteFailuresAreNotSuccess(t *testing.T) {
 	if w := outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions/"+created.ID+"/progress", `{"reached":"not durable"}`); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("failed progress save: %d %s", w.Code, w.Body)
 	}
-	if got := e.s.directionOf(created.ID); got.Progress != nil {
+	if got := e.s.directions().Of(created.ID); got.Progress != nil {
 		t.Fatalf("failed save stayed in memory: %+v", got.Progress)
 	}
 	if events := e.told(); len(events) != 0 {
@@ -400,7 +402,7 @@ func TestOutsideDirectionNodeRequests(t *testing.T) {
 	if !handled || err != nil || updated.(map[string]any)["status"] != "ok" {
 		t.Fatalf("progress dispatch: handled=%v reply=%+v err=%v", handled, updated, err)
 	}
-	if got := e.s.directionOf(id).Progress; got == nil || got.Doing != "Reporting from outside" {
+	if got := e.s.directions().Of(id).Progress; got == nil || got.Doing != "Reporting from outside" {
 		t.Fatalf("node-written progress: %+v", got)
 	}
 	unknown, handled, err := e.s.NodeRequest(context.Background(), "box", "direction.progress", json.RawMessage(`{"id":"dir_missing","doing":"x"}`))
@@ -425,7 +427,7 @@ func TestOutsideDirectionProgressValidationAndEnded(t *testing.T) {
 	if w := outsideRequest(t, e, roleExtension, http.MethodPost, "/api/v1/assistant/directions/"+created.ID+"/progress", `{"doing":"too late"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("ended progress: %d %s", w.Code, w.Body)
 	}
-	if got := e.s.directionOf(created.ID); got.Progress != nil {
+	if got := e.s.directions().Of(created.ID); got.Progress != nil {
 		t.Fatalf("ended direction took progress: %+v", got.Progress)
 	}
 }

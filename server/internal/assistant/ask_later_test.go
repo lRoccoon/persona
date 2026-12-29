@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -298,7 +299,6 @@ func TestAskUserNoWaitCardOnTheQueueIsAnsweredFromAnywhere(t *testing.T) {
 	// takes the answer.
 	ix = a.askLater(t, a.s, strings.Replace(askUserArgs, "new fixture context", "A second beta build is ready", 1))
 	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs(a.d, a.nudgeRig)}))
-	next.fleet.interactions = map[string]*pending{}
 	next.publish(context.Background())
 	waitFor(t, "the card back on the new manager's queue", func() bool { _, up := next.pendingIx(ix.ID); return up })
 	requireSupervisionOK(t, next.resolve(ix.ID, proto.Resolution{Answers: map[string]string{"Push it to beta?": "No"}}))
@@ -312,17 +312,13 @@ func TestAskUserNoWaitCardIsClaimedBackAfterARestart(t *testing.T) {
 	a := newAskRig(t)
 	ix := a.askLater(t, a.s, askUserArgs)
 	next := withSettings(t, a.f, New(Options{Hub: a.f, Store: func() Store { return a.mem }, Logf: testLogf(t), Devices: hookDevs(a.d, a.nudgeRig)}))
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)} // as restoreInteractions takes a resumable card back
-	next.fleet.mu.Lock()
-	next.fleet.interactions = map[string]*pending{ix.ID: p}
-	next.orphanLocked(p)
-	next.fleet.mu.Unlock()
+	const grace = 2 * time.Second
+	taken, lapsed := time.Now(), cardbooktest.PendAgain(&next.fleet.cards, ix, grace) // as restoreInteractions takes a resumable card back
 	next.publish(context.Background())
-	waitFor(t, "the card claimed", func() bool {
-		next.fleet.mu.Lock()
-		defer next.fleet.mu.Unlock()
-		return p.orphaned == nil
-	})
+	waitFor(t, "the grace period over", func() bool { return time.Since(taken) > grace+100*time.Millisecond })
+	if lapsed.Load() {
+		t.Fatal("the grace period ended the card: its question did not claim it")
+	}
 	_, up := next.pendingIx(ix.ID)
 	failSupervisionIf(t, !up, "the card is gone though its question claimed it")
 	requireSupervisionOK(t, next.resolve(ix.ID, proto.Resolution{Answers: map[string]string{"Push it to beta?": "Yes"}}))

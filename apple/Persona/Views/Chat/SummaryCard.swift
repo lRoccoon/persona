@@ -58,7 +58,7 @@ nonisolated enum SummaryCard {
 
 /// The progress summary in the transcript, where the hub posted it (#25535): its title, the hub's counts (each number in
 /// its color over its label's quiet ink, at most four, wrapping on a narrow screen) and a dot while it still needs the
-/// owner's look, one button that opens the Summary entry's tray (`TasksStore.trayRequest`). Cards it replaced keep
+/// owner's look, one button that opens the Summary entry's tray (`TaskNavigationRouter.trayRequest`). Cards it replaced keep
 /// their own drawing.
 struct SummaryLine: View {
     var card: ExtensionAssistantView
@@ -72,7 +72,7 @@ struct SummaryLine: View {
         let spoken = [open] + counts.map { "\($0.count) \($0.label)" } + (fresh ? [String(localized: "New [Summary]")] : [])
         Button {
             Haptics.tap()
-            TasksStore.shared.trayRequest = TrayRequest(conversation: conversation, tray: .summary)
+            TaskNavigationRouter.shared.requestTray(.summary, conversation: conversation)
         } label: {
             HStack(spacing: Theme.Space.sm) {
                 if fresh {

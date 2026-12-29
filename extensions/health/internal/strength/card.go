@@ -65,7 +65,8 @@ const (
 )
 
 // CardActionResult is the re-read authoritative result returned to the card
-// host. At and Version come from the receipt whenever one exists.
+// host. At and Version come from the receipt whenever one exists. Applied
+// reports whether this call committed the settlement.
 type CardActionResult struct {
 	Outcome   string
 	Action    SettlementAction
@@ -73,6 +74,7 @@ type CardActionResult struct {
 	At        time.Time
 	Version   int64
 	Receipt   *Receipt
+	Applied   bool
 }
 
 // HandleCardAction accepts old card buttons. Settled drafts are answered from
@@ -124,7 +126,9 @@ func (s *Strength) HandleCardAction(ctx context.Context, action CardAction) (Car
 	}
 	switch result.Outcome {
 	case SettlementApplied, SettlementReplayed:
-		return doneCardResult(result.Receipt), nil
+		card := doneCardResult(result.Receipt)
+		card.Applied = result.Outcome == SettlementApplied
+		return card, nil
 	case SettlementCommandConflict, SettlementAlreadySettled:
 		if result.Receipt == nil {
 			return CardActionResult{Outcome: CardOutcomeAnswered}, nil

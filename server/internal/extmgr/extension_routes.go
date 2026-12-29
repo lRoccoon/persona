@@ -463,11 +463,14 @@ func (h *Manager) extensionRoutes(api *http.ServeMux) {
 			writeExtensionResponseError(w, r, http.StatusBadRequest, "bad_request", errors.New("invalid drain action or timeout"))
 			return
 		}
-		if req.RecordingWriter != "" {
-			manager := r.URL.Query().Get("manager")
-			if manager == "" || manager != h.opts.ManagerID || len(req.ExtensionIDs) != 1 ||
-				string(req.ExtensionIDs[0]) != recordingExtensionID || req.Action == extension.DrainActionResume {
-				writeExtensionResponseError(w, r, http.StatusBadRequest, "bad_request", errors.New("invalid recording writer trial request"))
+		if h.opts.Runtime != nil {
+			report, handled, err := h.opts.Runtime.Drain(r.Context(), r.URL.Query().Get("manager"), req)
+			if err != nil {
+				writeExtensionResponseError(w, r, http.StatusBadRequest, "bad_request", err)
+				return
+			}
+			if handled {
+				writeJSON(w, report)
 				return
 			}
 		}

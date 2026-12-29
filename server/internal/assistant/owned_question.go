@@ -32,21 +32,16 @@ func (s *Service) waitOwnedQuestionReady(ctx context.Context, ix proto.Interacti
 	}
 	// A failed durable write can leave a card pending after its owner waiter
 	// disconnected. Reattach without another announcement or history insert.
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
 	// A resumable one (asked without waiting, ask_later.go) is claimed as a hook claims its card again: the grace
 	// period a restart started for it is called off there (waitInteraction).
-	reattach := p != nil && p.local == nil && !ix.Resumable
-	reattachPrepared := reattach && p.prepared != nil
-	s.fleet.mu.Unlock()
-	if reattach && ready != nil {
-		close(ready)
-	}
-	if reattachPrepared {
-		return resolveFlow.AwaitPrepared(resolvePortFor(s), ctx, p, true)
-	}
-	if reattach {
-		return s.await(ctx, p)
+	if card, approval, ok := s.fleet.cards.Reattach(ix.ID); ok && !ix.Resumable {
+		if ready != nil {
+			close(ready)
+		}
+		if approval {
+			return resolveFlow.Await(resolvePortFor(s), ctx, card, true)
+		}
+		return s.await(ctx, card)
 	}
 	return s.waitInteractionReady(ctx, ix, nil, ready)
 }

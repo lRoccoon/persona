@@ -114,6 +114,8 @@ export interface PanelProvider {
   loading?: boolean;
   /** Reading the list failed: the group says why and offers Retry (onReload). */
   error?: string;
+  /** Stable machine-readable code for `error` (e.g. `claude_missing` when the local CLI is not installed). */
+  errorCode?: string;
   /** The launcher fixes its own --model: its rows can't be picked, and this says why. */
   locked?: string;
   /** None of its models can be picked here (another engine, out of the computer's scope…): the reason, on each row. */

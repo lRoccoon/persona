@@ -1,6 +1,7 @@
 package httpauth
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -41,6 +42,10 @@ type machineOpsDeps struct {
 	WithMachine func(fn func(w http.ResponseWriter, r *http.Request, machineID string, call MachineNodeCall)) http.HandlerFunc
 	// Logf writes the hub request log line after a successful process kill.
 	Logf func(format string, args ...any)
+
+	// CallBus invokes a bus RPC on a connected manager (used by machine routes for best-effort
+	// cache invalidation after local mutations such as Agent CLI installation).
+	CallBus func(ctx context.Context, managerID, method string, params, out any) error
 
 	// GET /api/v1/machines projection. MachineList builds the fleet cards; ExtensionManager reports the
 	// extension token's manager (empty for other credentials); MachineOwner is the manager carrying a machine;

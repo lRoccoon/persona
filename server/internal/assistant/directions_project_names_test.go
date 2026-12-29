@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
@@ -47,16 +48,11 @@ func TestProjectNamesReadOnlyTheNamedProjects(t *testing.T) {
 		t.Fatalf("a meta.json naming another slug answered for its directory: %v", names)
 	}
 
-	b := &s.directions
-	b.mu.Lock()
-	if !s.directionsLocked(ctx) {
-		b.mu.Unlock()
-		t.Fatal("directions unreadable")
-	}
-	b.m["conv_weather"] = &direction{MachineID: "server", Project: "weather", By: directionByUser, At: time.Now()}
-	b.m["conv_none"] = &direction{MachineID: "server", By: directionByUser, At: time.Now(), Name: "Unfiled"}
-	b.mu.Unlock()
-	got := s.directionProjects(ctx, "derived")
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_weather"] = &directionowner.Direction{MachineID: "server", Project: "weather", By: directionowner.ByUser, At: time.Now()}
+		m["conv_none"] = &directionowner.Direction{MachineID: "server", By: directionowner.ByUser, At: time.Now(), Name: "Unfiled"}
+	})
+	got := s.directions().Projects(ctx, "derived")
 	slices.Sort(got)
 	if !slices.Equal(got, []string{"derived", "weather"}) {
 		t.Fatalf("direction projects %v; want derived (asked for) and weather (filed under)", got)

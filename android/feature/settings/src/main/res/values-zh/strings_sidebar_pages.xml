@@ -36,7 +36,7 @@
     <string name="settings_sidebar_pages_group_name">分组名称</string>
     <string name="settings_sidebar_pages_group_empty">暂无页面，可通过页面的分组按钮将页面移入此处。</string>
     <string name="settings_sidebar_pages_save">保存</string>
-    <string name="settings_sidebar_pages_footer">内置页面默认不在侧边栏和「更多」中显示，可在此按需开启。使用箭头调整已显示页面的顺序，通过开关在侧边栏和「更多」间切换，或按分组整理；带分组的扩展页面默认最多显示 %1$d 个。</string>
+    <string name="settings_sidebar_pages_footer">侧边栏页面默认不在侧边栏和「更多」中显示，可在此按需开启。使用箭头调整已显示页面的顺序，通过开关在侧边栏和「更多」间切换，或按分组整理；已开启且带分组的扩展页面默认最多在侧边栏显示 %1$d 个。</string>
     <string name="settings_sidebar_pages_synced_footer">此排列会自动同步到你的所有设备。</string>
     <string name="settings_sidebar_pages_local_only">仅保存在本机。更新 Hub 后可跨设备同步。</string>
     <string name="settings_sidebar_pages_readonly_title">只读设备</string>

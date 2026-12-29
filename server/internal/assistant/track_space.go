@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -118,7 +119,7 @@ func (s *Service) spaceClaudeMD(ctx context.Context, here string, e trackEntry, 
 
 // initialSpaceMD is track e's first SPACE.md, in the owner's language.
 func (s *Service) initialSpaceMD(ctx context.Context, e trackEntry) string {
-	return prompts.RenderInitialSpaceMD(directionLang(s.lang(ctx)), e.Title, e.Slug)
+	return prompts.RenderInitialSpaceMD(convpins.DirectionLang(s.lang(ctx)), e.Title, e.Slug)
 }
 
 // prepareTrackSoon initializes new documents even when no computer is online.

@@ -31,16 +31,17 @@ var readTools = []tool{
 			"repo":    map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"id":      map[string]any{"type": "integer", "minimum": 1},
 		}}},
+	focusTool(),
 }
 
 var actionTools = []tool{
-	{Name: "bitbucket_approve", Description: "Approve a pull request after explicit confirmation. This changes review state, not a merge or repository setting.",
+	{Name: "bitbucket_approve", Description: "Approve a pull request. This tool can modify remote Bitbucket data and is listed under confirm_always in the extension manifest; the runtime orchestration tier and the hub gate decide whether an approval prompt is shown. This changes review state, not a merge or repository setting.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"project", "repo", "id"}, "properties": map[string]any{
 			"project": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"repo":    map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"id":      map[string]any{"type": "integer", "minimum": 1},
 		}}},
-	{Name: "bitbucket_unapprove", Description: "Remove the current user's approval from a pull request after explicit confirmation. Does not decline, merge or delete the PR.",
+	{Name: "bitbucket_unapprove", Description: "Remove the current user's approval from a pull request. This tool can modify remote Bitbucket data and is listed under confirm_always in the extension manifest; the runtime orchestration tier and the hub gate decide whether an approval prompt is shown. Does not decline, merge or delete the PR.",
 		InputSchema: map[string]any{"type": "object", "required": []string{"project", "repo", "id"}, "properties": map[string]any{
 			"project": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 			"repo":    map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
@@ -88,6 +89,19 @@ func validProjectRepo(project, repo string) error {
 	return nil
 }
 
+// safePRLink reports whether raw is free of configured secrets and redaction
+// markers, so a remote pull request link cannot echo a token or query
+// credential into a view or tool output.
+func safePRLink(raw, token string) bool {
+	if raw == "" || redactSecrets(raw, token) != raw {
+		return false
+	}
+	if strings.Contains(raw, redactedMarker) {
+		return false
+	}
+	return !strings.Contains(raw, chooseRedactionMarker(collectKnownSecrets(token)))
+}
+
 func safeToolLink(raw string) bool {
 	if raw == "" || len(raw) > maxInstanceURLLen || !utf8.ValidString(raw) {
 		return false
@@ -104,12 +118,22 @@ func safeToolLink(raw string) bool {
 	return u.Scheme == "https" || u.Scheme == "http"
 }
 
+func clientToken(c *client) string {
+	if c == nil {
+		return ""
+	}
+	return c.token
+}
+
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	c, _, _ := a.snapshot()
+	token := clientToken(c)
 	switch name {
+	case "bitbucket_focus":
+		return a.focusTool(ctx, raw)
 	case "bitbucket_prs":
 		var in struct {
 			Project string `json:"project"`
@@ -135,7 +159,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		var b strings.Builder
 		for _, item := range page.Values {
-			b.WriteString(formatPR(item, false))
+			b.WriteString(formatPRWithToken(item, false, token))
 		}
 		if len(page.Values) == 0 {
 			b.WriteString("No open pull requests.\n")
@@ -143,7 +167,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if !page.IsLastPage && page.NextPageStart != nil {
 			fmt.Fprintf(&b, "\nNext start: %d\n", *page.NextPageStart)
 		}
-		return b.String(), nil
+		return clipRunesBytes(b.String(), 90000, 90000), nil
 	case "bitbucket_pr":
 		var in struct {
 			Project string `json:"project"`
@@ -173,46 +197,53 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		var b strings.Builder
-		b.WriteString(formatPR(item, true))
+		b.WriteString(formatPRWithToken(item, true, token))
 		for _, activity := range activities {
-			if body := sanitizeBody(activity.Comment.Text); body != "" {
-				fmt.Fprintf(&b, "\nComment by %s:\n%s\n", sanitizeInline(activity.Comment.Author.DisplayName), clipText(body, 10000))
+			if body := redactedMultiline(activity.Comment.Text, token); strings.TrimSpace(body) != "" {
+				fmt.Fprintf(&b, "\nComment by %s:\n%s\n", redactedInline(activity.Comment.Author.DisplayName, token), clipText(body, 10000))
 			}
 		}
-		return clipText(b.String(), 90000), nil
+		return clipRunesBytes(b.String(), 90000, 90000), nil
 	}
 	return "", fmt.Errorf("no tool %s", name)
 }
 
 func formatPR(item pullRequest, detail bool) string {
+	return formatPRWithToken(item, detail, "")
+}
+
+// formatPRWithToken renders one pull request entry with every remote field
+// normalized and redacted once from its own source text, preserving line
+// breaks in the multiline output.
+func formatPRWithToken(item pullRequest, detail bool, token string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n- PR #%d: %s\n  State: %s | author: %s",
 		item.ID,
-		clipText(sanitizeInline(item.Title), 500),
-		sanitizeInline(item.State),
-		sanitizeInline(item.Author.User.DisplayName),
+		clipText(redactedInline(item.Title, token), 500),
+		redactedInline(item.State, token),
+		redactedInline(item.Author.User.DisplayName, token),
 	)
-	if key := sanitizeInline(item.FromRef.Repository.Project.Key); key != "" {
-		b.WriteString(" | project: " + key + " | repo: " + sanitizeInline(item.FromRef.Repository.Slug))
+	if key := redactedInline(item.FromRef.Repository.Project.Key, token); key != "" {
+		b.WriteString(" | project: " + key + " | repo: " + redactedInline(item.FromRef.Repository.Slug, token))
 	}
-	if fromRef := sanitizeInline(item.FromRef.DisplayID); fromRef != "" {
-		b.WriteString(" | from " + fromRef + " to " + sanitizeInline(item.ToRef.DisplayID))
+	if fromRef := redactedInline(item.FromRef.DisplayID, token); fromRef != "" {
+		b.WriteString(" | from " + fromRef + " to " + redactedInline(item.ToRef.DisplayID, token))
 	}
 	b.WriteString("\n")
 	if detail {
 		for _, reviewer := range item.Reviewers {
 			fmt.Fprintf(&b, "Reviewer %s: approved=%v status=%s\n",
-				sanitizeInline(reviewer.User.DisplayName),
+				redactedInline(reviewer.User.DisplayName, token),
 				reviewer.Approved,
-				sanitizeInline(reviewer.Status),
+				redactedInline(reviewer.Status, token),
 			)
 		}
-		if desc := sanitizeBody(item.Description); desc != "" {
+		if desc := redactedMultiline(item.Description, token); strings.TrimSpace(desc) != "" {
 			b.WriteString("\nDescription:\n" + clipText(desc, 30000) + "\n")
 		}
-		if len(item.Links.Self) > 0 && safeToolLink(item.Links.Self[0].Href) {
+		if len(item.Links.Self) > 0 && safeToolLink(item.Links.Self[0].Href) && safePRLink(item.Links.Self[0].Href, token) {
 			b.WriteString("\n" + item.Links.Self[0].Href + "\n")
 		}
 	}
-	return clipText(b.String(), 90000)
+	return clipRunesBytes(b.String(), 90000, 90000)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -562,7 +563,7 @@ func ValidateRuntimeModesOrigin(model, permMode string, orch *proto.Orchestrator
 
 // RuntimeSendBase is a message to a runtime's session before the launcher, Cursor and steering add to it. An empty
 // client_msg_id is sent as one, except for a segment's message, whose id is the node's own.
-func RuntimeSendBase(text, model, permMode string, images []proto.Image, clientMsgID string, syntheticSegment, isAgy, capsModel, enforceRO, isAssistant bool, rowPermMode, savedAgyMode string, modesUnsupported func() error) (agentexec.SendRequest, error) {
+func RuntimeSendBase(text, model, permMode string, images []proto.Image, clientMsgID string, syntheticSegment, isAgy, capsModel bool, enforcedMode string, isAssistant bool, rowPermMode, savedAgyMode string, modesUnsupported func() error) (agentexec.SendRequest, error) {
 	req := agentexec.SendRequest{Delivery: agentexec.Delivery{Text: text, Images: images}, EmptyID: !syntheticSegment}
 	if !syntheticSegment {
 		req.ClientMsgID = wireids.ClientMsgID(clientMsgID)
@@ -571,10 +572,11 @@ func RuntimeSendBase(text, model, permMode string, images []proto.Image, clientM
 		req.Model = model
 	}
 	switch {
-	case enforceRO && permMode != "" && permMode != proto.ModeDefault:
-		return agentexec.SendRequest{}, modesUnsupported()
-	case enforceRO:
-		req.Mode = proto.ModeDefault
+	case enforcedMode != "":
+		if !modelpool.ReadonlyModeAllowed(permMode, enforcedMode, false) {
+			return agentexec.SendRequest{}, modesUnsupported()
+		}
+		req.EnforceReadonly, req.Mode = !isAgy, enforcedMode
 	case permMode != "":
 		req.Mode = permMode
 	case isAgy && !isAssistant:

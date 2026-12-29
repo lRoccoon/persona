@@ -13,7 +13,7 @@ package node
 // It re-runs what the rounds rest on: a round resumed at the end of the first turn keeps the session id and the file,
 // sends the model only the first turn and itself, a later round does not see the one before, a plain resume follows
 // the latest round, an anchor that is not on the chain is refused, the round's tool flags leave only what it lists,
-// and how long a round takes to start with a transcript at backgroundTranscriptLimit (the manager's, 32 MiB).
+// and how long a round takes to start with a transcript at background.TranscriptLimit (the manager's, 32 MiB).
 
 import (
 	"bufio"
@@ -359,7 +359,7 @@ func TestAssistantRoundLive(t *testing.T) {
 		t.Fatalf("after a made-up anchor the anchor is %+v (%v)", tr, err)
 	}
 
-	// How long a round takes to start as the file grows to backgroundTranscriptLimit (the manager's, 32 MiB) and past
+	// How long a round takes to start as the file grows to background.TranscriptLimit (the manager's, 32 MiB) and past
 	// it: copies of round 1's lines, hanging from the anchor as rounds do, about 4 KiB a line.
 	_, small, _ := l.run(round(8), roundArgs(anchor)...)
 	t.Logf("at %d KiB: the model was asked %v after the round's start", fileSize(path)>>10, small.Round(time.Millisecond))

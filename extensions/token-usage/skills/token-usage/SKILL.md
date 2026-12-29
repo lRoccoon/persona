@@ -64,6 +64,18 @@ or an older command without metric support, use the complete `usage_summary`
 breakdown for that same scope and compare the requested field. A zero count across
 all groups gives no positive leader. Never infer a charge from request volume.
 
+## Busiest days
+
+For “Which three days had the most requests in the last 30 days?”, call
+`usage_top` with `{"range":"30d","dim":"day","metric":"req","n":3}`.
+Keep any requested filters. Read the date from `name` in the returned `time_zone`.
+Use `token_count` for total tokens. For all dates tied for first, request
+`n: 50` to cover the longest supported range and compare the requested counts.
+
+Give the range and `recorded_days`. A missing date has no matching records.
+Today's count can still change. If the command lacks the day dimension, explain
+the limitation. Never rank the zero-filled trend as if every date had records.
+
 ## Changes over complete days
 
 For “What drove the increase over the last seven complete days?”, use `usage_changes` with

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -26,7 +27,7 @@ import (
 // The deadline is the card's own: created_at plus the setting, or askround.QuestionTimeoutLead before the card expires when that
 // comes first (a Claude Code hook card goes back to the terminal when it expires, and a dialog there is not answered
 // so). Both are kept with the card, which a restart restores (restoreInteractions), so the first check after a restart
-// answers what came due meanwhile. An answer given first wins: resolve claims the card under the fleet lock.
+// answers what came due meanwhile. An answer given first wins: resolve claims the card under the cards' lock.
 
 // maxQuestionTimeoutMinutes bounds assistant.question_timeout_minutes (a day).
 const maxQuestionTimeoutMinutes = 1440
@@ -40,22 +41,6 @@ func questionTimeoutMinutesOf(v Settings) int {
 		return 0
 	}
 	return *v.QuestionTimeoutMinutes
-}
-
-// timeoutQuestionLocked: pending p is an Agent's question that goes on when nobody answers it, by the card alone
-// (s.fleet.mu held). Whose turn it is and its ledger source are questionTimeoutOwner's.
-func (s *Service) timeoutQuestionLocked(p *pending) bool {
-	ix := p.ix
-	if p.claimed || p.local != nil || p.prepared != nil || p.handedToOwner || !p.answerDelivery.IsOpen() {
-		return false // answered already, answered on a terminal or by the manager itself, or handed to the owner
-	}
-	if !cardpolicy.GoesOnUnanswered(ix) {
-		return false
-	}
-	if _, escalated := s.askUp.escalated[ix.ID]; escalated {
-		return false // a supervisor handed it to the owner (ask_escalate)
-	}
-	return true
 }
 
 // questionTimeoutOwner says whether question ix is the owner's to answer, so it waits: one of the six decisions by its
@@ -83,41 +68,26 @@ func (s *Service) questionTimeoutTick(now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	minutes := questionTimeoutMinutesOf(s.settings(ctx))
-	type due struct {
-		ix   proto.Interaction
-		todo string
-		at   time.Time
-	}
-	var list []due
-	live := map[string]bool{}
-	s.fleet.mu.Lock()
-	for id, p := range s.fleet.interactions {
-		live[id] = true
-		if minutes == 0 || !s.timeoutQuestionLocked(p) {
-			continue
+	list, live := s.fleet.cards.TimedOutQuestions(now, func(ix proto.Interaction) (time.Time, bool) {
+		if minutes == 0 || !cardpolicy.GoesOnUnanswered(ix) {
+			return time.Time{}, false
 		}
-		if at, ok := askround.QuestionDeadline(p.ix, time.Duration(minutes)*time.Minute); ok && !now.Before(at) {
-			d := due{ix: p.ix, at: at}
-			if p.route != nil {
-				d.todo = p.route.Todo()
-			}
-			list = append(list, d)
-		}
-	}
-	s.fleet.mu.Unlock()
+		return askround.QuestionDeadline(ix, time.Duration(minutes)*time.Minute)
+	})
 	s.qTimeout.Keep(func(card string) bool { return live[card] }) // an entry goes with its card
-	sort.Slice(list, func(i, j int) bool { return list[i].ix.CreatedAt.Before(list[j].ix.CreatedAt) })
+	sort.Slice(list, func(i, j int) bool { return list[i].Interaction().CreatedAt.Before(list[j].Interaction().CreatedAt) })
 	for _, d := range list {
-		if s.qTimeout.Waits(d.ix.ID, d.ix.CreatedAt, now) {
+		ix := d.Interaction()
+		if s.qTimeout.Waits(ix.ID, ix.CreatedAt, now) {
 			continue
 		}
-		owner, known := s.questionTimeoutOwner(ctx, d.ix)
+		owner, known := s.questionTimeoutOwner(ctx, ix)
 		if owner || !known {
-			s.qTimeout.Leave(d.ix.ID, d.ix.CreatedAt, owner, now.Add(questionTimeoutRecheck))
+			s.qTimeout.Leave(ix.ID, ix.CreatedAt, owner, now.Add(questionTimeoutRecheck))
 			continue
 		}
-		waited := max(1, int(d.at.Sub(d.ix.CreatedAt)/time.Minute))
-		s.answerTimedOut(ctx, d.ix, d.todo, waited)
+		waited := max(1, int(d.At().Sub(ix.CreatedAt)/time.Minute))
+		s.answerTimedOut(ctx, ix, d.Todo(), waited)
 	}
 }
 
@@ -136,7 +106,7 @@ func (s *Service) answerTimedOut(ctx context.Context, ix proto.Interaction, todo
 	var first *answeredJustNow
 	switch {
 	case err == nil || errors.Is(err, errCodexAnswerQueued):
-	case errors.Is(err, errNotPending) || errors.As(err, &first):
+	case errors.Is(err, cardanswer.ErrNotPending) || errors.As(err, &first):
 		return // someone answered it a moment before
 	default:
 		s.logf("ask %s: answer after %d minutes unanswered: %v", ix.ID, minutes, err)

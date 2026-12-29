@@ -41,7 +41,7 @@ struct InboxEventMarkLine: View {
 /// The small spinner of the inbox's rows, in the current style.
 struct InboxSpinner: View {
     var body: some View {
-        if AppStyle.current.usesBeautifulUI { BUISpinner(size: Theme.Size.dotXL) } else { ProgressView().controlSize(.mini) }
+        ThemedMiniSpinner()
     }
 }
 
@@ -589,11 +589,7 @@ struct InboxSuggestionButton: View {
             }
             .frame(maxWidth: fill ? .infinity : nil)
         }
-        if AppStyle.current.usesBeautifulUI {
-            button.buttonStyle(.bui(prominent ? .accent : .secondary))
-        } else {
-            button.themedButton(prominent: prominent)
-        }
+        button.buiActionButton(prominent: prominent)
     }
 }
 

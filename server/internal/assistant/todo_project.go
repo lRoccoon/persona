@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -70,7 +71,7 @@ func (s *Service) setCreatedDirection(ctx context.Context, row *db.TodoRow) {
 // directionForTodo resolves the one current direction above a todo. A worker supervised by a task-leader Agent first
 // goes through leaderAbove; a missing leader, a nested leader ref, the main conversation, or an ended/unknown leader is
 // not a direction. No title, cwd, or map-order inference participates in this decision.
-func (s *Service) directionForTodo(ctx context.Context, t Todo) (string, *direction, bool) {
+func (s *Service) directionForTodo(ctx context.Context, t Todo) (string, *directionowner.Direction, bool) {
 	if t.Supervision == nil || t.Supervision.Supervisor == "" {
 		return "", nil, false
 	}
@@ -88,7 +89,7 @@ func (s *Service) directionForTodo(ctx context.Context, t Todo) (string, *direct
 	if !s.isLeader(ctx, lead) {
 		return "", nil, false
 	}
-	if d := s.directionOf(lead); d != nil && d.EndedAt == nil {
+	if d := s.directions().Of(lead); d != nil && d.EndedAt == nil {
 		return lead, d, true
 	}
 	return "", nil, false

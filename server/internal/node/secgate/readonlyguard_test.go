@@ -6,7 +6,57 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
+	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
+
+func TestEnforcedReadonlyMode(t *testing.T) {
+	withPlan := proto.PermissionModeSetOf(proto.ModeDefault, proto.ModePlan, proto.ModeBypass)
+	for _, tc := range []struct {
+		agent string
+		modes proto.PermissionModeSet
+		want  string
+	}{
+		{"pi", withPlan, proto.ModePlan},
+		{"reviewbot", withPlan, proto.ModePlan},
+		{"reviewbot", proto.PermissionModeSetOf(proto.ModeDefault, proto.ModeBypass), proto.ModeDefault},
+		{"reviewbot", 0, proto.ModeDefault},
+		{"agy", withPlan, proto.ModeDefault},
+	} {
+		if got := EnforcedReadonlyMode(tc.agent, tc.modes); got != tc.want {
+			t.Errorf("enforced %s with %v: got %q, want %q", tc.agent, tc.modes.List(), got, tc.want)
+		}
+	}
+}
+
+func TestEnforcedReadonlyModeRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		agent := rapid.OneOf(rapid.SampledFrom([]string{"agy", "pi"}), rapid.String()).Draw(t, "agent")
+		modes := proto.PermissionModeSet(rapid.Uint8().Draw(t, "modes"))
+		got := EnforcedReadonlyMode(agent, modes)
+		if got != proto.ModePlan && got != proto.ModeDefault {
+			t.Fatalf("unexpected enforced mode %q", got)
+		}
+		if (got == proto.ModePlan) != (agent != "agy" && modes.Has(proto.ModePlan)) {
+			t.Fatalf("agent %q modes %v selected %q", agent, modes.List(), got)
+		}
+		// Writable modes and unknown bits must never influence the selection.
+		if got != EnforcedReadonlyMode(agent, modes&proto.PermissionModeSetOf(proto.ModePlan)) {
+			t.Fatalf("unrelated mode bits changed the enforced mode for %q", agent)
+		}
+		request := rapid.OneOf(rapid.SampledFrom(proto.PermissionModes), rapid.String(), rapid.Just("")).Draw(t, "request")
+		modesCall := rapid.Bool().Draw(t, "modesCall")
+		if modelpool.ReadonlyModeAllowed(request, got, modesCall) != (request == "" || !modesCall && request == got) {
+			t.Fatalf("agent %q locked to %q, requested %q (modes=%t)", agent, got, request, modesCall)
+		}
+		reply := rapid.OneOf(rapid.SampledFrom(proto.PermissionModes), rapid.String(), rapid.Just("")).Draw(t, "reply")
+		if modelpool.ReadonlyModesReplyAllowed(request, reply, got) != (request == "" && (reply == "" || reply == got)) {
+			t.Fatalf("agent %q locked to %q, requested %q, reply %q", agent, got, request, reply)
+		}
+	})
+}
 
 func TestShouldDenyMatrix(t *testing.T) {
 	check := func(tool, command string, want bool) {

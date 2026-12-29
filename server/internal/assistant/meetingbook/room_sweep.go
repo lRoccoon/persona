@@ -42,7 +42,7 @@ func (r *RecordingRuntime) SweepRooms(ctx context.Context, e *kb.Engine) {
 	if !ok || assistant.deps.RoomHost == nil {
 		return
 	}
-	release, err := r.Enter(ctx)
+	_, _, release, err := r.Enter(ctx)
 	if err != nil {
 		return
 	}

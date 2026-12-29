@@ -894,7 +894,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	live, commit := "", func() {}
 	if !command {
 		if !public {
-			live, commit = n.turnContext(id, n.assistantContextForCwd(id, cwd, text, clientMsgIDFrom(ctx)))
+			live, commit = n.turnContext(id, n.assistantContextForCwd(ctx, id, cwd, text, clientMsgIDFrom(ctx)))
 		}
 		// Runtimes with caps.supervision_policy receive fixed instructions out of band; other runtimes
 		// receive their frozen fixed instructions (or legacy remainder) via turn context.

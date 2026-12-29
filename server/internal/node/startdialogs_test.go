@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -276,7 +277,7 @@ func TestHerdrStartExternalImports(t *testing.T) {
 			f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": pane}})
 			f.reply("pane.list", map[string]any{"panes": []any{map[string]any{"pane_id": pane, "tab_id": "w1:t2"}}})
 			if tc.worktree {
-				cwd = mkdir(t, filepath.Join(n.dir, nodePluginsDir, "plugin", "worktree"))
+				cwd = mkdir(t, filepath.Join(n.dir, program.DirName, "plugin", "worktree"))
 				startHerdr(f, pane, proto.StatusIdle)
 				f.screenSteps(pane, isKeys("down", "enter"), offer, screenFixture(t, "claude-2.1.312-empty-162.txt"))
 			} else {

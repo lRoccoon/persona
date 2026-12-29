@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -45,13 +46,10 @@ func drainFleetBackground(t *testing.T, s *Service, cancel context.CancelFunc) {
 	// Delayed turn callbacks use their own delayer lock: stop pending timers and let a running callback finish.
 	s.fleet.delayer.stopForTest()
 	s.fleet.mu.Lock()
-	for _, p := range s.fleet.interactions {
-		if p.orphaned != nil {
-			p.orphaned.Stop()
-			p.orphaned = nil // a queued callback checks this under fleet.mu before recording its outcome
-		}
-	}
 	s.fleet.mu.Unlock()
+	for _, v := range s.fleet.cards.Views() {
+		s.fleet.cards.TakeID(v.ID()) // with its grace timer; a queued callback finds the card gone and records nothing
+	}
 	// workEvent and startEventWrite (RecordSendAsync) use work.mu for the same runCtx + Add scheduling gate.
 	s.work.mu.Lock()
 	s.work.mu.Unlock()
@@ -151,14 +149,9 @@ func orphanTimerFixture(t *testing.T) (*Service, chan string, context.CancelFunc
 	s := New(Options{Hub: newFakeHub(), Store: func() Store { return st }, Logf: testLogf(t), Devices: newFleetDevs()})
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.running.Store(&runCtx)
-	p := &pending{ix: resumable("ix_drain"), done: make(chan proto.Resolution)}
-	p.ix.ExpiresAt = time.Now().Add(30 * time.Millisecond)
-	s.fleet.mu.Lock()
-	s.fleet.interactions = map[string]*pending{p.ix.ID: p}
-	if !s.orphanLocked(p) {
-		t.Fatal("the short grace did not arm")
-	}
-	s.fleet.mu.Unlock()
+	ix := resumable("ix_drain")
+	ix.ExpiresAt = time.Now().Add(30 * time.Millisecond)
+	s.fleet.cards.RegisterOutlasting(cardbook.NewDraft(ix, time.Time{}), s.cardGrace())
 	return s, ended, cancel
 }
 

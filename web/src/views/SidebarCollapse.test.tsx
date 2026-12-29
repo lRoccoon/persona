@@ -636,6 +636,7 @@ describe("the main conversation: Persona chats' first row, pinned (the owner, 20
   });
 
   it("stays on show however「Persona 对话」and Agents are folded", async () => {
+    await withAgent();
     await load();
     act(() => button("Persona 对话")!.click());
     act(() => button("Agents")!.click());

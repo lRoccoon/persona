@@ -99,6 +99,13 @@ func (in commentArgs) validate() error {
 }
 
 func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
+	return describeActionWithToken(name, raw, "")
+}
+
+// describeActionWithToken builds the approval summary shown to the owner.
+// Dynamic draft fields are normalized and redacted once for display while the
+// submitted draft itself stays unchanged.
+func describeActionWithToken(name string, raw json.RawMessage, token string) (map[string]any, error) {
 	var summary string
 	switch name {
 	case "jira_create":
@@ -111,18 +118,18 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 		}
 		var b strings.Builder
 		b.WriteString("Create Jira issue: ")
-		b.WriteString(in.Summary)
+		b.WriteString(redactedInline(in.Summary, token))
 		b.WriteString("\nProject ID: ")
-		b.WriteString(in.ProjectID)
+		b.WriteString(redactedInline(in.ProjectID, token))
 		b.WriteString("\nIssue type ID: ")
-		b.WriteString(in.IssueTypeID)
+		b.WriteString(redactedInline(in.IssueTypeID, token))
 		if in.AssigneeID != "" {
 			b.WriteString("\nAssignee ID: ")
-			b.WriteString(in.AssigneeID)
+			b.WriteString(redactedInline(in.AssigneeID, token))
 		}
 		if in.Description != "" {
 			b.WriteString("\nDescription:\n")
-			b.WriteString(in.Description)
+			b.WriteString(redactedMultiline(in.Description, token))
 		}
 		summary = b.String()
 	case "jira_comment":
@@ -133,7 +140,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
-		summary = "Comment on Jira issue " + in.Key + ":\n" + in.Body
+		summary = "Comment on Jira issue " + redactedInline(in.Key, token) + ":\n" + redactedMultiline(in.Body, token)
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
@@ -213,7 +220,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if hub != nil {
 				_ = hub.Invalidate(pageUI)
 			}
-			return "Created Jira issue " + issueKey, nil
+			return "Created Jira issue " + redactedInline(issueKey, clientToken(cli)), nil
 		}
 	case "jira_comment":
 		var in commentArgs
@@ -240,7 +247,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if hub != nil {
 				_ = hub.Invalidate(pageUI)
 			}
-			return "Commented on Jira issue " + in.Key, nil
+			return "Commented on Jira issue " + redactedInline(in.Key, clientToken(cli)), nil
 		}
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)

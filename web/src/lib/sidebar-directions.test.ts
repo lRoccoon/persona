@@ -4,8 +4,10 @@ import type { SidebarDirectionEntry } from "./direction-conversations";
 import type { LeaderCounts } from "./direction-names";
 import {
   activeDirectionId,
+  directionActivityTimeMs,
   directionFoldedCounts,
   directionRowKey,
+  indexSessionActivityMs,
   partitionVisibleDirections,
 } from "./sidebar-directions";
 import type { Session } from "./types";
@@ -114,5 +116,42 @@ describe("directionRowKey, activeDirectionId, and directionFoldedCounts", () => 
       bg_waiting: 0,
       unread: 1,
     });
+  });
+
+  it("includes active work under conversation homes when computing pinned activity time", () => {
+    const pinnedChat: SidebarDirectionEntry = {
+      id: "chat-pinned",
+      conversation: conv("chat-pinned", { updated_at: "2026-12-10T08:00:00Z" }),
+    };
+    const pinnedDir: SidebarDirectionEntry = {
+      id: "dir-pinned",
+      conversation: conv("dir-pinned", { updated_at: "2026-12-10T09:00:00Z" }),
+    };
+    const sessions = indexSessionActivityMs([
+      conv("agent-under-chat", { machine_id: "mac", updated_at: "2026-12-10T12:30:00Z", assistant: undefined }),
+    ]);
+    const tree = {
+      directions: [
+        { id: "dir-pinned", name: "Dir", running: false, counts: { working: 0, needs_you: 0, stuck: 0, review: 0 } },
+      ],
+      conversations: [
+        {
+          id: "chat-pinned",
+          name: "Chat",
+          running: true,
+          counts: { working: 1, needs_you: 0, stuck: 0, review: 0 },
+          tasks: [
+            {
+              id: "todo-1",
+              title: "Work",
+              state: "working" as const,
+              agents: [{ machine_id: "mac", session_id: "agent-under-chat", title: "Worker", state: "working" }],
+            },
+          ],
+        },
+      ],
+    };
+    expect(directionActivityTimeMs(pinnedChat, tree, sessions)).toBe(Date.parse("2026-12-10T12:30:00Z"));
+    expect(directionActivityTimeMs(pinnedDir, tree, sessions)).toBe(Date.parse("2026-12-10T09:00:00Z"));
   });
 });

@@ -859,10 +859,9 @@ func switchTool(ft *fleetTest, args map[string]any) (string, error) {
 
 // cardAwaited: card id's waiter is done announcing it (its route, the relay and lists that publishes) and waits on it.
 func cardAwaited(s *Service, id string) bool {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id] // await makes resolved once the announcement is done (awaitOnce)
-	return p != nil && p.resolved != nil
+	return s.fleet.cards.Has(id) && !slices.ContainsFunc(goroutineStacks(), func(st string) bool { // registered, not waiting yet
+		return strings.Contains(st, ".waitRegisteredInteraction(") && !strings.Contains(st, ").await(")
+	})
 }
 
 func waitAgentTabNaming(t *testing.T, s *Service) {

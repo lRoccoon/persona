@@ -1,0 +1,16 @@
+# The first agent's stop waits, the supervisor writes to the second, then both report ("Bba", stopped): on main the stop was retired by a message to the other agent and never told (#48903).
+v0.4.8#173
+0x1
+0x969b1add1a1e0
+0x0
+0xba01b6ee34c47
+0x3
+0x19c1e9c9d4da69
+0x0
+0x183974ef06b3fd
+0x1
+0x17f92b6215037d
+0x0
+0x15e2b478c047a
+0x0
+0x11c6e82bf9829

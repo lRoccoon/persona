@@ -109,8 +109,9 @@ Declare `//persona:layer` in each new server package. Use `python3 scripts/gen/n
 
 ### Platform and UI
 
-- Before changing UI or interactions, read `docs/design/AGENT_CHECKLIST.md` and relevant parts of
-  `docs/design/PRINCIPLES.md` and `docs/design/DESIGN_SYSTEM.md`. Read `docs/apple/performance.md` before changing `apple/`.
+- Before changing UI or interactions, read `docs/design/AGENT_CHECKLIST.md` and relevant parts of `docs/design/PRINCIPLES.md` and
+  `docs/design/DESIGN_SYSTEM.md`. Read `docs/apple/performance.md` before changing `apple/`. Mobile clients (iOS, Android, HarmonyOS)
+  unify on iOS for interactions, layouts, experiments and visual feel, keeping only documented platform-mandated differences.
 - Preserve layouts and visibility on upgrade. Register new optional UI entries and all new entries into conversations or the root shell
   in `spec/ui-governance/slots.json`. Use the unified slots and ship entries **hidden by default**. Scope explicit default or layout
   changes in both issue and PR with light/dark before-and-after screenshots.
@@ -120,11 +121,10 @@ Declare `//persona:layer` in each new server package. Use `python3 scripts/gen/n
   The [PICO Space Pro APK](android/spacepro/CLAUDE.md) stands alone outside phone `feature` and `module` directories. Its temporary
   `android` root at `android/spacepro/` keeps all 22 exclusions governed, including 11 registered window hosts, conversation/composer,
   top-level Settings, host control builders and 5 protected names.
-- Meet the quality bar of a top App Store app. Inspect light and dark simulator screenshots of every changed screen, including watch,
-  using DEBUG launch arguments and `xcrun simctl io <udid> screenshot` (`docs/operations/testing.md`).
-  Show review captures in the PR body or a comment. Never commit them to `main` or push separate branches for them
-  (`artifacts/*`, `pr-assets/*`, `docs/operations/collaboration.md`, "Screenshots in PRs"). Only generated README/store images
-  in `docs/assets/` and app resources belong in the repository (`scripts/test/test_no_committed_screenshots.py`).
+- Meet the quality bar of a top App Store app. Inspect light and dark simulator screenshots of every changed screen (watch included)
+  via DEBUG launch args and `xcrun simctl io <udid> screenshot` (`docs/operations/testing.md`). Show review captures in the PR body or
+  comments, never committed to `main` or separate branches (`artifacts/*`, `pr-assets/*`, `docs/operations/collaboration.md`,
+  "Screenshots in PRs"); only `docs/assets/` and app resources belong in git (`scripts/test/test_no_committed_screenshots.py`).
 
 ## Build and verify
 

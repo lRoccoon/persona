@@ -1294,7 +1294,7 @@ The success output reports `recording_writer=candidate previous=legacy restart_r
 
 If either switch is refused because work is active or its outcome is unknown, leave the current writer running, finish or stop the meeting and resolve the reported delivery/commit state, then retry. Do not delete the drain receipt, edit `assistant.recording_writer`, remove the directory identity, or kill the Manager to force the switch. A failed candidate start closes recording writes rather than silently starting a second writer in the same process.
 
-The automated default-selection and runtime checks are in `server/internal/assistant/meetingbook/recording_runtime_test.go`, `server/internal/extmgr/recording_c6_handoff_test.go`, and `server/internal/modules/all/recording_revision_test.go`. Wave C7 retired the legacy in-process recording writer and its host seam.
+The automated default-selection and runtime checks are in `server/internal/assistant/meetingbook/recording_runtime_test.go`, `server/internal/recordinghost/candidate_test.go`, `server/internal/recordinghost/writer_machine_test.go` (at most one writer, whatever happens), and `server/internal/modules/all/recording_revision_test.go`. Wave C7 retired the legacy in-process recording writer and its host seam.
 
 #### Just me
 

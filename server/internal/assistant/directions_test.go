@@ -8,9 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -56,8 +60,8 @@ func TestLeaderChangedIsToldOncePerChange(t *testing.T) {
 	if got = e2.syncLeaders(); len(got) != 0 {
 		t.Fatalf("ended, again: %+v", got)
 	}
-	views, ok := e2.s.directionViews(context.Background())
-	if !ok || views["conv_lead_a"] == nil || views["conv_lead_a"].EndedAt == nil || views["conv_lead_a"].By != directionByAssistant {
+	views, ok := e2.s.directions().Views(context.Background())
+	if !ok || views["conv_lead_a"] == nil || views["conv_lead_a"].EndedAt == nil || views["conv_lead_a"].By != directionowner.ByAssistant {
 		t.Fatalf("the ended record: %+v", views)
 	}
 
@@ -66,7 +70,7 @@ func TestLeaderChangedIsToldOncePerChange(t *testing.T) {
 	if got = e2.syncLeaders(); len(got) != 1 || got[0].Ended {
 		t.Fatalf("a leader again: %+v", got)
 	}
-	if views, _ = e2.s.directionViews(context.Background()); views["conv_lead_a"].EndedAt != nil {
+	if views, _ = e2.s.directions().Views(context.Background()); views["conv_lead_a"].EndedAt != nil {
 		t.Fatalf("still ended: %+v", views["conv_lead_a"])
 	}
 }
@@ -104,7 +108,7 @@ func TestLeaderChangedSkipsWhatNobodyWasToldOf(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "conv_lead_a" || got[0].Ended {
 		t.Fatalf("got %+v", got)
 	}
-	views, _ := e.s.directionViews(context.Background())
+	views, _ := e.s.directions().Views(context.Background())
 	if _, ok := views[main]; ok && main != "" {
 		t.Fatal("the main conversation got a record")
 	}
@@ -173,7 +177,36 @@ func TestSnapshotCarriesTheDirection(t *testing.T) {
 	e.syncLeaders()
 	snap := e.s.snapshot(context.Background())
 	i := slices.IndexFunc(snap.Sessions, func(v SessionView) bool { return v.SessionID == "conv_lead_a" })
-	if i < 0 || snap.Sessions[i].Direction == nil || snap.Sessions[i].Direction.By != directionByAssistant {
+	if i < 0 || snap.Sessions[i].Direction == nil || snap.Sessions[i].Direction.By != directionowner.ByAssistant {
 		t.Fatalf("snapshot: %+v", snap.Sessions)
+	}
+}
+
+// A leader's first record dates from before its computers were looked up. A direction the owner cleared during that
+// lookup is newer than the record, so the restart's reconciliation leaves it cleared; one stranded from before is claimed.
+func TestADirectionClearedDuringTheFirstSyncStaysCleared(t *testing.T) {
+	const lead, none = "conv_lead_a", ""
+	st, ctx, before := newHeldRestartStore(), t.Context(), time.Now().UTC().Add(-time.Hour)
+	for id, dir := range map[string]string{"todo_cleared": lead, "todo_stranded": none} {
+		st.todos[id] = db.TodoRow{ID: id, Title: id, Origin: lead, DirectionID: dir, DirectionStored: true, CreatedAt: before, UpdatedAt: before}
+	}
+	e := newTodoEventEnv(t, st)
+	mustDo(t, e.s.ensureTodosLoaded(ctx))
+	setSettings(t, e.s, func(v *Settings) { v.Main = "conv_main" })
+	e.leaders(lead)
+	var clearing atomic.Bool // the edit looks the computers up as well
+	e.f.beforeNodeCall(DeviceSessionGet, func(ctx context.Context, _ DeviceCall) (err error) {
+		if clearing.CompareAndSwap(false, true) {
+			_, err = e.s.editTodo(ctx, "todo_cleared", db.TodoEdit{DirectionID: new(none)})
+		}
+		return err
+	})
+	e.s.directionsSync(ctx)
+	if d := e.s.directions().Of(lead); d == nil || !clearing.Load() || st.todos["todo_cleared"].DirectionID != none {
+		t.Fatalf("record %+v, cleared during the lookup %v", d, clearing.Load())
+	}
+	mustDo(t, newTodoEventEnv(t, st).s.ensureTodosLoaded(ctx)) // the restart
+	if got, stranded := st.todos["todo_cleared"].DirectionID, st.todos["todo_stranded"].DirectionID; got != none || stranded != lead {
+		t.Fatalf("after the restart: cleared %q, stranded %q", got, stranded)
 	}
 }

@@ -99,7 +99,7 @@ public final class PersonalTodosStore {
             onRead?(answer)
         } catch {
             guard listRequest == request else { return }
-            list = Task.isCancelled || error is CancellationError ? restored(previous) : .failed(error, previous: previous)
+            list = resolved(error, previous: previous)
         }
     }
 
@@ -121,7 +121,7 @@ public final class PersonalTodosStore {
             detail = .loaded(item)
         } catch {
             guard detailRequest == request else { return }
-            detail = Task.isCancelled || error is CancellationError ? restored(previous) : .failed(error, previous: previous)
+            detail = resolved(error, previous: previous)
         }
     }
 
@@ -132,7 +132,9 @@ public final class PersonalTodosStore {
         detail = .idle
     }
 
-    private func restored<T>(_ value: T?) -> TaskLoadState<T> {
-        value.map(TaskLoadState.loaded) ?? .idle
+    private func resolved<T: Sendable>(_ error: any Error, previous: T?) -> TaskLoadState<T> {
+        Task.isCancelled || error is CancellationError
+            ? previous.map(TaskLoadState.loaded) ?? .idle
+            : .failed(error, previous: previous)
     }
 }

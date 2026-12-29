@@ -244,13 +244,13 @@ func (s *Service) custodyPlaces(ctx context.Context, conversations map[string]bo
 
 func (s *Service) supervisors(ctx context.Context) supervisionstore.Directory {
 	cfg := s.settings(ctx)
-	return supervisionstore.Open(s.store(), cfg.Main, cfg.BackgroundSupervisor, func(ctx context.Context, id string) bool {
+	return s.directions().ShareSeats(supervisionstore.Open(s.store(), cfg.Main, cfg.BackgroundSupervisor, func(ctx context.Context, id string) bool {
 		origin, guest := s.conversationAgyRestriction(ctx, id)
 		_, _, external, err := s.externalAgentOriginOf(ctx, "", id)
 		source, _, _, _, _, sourceErr := s.conversationOriginOf(ctx, "", id)
 		return guest || origin == OriginInbox || external || err != nil || sourceErr != nil ||
 			supervisionstore.RestrictedOrigin(source) || s.activeTodoOf(cfg.MachineID, id) != "" || isRouterSessionRestricted(ctx, s, id)
-	}).Shared(&s.directions.seats, cfg.Leaders, func(ctx context.Context, add func(string, string, string)) {
+	}), cfg.Leaders, func(ctx context.Context, add func(string, string, string)) {
 		for _, e := range s.tracks(ctx) {
 			if !e.Archived {
 				add(e.Slug, e.Supervisor, e.Title)
@@ -263,7 +263,7 @@ func (s *Service) supervisors(ctx context.Context) supervisionstore.Directory {
 			s.handOverEndedSeat(ctx, id)
 		}
 		// Space-only conversations keep their fingerprint in the role supplement.
-		spaceOnly := func(id string) bool { return s.directionOf(id) == nil }
+		spaceOnly := func(id string) bool { return s.directions().Of(id) == nil }
 		s.directionRolesChanged(ctx, slices.DeleteFunc(before, spaceOnly), slices.DeleteFunc(after, spaceOnly))
 		s.mcpChanges.Notify()
 	})

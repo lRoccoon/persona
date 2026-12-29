@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -180,14 +181,10 @@ func TestLedgerCardDecisionsAttachTaskProjectDirectionScopeAndTTL(t *testing.T) 
 		v.Main = "conv_main"
 		v.Leaders = []string{"conv_lead_a", "conv_lead_b"}
 	})
-	e.s.directions.mu.Lock()
-	e.s.directions.loaded = true
-	if e.s.directions.m == nil {
-		e.s.directions.m = map[string]*direction{}
-	}
-	e.s.directions.m["conv_lead_a"] = &direction{MachineID: "box", Project: "proj-alpha", By: directionByUser, At: createdAt, Name: "Alpha"}
-	e.s.directions.m["conv_lead_b"] = &direction{MachineID: "box", Project: "proj-beta", By: directionByUser, At: createdAt, Name: "Beta"}
-	e.s.directions.mu.Unlock()
+	editDirections(t, e.s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead_a"] = &directionowner.Direction{MachineID: "box", Project: "proj-alpha", By: directionowner.ByUser, At: createdAt, Name: "Alpha"}
+		m["conv_lead_b"] = &directionowner.Direction{MachineID: "box", Project: "proj-beta", By: directionowner.ByUser, At: createdAt, Name: "Beta"}
+	})
 
 	todo, err := e.s.createTodo(ctx, "Merge PR #99", "", "conv_main", "")
 	if err != nil {

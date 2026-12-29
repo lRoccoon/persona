@@ -44,6 +44,7 @@ struct ProductionContinuityShadowTests {
         ChatCache.save(key, items: [item(1), fold(2, through: 3), fold(5, through: 6)], hasMore: true,
                        history: "h", covered: 3, in: folder)
         let store = ChatStore(key: key, cacheFolder: folder)
+        await store.waitForCachedHistoryLoad()
         let folds = store.items.filter { $0.kind == .fold }
         _ = store.apply(.batch(.latest, items: store.items, span: ItemSpan(history: "h", to: 3), backlog: true, hasMore: true))
         _ = store.apply(.event(.openFold, fold: folds[0]))

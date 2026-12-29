@@ -146,6 +146,11 @@ func LosingWriter(t *testing.T, st *CompositeStore, winner http.Handler, machine
 		}
 		new(Trace).Edit(t, winner, http.MethodPut, Move, Trip, 200, true)
 		WantTrip(t, st, machine)
+		// Moving a conversation into a tag group makes it resident, so the winner also records its direction (#45710).
+		// What the loser must leave alone is the rows as the winner left them.
+		for _, k := range sideRows {
+			sides[k] = ReadRow(t, st, k)
+		}
 		won = Pair(t, st)
 		if won[0].Rev != before[0].Rev+1 || won[1].Rev != before[1].Rev+1 {
 			t.Fatal("winning move must advance both rows once")

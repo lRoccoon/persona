@@ -32,6 +32,10 @@ import type { FoldOverlayClearance } from '../core/FoldPostureStress';
 import { ShellBannerMetrics, shellBannerMetrics } from '../models/ShellBannerMetrics';
 import { ShortcutCheatSheetHud } from './ShortcutCheatSheetHud';
 import { UrgentCallScreen } from './UrgentCallScreen';
+import { PhoneChatsController } from '../models/PhoneChatsController';
+import type { PhoneBarCard } from '../core/PhoneChats';
+import { ConversationGroupActions } from '../models/AllChatActions';
+import { SidebarTaskHistory } from '../models/AssistantRecentChats';
 import type { AgentConsoleTab } from '../core/NativeTemplates';
 
 @ComponentV2
@@ -52,7 +56,28 @@ export struct ShellOverlayHost {
   @Param hideHubCompatBanner: boolean = false;
   @Param consoleMainBadge: number = 0;
   @Param consoleAgentsBadge: number = 0;
+  @Param phoneChatsController: PhoneChatsController | undefined = undefined;
+  @Param phoneChatsTaskHistory: SidebarTaskHistory | undefined = undefined;
+  @Param phoneChatsGroupActions: ConversationGroupActions | undefined = undefined;
+  @Param phoneChatsActive: boolean = false;
+  @Param phoneChatsShowBar: boolean = false;
+  @Param phoneChatsShowHistory: boolean = false;
+  @Param phoneChatsHistoryProgress: number = 0;
+  @Param phoneChatsActiveChoiceId: string = 'assistant';
+  @Param phoneChatsSelectedKey: string = '';
+  @Param phoneChatsBottomRoomVp: number = 0;
   @Event onSelectConsoleTab: (tab: AgentConsoleTab) => void = () => {};
+  @Event onPhoneChatsSelectTab: (card: PhoneBarCard) => void = () => {};
+  @Event onPhoneChatsBeginDragFromBar: (card: PhoneBarCard) => void = () => {};
+  @Event onPhoneChatsUnpinQuick: (card: PhoneBarCard) => void = () => {};
+  @Event onPhoneChatsOpenHistory: () => void = () => {};
+  @Event onPhoneChatsCloseHistory: () => void = () => {};
+  @Event onPhoneChatsOpenChat: (row: ResourceRow) => void = () => {};
+  @Event onPhoneChatsOpenMain: () => void = () => {};
+  @Event onPhoneChatsNewChat: () => void = () => {};
+  @Event onPhoneChatsOpenSettings: () => void = () => {};
+  @Event onPhoneChatsOpenAllChats: () => void = () => {};
+  @Event onPhoneChatsConfirmEdit: () => void = () => {};
   @Event onClipboardSend: () => void = () => {};
   @Event onClipboardInsert: () => void = () => {};
   @Event onRestorePip: (row: ResourceRow) => void = () => {};
@@ -380,7 +405,31 @@ export struct ShellOverlayHost {
           consoleSection: this.model.section,
           consoleMainBadge: this.consoleMainBadge,
           consoleAgentsBadge: this.consoleAgentsBadge,
-          onSelectConsoleTab: (tab: AgentConsoleTab) => this.onSelectConsoleTab(tab)
+          onSelectConsoleTab: (tab: AgentConsoleTab) => this.onSelectConsoleTab(tab),
+          phoneChatsModel: this.model,
+          phoneChatsLook: this.look,
+          phoneChatsController: this.phoneChatsController,
+          phoneChatsTaskHistory: this.phoneChatsTaskHistory,
+          phoneChatsGroupActions: this.phoneChatsGroupActions,
+          phoneChatsActive: this.phoneChatsActive,
+          phoneChatsShowBar: this.phoneChatsShowBar,
+          phoneChatsShowHistory: this.phoneChatsShowHistory,
+          phoneChatsHistoryProgress: this.phoneChatsHistoryProgress,
+          phoneChatsActiveChoiceId: this.phoneChatsActiveChoiceId,
+          phoneChatsSelectedKey: this.phoneChatsSelectedKey,
+          phoneChatsBottomRoomVp: this.phoneChatsBottomRoomVp,
+          phoneChatsCompactInset: this.compactNavInset,
+          onPhoneChatsSelectTab: (card: PhoneBarCard) => this.onPhoneChatsSelectTab(card),
+          onPhoneChatsBeginDragFromBar: (card: PhoneBarCard) => this.onPhoneChatsBeginDragFromBar(card),
+          onPhoneChatsUnpinQuick: (card: PhoneBarCard) => this.onPhoneChatsUnpinQuick(card),
+          onPhoneChatsOpenHistory: () => this.onPhoneChatsOpenHistory(),
+          onPhoneChatsCloseHistory: () => this.onPhoneChatsCloseHistory(),
+          onPhoneChatsOpenChat: (row: ResourceRow) => this.onPhoneChatsOpenChat(row),
+          onPhoneChatsOpenMain: () => this.onPhoneChatsOpenMain(),
+          onPhoneChatsNewChat: () => this.onPhoneChatsNewChat(),
+          onPhoneChatsOpenSettings: () => this.onPhoneChatsOpenSettings(),
+          onPhoneChatsOpenAllChats: () => this.onPhoneChatsOpenAllChats(),
+          onPhoneChatsConfirmEdit: () => this.onPhoneChatsConfirmEdit()
         })
       }
       .width('100%')

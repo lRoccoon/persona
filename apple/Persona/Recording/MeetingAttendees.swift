@@ -23,7 +23,7 @@ import Foundation
     /// The hub offers attending: it lists `meeting_attendance` (from the last `hello` the app saw, kept for a start
     /// without the app in front).
     static func offered(_ model: AppModel) -> Bool {
-        let offered = model.hubFeatures.isEmpty ? UserDefaults.standard.bool(forKey: MeetingAttendanceDefaults.offeredKey)
+        let offered = model.hubFeatures.isEmpty ? UserDefaults.standard.pref(.meetingOffered)
             : model.hubFeatures.contains(MeetingAttendanceDefaults.feature)
         if !model.hubFeatures.isEmpty { MeetingAttendanceDefaults.remember(offered: offered, role: hubDefault(model)) }
         return offered
@@ -53,7 +53,7 @@ import Foundation
     static func conversation(_ model: AppModel) -> Bool {
         guard offered(model) else { return false }
         let features = model.hubFeatures
-        guard !features.isEmpty else { return UserDefaults.standard.bool(forKey: MeetingAttendanceDefaults.conversationKey) }
+        guard !features.isEmpty else { return UserDefaults.standard.pref(.meetingConversation) }
         let conversation = features.contains(MeetingAttendanceDefaults.conversationFeature)
         let liveView = conversation && features.contains(MeetingAttendanceDefaults.liveViewFeature)
         MeetingAttendanceDefaults.remember(conversation: conversation,
@@ -69,7 +69,7 @@ import Foundation
     static func photos(_ model: AppModel) -> Bool {
         guard conversation(model) else { return false }
         let features = model.hubFeatures
-        guard !features.isEmpty else { return UserDefaults.standard.bool(forKey: MeetingAttendanceDefaults.photosKey) }
+        guard !features.isEmpty else { return UserDefaults.standard.pref(.meetingPhotos) }
         return features.contains(MeetingAttendanceDefaults.photosFeature)
     }
 
@@ -77,7 +77,7 @@ import Foundation
     static func liveView(_ model: AppModel) -> Bool {
         guard conversation(model) else { return false }
         let features = model.hubFeatures
-        guard !features.isEmpty else { return UserDefaults.standard.bool(forKey: MeetingAttendanceDefaults.liveViewKey) }
+        guard !features.isEmpty else { return UserDefaults.standard.pref(.meetingLiveView) }
         return features.contains(MeetingAttendanceDefaults.liveViewFeature)
     }
 
@@ -85,7 +85,7 @@ import Foundation
     static func highlights(_ model: AppModel) -> Bool {
         guard liveView(model) else { return false }
         let features = model.hubFeatures
-        guard !features.isEmpty else { return UserDefaults.standard.bool(forKey: MeetingAttendanceDefaults.highlightsKey) }
+        guard !features.isEmpty else { return UserDefaults.standard.pref(.meetingHighlights) }
         return features.contains(MeetingAttendanceDefaults.highlightsFeature)
     }
 
@@ -94,7 +94,7 @@ import Foundation
     static func notes(_ model: AppModel) -> Bool {
         guard liveView(model) else { return false }
         let features = model.hubFeatures
-        guard !features.isEmpty else { return UserDefaults.standard.bool(forKey: MeetingAttendanceDefaults.notesKey) }
+        guard !features.isEmpty else { return UserDefaults.standard.pref(.meetingNotes) }
         return features.contains(MeetingAttendanceDefaults.notesFeature)
     }
 
@@ -103,7 +103,7 @@ import Foundation
     static func transcription(_ model: AppModel) -> Bool {
         guard liveView(model) else { return false }
         let features = model.hubFeatures
-        guard !features.isEmpty else { return UserDefaults.standard.bool(forKey: MeetingAttendanceDefaults.transcriptionKey) }
+        guard !features.isEmpty else { return UserDefaults.standard.pref(.meetingTranscription) }
         return features.contains(MeetingAttendanceDefaults.transcriptionFeature)
     }
 
@@ -115,8 +115,7 @@ import Foundation
             MeetingAttendanceDefaults.remember(transcriptionDefault: read.0, ready: read.1, store)
             return read
         }
-        let mode = store.string(forKey: MeetingAttendanceDefaults.transcriptionDefaultKey).flatMap(MeetingTranscriptionMode.init(rawValue:))
-        return (mode ?? .device, store.bool(forKey: MeetingAttendanceDefaults.transcriptionReadyKey))
+        return (store.pref(.meetingTranscriptionDefault), store.pref(.meetingTranscriptionReady))
     }
 
     /// The start sheet offers **On the hub** (phase 5): the hub lists `meeting_transcription` and its transcription is ready.
@@ -184,12 +183,12 @@ import Foundation
     /// never the main chat (#3862, the owner's rule after a real meeting: a meeting's words fill the chat they are fed to,
     /// so the main chat gets them only when picked for that meeting). A remembered main chat counts as no pick; nil then.
     static func preferred(_ model: AppModel, store: UserDefaults = .standard) -> Candidate? {
-        guard let path = store.string(forKey: MeetingAttendanceDefaults.sessionKey), path != MeetingAttendanceDefaults.main,
+        guard let path = store.pref(.meetingAttendee), path != MeetingAttendanceDefaults.main,
               let key = SessionKey(path: path), key != model.assistantMain else { return nil }
         if let listed = candidates(model).first(where: { $0.key == key }) { return listed.main ? nil : listed }
         // Started before the hub listed anything (Siri, the Control, with the app not running): the one picked last, as
         // it was named then; the hub says if it can't take messages (`attendee_unavailable`).
-        if model.allSessions.isEmpty, let title = store.string(forKey: MeetingAttendanceDefaults.sessionTitleKey) {
+        if model.allSessions.isEmpty, let title = store.pref(.meetingAttendeeTitle) {
             return Candidate(key: key, title: title, detail: "", main: false, persona: false)
         }
         return nil
@@ -263,8 +262,8 @@ import Foundation
 
     /// Remembers the session picked (nil: the main chat, which the next meeting reads as no pick), for the next meeting.
     static func remember(_ key: SessionKey?, title: String?, store: UserDefaults = .standard) {
-        store.set(key?.path ?? MeetingAttendanceDefaults.main, forKey: MeetingAttendanceDefaults.sessionKey)
-        store.set(title, forKey: MeetingAttendanceDefaults.sessionTitleKey)
+        store.setPref(key?.path ?? MeetingAttendanceDefaults.main, for: .meetingAttendee)
+        store.setPref(title, for: .meetingAttendeeTitle)
     }
 }
 #endif

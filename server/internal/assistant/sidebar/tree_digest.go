@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -26,17 +25,6 @@ func DirectionTreeDigestWithProgress(current, legacy []byte, progress map[string
 	writeDigestBytes(hash, legacy)
 	writeDirectionProgressDigest(hash, progress)
 	return [sha256.Size]byte(hash.Sum(nil))
-}
-
-// WithLocked acquires mu, checks load, and passes get() to visit while the lock is held.
-func WithLocked[M any](mu *sync.Mutex, load func() bool, get func() M, visit func(M)) bool {
-	mu.Lock()
-	defer mu.Unlock()
-	if !load() {
-		return false
-	}
-	visit(get())
-	return true
 }
 
 // BuildDirectionTree marshals the current and legacy tree layouts, collects session/machine indexes

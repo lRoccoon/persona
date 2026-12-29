@@ -113,7 +113,7 @@ public actor NavigationStore {
     }
 
     /// Serialize with arrangement writes and fence older reads. A PATCH never consumes a pending reorder.
-    /// When enabling a built-in page that is also in `sidebar_omitted`, clears the omission in the same write sequence.
+    /// When enabling a page that is also in `sidebar_omitted`, clears the omission in the same write sequence.
     public func updateSidebar(
         _ edit: NavigationClient.SidebarUpdate,
         restoreIfOmitted: Bool = true
@@ -130,6 +130,13 @@ public actor NavigationStore {
                 if edit.op == .enable, restoreIfOmitted, sidebarOmitted.contains(edit.page),
                    let restore = NavigationClient.SidebarUpdate(.restore, page: edit.page) {
                     if case .omitted(let omitted) = try await client.writeSidebar(restore) {
+                        sidebarOmitted = omitted
+                    }
+                } else if edit.op == .disable, restoreIfOmitted,
+                          NavigationSidebarVisibility.isExtensionPage(edit.page),
+                          !sidebarOmitted.contains(edit.page),
+                          let omit = NavigationClient.SidebarUpdate(.omit, page: edit.page) {
+                    if case .omitted(let omitted) = try await client.writeSidebar(omit) {
                         sidebarOmitted = omitted
                     }
                 }

@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -28,7 +27,7 @@ func (s *Service) directionOwnSettings(ctx context.Context) []ownSetting {
 	cfg := s.settings(ctx)
 	ids := make([]string, 0, len(cfg.Leaders))
 	for _, id := range cfg.Leaders {
-		if id != "" && id != cfg.Main && s.directionOf(id) != nil {
+		if id != "" && id != cfg.Main && s.directions().Of(id) != nil {
 			ids = append(ids, id)
 		}
 	}
@@ -48,9 +47,9 @@ func (s *Service) directionOwnSettings(ctx context.Context) []ownSetting {
 				return i18n.T(l, "assistant-settings_tool.title_direction_prompt", i18n.Args{"name": name})
 			},
 			get: func(ctx context.Context) (string, error) {
-				d := s.directionOf(id)
+				d := s.directions().Of(id)
 				if d == nil {
-					return "", errNoDirection
+					return "", directionowner.ErrNoDirection
 				}
 				return orNone(d.Notes), nil
 			},
@@ -69,9 +68,9 @@ func (s *Service) directionOwnSettings(ctx context.Context) []ownSetting {
 				return i18n.T(l, "assistant-settings_tool.title_direction_auto_review_policy", i18n.Args{"name": name})
 			},
 			get: func(ctx context.Context) (string, error) {
-				d := s.directionOf(id)
+				d := s.directions().Of(id)
 				if d == nil {
-					return "", errNoDirection
+					return "", directionowner.ErrNoDirection
 				}
 				return codereview.DisplayDirectionPolicy(d.AutoReviewPolicy), nil
 			},
@@ -93,10 +92,10 @@ func directionPromptEdit(before string, raw json.RawMessage) (string, error) {
 // not a fresh edit against newer text, and setCurrentDirectionNotes serializes Leaders changes and checks the baseline
 // under the direction lock.
 func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string, raw json.RawMessage) (*ownChange, error) {
-	d := s.directionOf(id)
+	d := s.directions().Of(id)
 	cfg := s.settings(ctx)
 	if d == nil || !slices.Contains(cfg.Leaders, id) {
-		return nil, errNoDirection
+		return nil, directionowner.ErrNoDirection
 	}
 	before, beforeAt := d.Notes, d.NotesAt
 	after, err := directionPromptEdit(before, raw)
@@ -115,10 +114,10 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 	}
 	shownBefore, shownAfter := settings.ChangedExcerpt(before, after)
 	applyFn := func(ctx context.Context) (string, error) {
-		_, _, err := s.setCurrentDirectionNotes(ctx, id, after, &notesFrom{At: beforeAt})
-		var changed *notesChanged
+		_, _, err := s.setCurrentDirectionNotes(ctx, id, after, &directionowner.NotesFrom{At: beforeAt})
+		var changed *directionowner.NotesChanged
 		switch {
-		case errors.As(err, &changed), errors.Is(err, errNoDirection):
+		case errors.As(err, &changed), errors.Is(err, directionowner.ErrNoDirection):
 			return "", fmt.Errorf("%w: %v", approvalops.ErrStale, err)
 		case err != nil:
 			return "", err
@@ -127,14 +126,9 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 	}
 	return &ownChange{
 		stage: func(b *settings.BatchRows) error {
-			book := *b.Snapshot(directionsKey).(*map[string]*direction)
-			d := book[id]
-			if d == nil || d.Notes != before || !sameNotesAt(d.NotesAt, beforeAt) {
+			if !s.directions().StageNotes(b, id, before, beforeAt, cleanDirectionNotes(after), s.directionPrompt(ctx, id)) {
 				return approvalops.ErrStale
 			}
-			prompt := s.directionPrompt(ctx, id)
-			applyDirectionNotes(d, cleanDirectionNotes(after), &prompt, time.Now().UTC())
-			b.Put(directionsKey, book)
 			b.AfterCommit(func(context.Context) { s.directionsSoon() })
 			return nil
 		},
@@ -158,10 +152,10 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 }
 
 func (s *Service) setDirectionAutoReviewPolicySetting(ctx context.Context, id, name string, raw json.RawMessage) (*ownChange, error) {
-	d := s.directionOf(id)
+	d := s.directions().Of(id)
 	cfg := s.settings(ctx)
 	if d == nil || !slices.Contains(cfg.Leaders, id) {
-		return nil, errNoDirection
+		return nil, directionowner.ErrNoDirection
 	}
 	before := d.AutoReviewPolicy
 	after, err := codereview.ParseDirectionPolicy(raw)
@@ -181,7 +175,7 @@ func (s *Service) setDirectionAutoReviewPolicySetting(ctx context.Context, id, n
 	shownBefore, shownAfter := codereview.DisplayDirectionPolicy(before), codereview.DisplayDirectionPolicy(after)
 	applyFn := func(ctx context.Context) (string, error) {
 		if _, err := s.setDirectionAutoReviewPolicy(ctx, id, after, &before, true); err != nil {
-			if errors.Is(err, errPolicyChanged) || errors.Is(err, errNoDirection) {
+			if errors.Is(err, directionowner.ErrPolicyChanged) || errors.Is(err, directionowner.ErrNoDirection) {
 				return "", fmt.Errorf("%w: %v", approvalops.ErrStale, err)
 			}
 			return "", err
@@ -190,13 +184,9 @@ func (s *Service) setDirectionAutoReviewPolicySetting(ctx context.Context, id, n
 	}
 	return &ownChange{
 		stage: func(b *settings.BatchRows) error {
-			book := *b.Snapshot(directionsKey).(*map[string]*direction)
-			d := book[id]
-			if d == nil || d.AutoReviewPolicy != before {
+			if !s.directions().StagePolicy(b, id, before, after) {
 				return approvalops.ErrStale
 			}
-			d.AutoReviewPolicy = after
-			b.Put(directionsKey, book)
 			b.AfterCommit(func(context.Context) { s.directionsSoon() })
 			return nil
 		},
@@ -205,20 +195,16 @@ func (s *Service) setDirectionAutoReviewPolicySetting(ctx context.Context, id, n
 		proposalDigest:      settingProposalDigest(key, "set", shownBefore, shownAfter),
 		cardDiff: func(l i18n.Lang) *settings.CardDiff {
 			title := i18n.T(l, "assistant-settings_tool.title_direction_auto_review_policy", i18n.Args{"name": name})
-			return settings.CompactCardDiff(l, title, directionPolicyLabel(l, before), directionPolicyLabel(l, after), "")
+			return settings.CompactCardDiff(l, title, convpins.DirectionPolicyLabel(l, before), convpins.DirectionPolicyLabel(l, after), "")
 		},
 		cardText: func(l i18n.Lang) string {
 			return i18n.T(l, "assistant-settings_tool.change_direction_auto_review_policy", i18n.Args{
-				"name": name, "before": directionPolicyLabel(l, before), "after": directionPolicyLabel(l, after),
+				"name": name, "before": convpins.DirectionPolicyLabel(l, before), "after": convpins.DirectionPolicyLabel(l, after),
 			})
 		},
 		apply:      applyFn,
 		reversible: &reversibleSetting{before: reversibleSettingJSON(shownBefore), after: reversibleSettingJSON(shownAfter), customSave: applyFn},
 	}, nil
-}
-
-func directionPolicyLabel(l i18n.Lang, p assistantwire.AutoReviewPolicy) string {
-	return convpins.DirectionPolicyLabel(l, p)
 }
 
 func (s *Service) directionApprovalNames(ctx context.Context, cfg Settings, before, after []string) map[string]string {

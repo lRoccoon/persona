@@ -15,7 +15,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -703,7 +705,8 @@ func TestDirectionTreeToldWhenADirectionIsRenamed(t *testing.T) {
 	}
 	clock := newFakeClock()
 	e := &todoEventEnv{todoEnv: te, clock: clock}
-	e.s.directions.after, e.s.dtree.after = clock.After, clock.After
+	directionsOn(e.s, time.Now, directiontest.After(clock.After))
+	e.s.dtree.after = clock.After
 	setSettings(t, e.s, func(v *Settings) { v.Main = treeMain })
 	e.title("conv_lead_a", "1110 | 功能 | Android parity")
 	e.leaders("conv_lead_a")
@@ -712,7 +715,7 @@ func TestDirectionTreeToldWhenADirectionIsRenamed(t *testing.T) {
 	e.s.directionTreeSync(ctx)
 	first := e.directionsEvents()
 
-	if err := e.s.setDirectionName(ctx, "conv_lead_a", "基建", directionByUser); err != nil {
+	if err := e.s.setDirectionName(ctx, "conv_lead_a", "基建", directionowner.ByUser); err != nil {
 		t.Fatal(err)
 	}
 	clock.advance(directionsSettle + directionTreeSettle)
@@ -772,16 +775,11 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 		proto.Session{MachineID: "mac", SessionID: "s-held", Title: "Supervisor-held card", Status: proto.StatusBlocked, State: proto.StateNeedsYou, StateSince: recent, UpdatedAt: recent, PendingInteractions: 1},
 		proto.Session{MachineID: "mac", SessionID: "s-owner-ask", Title: "Direct owner card", Status: proto.StatusBlocked, State: proto.StateNeedsYou, StateSince: recent, UpdatedAt: recent, PendingInteractions: 1},
 	)
-	e.s.fleet.mu.Lock()
-	if e.s.fleet.interactions == nil {
-		e.s.fleet.interactions = map[string]*pending{}
-	}
 	addIX := func(id, sid, kind, tool string, delegating bool) {
-		e.s.fleet.interactions[id] = &pending{ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: sid, Kind: kind, ToolName: tool, Delegating: delegating, CreatedAt: recent, ExpiresAt: now.Add(time.Hour)}}
+		pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: sid, Kind: kind, ToolName: tool, Delegating: delegating, CreatedAt: recent, ExpiresAt: now.Add(time.Hour)}})
 	}
 	addIX("ix_tree_held", "s-held", proto.IxPermission, "Bash", true)
 	addIX("ix_tree_owner", "s-owner-ask", proto.IxQuestion, "AskUserQuestion", false)
-	e.s.fleet.mu.Unlock()
 
 	leadATask := func(title, sid, agentTitle string, edit func(*Todo)) string {
 		return e.task(title, func(td *Todo) {
@@ -866,15 +864,10 @@ func TestDirectionTreeDoesNotDoubleCountCarriedPartOfStepInNeedsYou(t *testing.T
 		MachineID: "mac", SessionID: "s-step-ask", Title: "Step asking", Status: proto.StatusBlocked, State: proto.StateNeedsYou,
 		PendingInteractions: 1, UpdatedAt: recent, StateSince: recent,
 	})
-	e.s.fleet.mu.Lock()
-	if e.s.fleet.interactions == nil {
-		e.s.fleet.interactions = map[string]*pending{}
-	}
-	e.s.fleet.interactions["ix_step_q"] = &pending{ix: proto.Interaction{
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{
 		ID: "ix_step_q", MachineID: "mac", SessionID: "s-step-ask", Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
 		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}}
-	e.s.fleet.mu.Unlock()
+	}})
 
 	parentID := e.task("Parent task", func(td *Todo) {
 		td.DirectionID = "conv_lead_a"
@@ -924,19 +917,14 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 	}, nil)
 	e.s.fleet.foldMu.Unlock()
 
-	e.s.fleet.mu.Lock()
-	if e.s.fleet.interactions == nil {
-		e.s.fleet.interactions = map[string]*pending{}
-	}
-	putIX := func(id, sid, tool string, delegating, claimed bool, at time.Time, rt *cardroute.Route) {
-		e.s.fleet.interactions[id] = &pending{claimed: claimed, route: rt, ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: sid, Kind: proto.IxPermission, ToolName: tool, Delegating: delegating, CreatedAt: at, ExpiresAt: now.Add(time.Hour)}}
+	putIX := func(id, sid, tool string, delegating, claimed bool, at time.Time, rt cardbooktest.Route) {
+		pendCard(e.s, cardbooktest.Card{Claimed: claimed, Route: rt, Ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: sid, Kind: proto.IxPermission, ToolName: tool, Delegating: delegating, CreatedAt: at, ExpiresAt: now.Add(time.Hour)}})
 	}
 	putIX("ix-alpha-direct-ro", "s-alpha-direct", "Read", true, false, recent, nil)
-	putIX("ix-alpha-sub-ro", "s-alpha-sub", "Read", true, false, recent, cardroute.Ask("t", "", nil, []string{"conv_lead_a"}, time.Now()))
+	putIX("ix-alpha-sub-ro", "s-alpha-sub", "Read", true, false, recent, cardbooktest.HeldBy("t", "", nil, []string{"conv_lead_a"}, time.Now()))
 	putIX("ix-alpha-claimed", "s-alpha-direct", "Bash", false, true, older, nil)
 	putIX("ix-beta-held-old", "s-beta-mixed", "Read", true, false, older, nil)
 	putIX("ix-beta-escalated", "s-beta-mixed", "Bash", false, false, recent, nil)
-	e.s.fleet.mu.Unlock()
 
 	supTask := func(title, lead string, agents []TodoAgent, edit func(*Todo)) string {
 		return e.task(title, func(td *Todo) {
@@ -987,8 +975,8 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 		}
 	}
 	// The task Agent the sub-agent passes on its way up sees its held card in the task views alone: no push, no answer.
-	_, mid := e.s.routedTo("ix-alpha-sub-ro", "s-alpha-mid", false)
-	if _, lead := e.s.routedTo("ix-alpha-sub-ro", "conv_lead_a", false); mid || !lead || len(e.f.pushed()) != 0 {
+	_, mid := e.s.fleet.cards.AnswersFrom("ix-alpha-sub-ro", "s-alpha-mid", false)
+	if _, lead := e.s.fleet.cards.AnswersFrom("ix-alpha-sub-ro", "conv_lead_a", false); mid || !lead || len(e.f.pushed()) != 0 {
 		t.Errorf("answers: task Agent %v, its supervisor %v; pushes %d: want the supervisor's alone, none", mid, lead, len(e.f.pushed()))
 	}
 	if !dirAlpha.Running || dirAlpha.Counts.UserCheck != 1 || dirAlpha.Counts.NeedsYou != 1 {
@@ -1011,9 +999,10 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 		t.Fatalf("before escalation: treeNeeds=%d projCounts.NeedsYou=%d, want both 2", treeNeeds, projNeeds)
 	}
 	// Escalate the folded sub-agent's card to the user: counts must move to 2 in dir-alpha and 3 overall.
-	e.s.fleet.mu.Lock()
-	e.s.fleet.interactions["ix-alpha-sub-ro"].ix.Delegating = false
-	e.s.fleet.mu.Unlock()
+	held, _ := e.s.fleet.cards.View("ix-alpha-sub-ro")
+	if _, ok := e.s.fleet.cards.Unroute(held.Ix()); !ok {
+		t.Fatal("the folded sub-agent's card was not with its supervisor")
+	}
 
 	trAfter := e.s.directionTree(ctx, now)
 	dirAlphaAfter := trAfter.Directions[0]
@@ -1098,7 +1087,8 @@ func TestCardStateChangedRefreshesTodoViewsAndDirectionTree(t *testing.T) {
 	checkArmed("tellApps(escalated)", true)
 
 	resetFlags()
-	e.s.finished(&pending{ix: ix})
+	pendCard(e.s, cardbooktest.Card{Ix: ix})
+	e.s.finished(e.s.fleet.cards.TakeID(ix.ID))
 	checkArmed("finished(resolved)", true)
 }
 
@@ -1357,12 +1347,6 @@ func assertPendingTimerStops(t *testing.T, mu *sync.Mutex, timer **time.Timer, a
 	if *timer != nil || *armed {
 		t.Fatalf("after stop: timer=%v armed=%v, want nil/false", *timer != nil, *armed)
 	}
-}
-
-func TestDirectionsStopStopsPendingTimer(t *testing.T) {
-	e := directionEnv(t, &memStore{})
-	e.s.directions.after = nil
-	assertPendingTimerStops(t, &e.s.directions.mu, &e.s.directions.timer, &e.s.directions.armed, e.s.directionsSoon, e.s.directionsStop)
 }
 
 func TestDirectionTreeStopStopsPendingTimer(t *testing.T) {

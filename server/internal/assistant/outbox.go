@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy/cardledger"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -198,7 +199,7 @@ func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (res NotifyResul
 	if peer := b.client.Peer(); peer != nil {
 		var send bool // p is this call's copy: a refused notice is dropped with it
 		if p.Notification, send = p.Notification.ForQuestionPreviewHub(b.helloNow(), time.Now(), b.service().pendingIx, i18n.PrivateCardReminder); !send {
-			return NotifyResult{}, errNotPending
+			return NotifyResult{}, cardanswer.ErrNotPending
 		}
 		res, err = buswire.Call(ctx, peer, assistantwire.NotifyMethod, p)
 	}

@@ -23,6 +23,7 @@ class FixtureBackend:
     def __init__(self):
         self._polls = 0
         self.sent = []
+        self.media_calls = []
         self.reactions = []
         self.recalled = []
         self.owner_reacted = {}  # message id -> the user's own reaction types
@@ -160,8 +161,9 @@ class FixtureBackend:
             return {"kind": "image", "key": "img_up_%d" % len(self.sent)}
         return {"kind": "file", "key": "file_up_%d" % len(self.sent), "name": item["name"], "size": item["size"], "mime": item["mime"]}
 
-    def send_media(self, chat, uploaded, root):
+    def send_media(self, chat, uploaded, root, reply_in_thread=True):
         self.sent.append((chat, uploaded, root))
+        self.media_calls.append((chat, uploaded, root, reply_in_thread))
         return "m_sent_%d" % len(self.sent)
 
     def create_chat(self, user):

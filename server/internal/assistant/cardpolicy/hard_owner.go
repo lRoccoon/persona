@@ -78,7 +78,7 @@ func HardOwnerDecisionClass(ix proto.Interaction, screenReason string) proto.Dec
 }
 
 // MayBeHardOwnerOnly is a lock-free superset check for askTick: it reports whether ix may be hard owner-only once
-// service-level custody and startup-trust checks run outside fleet.mu.
+// service-level custody and startup-trust checks run outside the cards' lock.
 func MayBeHardOwnerOnly(ix proto.Interaction) bool {
 	return HardOwnerOnlyDirect(ix, "") || ix.Kind == proto.IxScreen && ownercard.Screen(ix) != ""
 }

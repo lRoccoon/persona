@@ -121,56 +121,54 @@ struct TaskNoteRow: View {
         if let n = item.task {
             let call = index.calls[item.id]
             VStack(alignment: .leading, spacing: 0) {
-                Group {
-                    if AppStyle.current.usesBeautifulUI {
-                        let subject = TaskNoteText.subject(n, description: call.flatMap { index.descriptions[$0] })
-                        // The tools' row: the task's icon, what it is, its description in a chip, how it went as a pill.
-                        ToolChipRow(BeautifulUI.ToolCall(id: item.id, .symbol(Theme.Icon.styled(TaskNoteText.symbol(n))), label: TaskNoteText.label(n), chip: subject,
-                                                         monospacedChip: subject.unicodeScalars.allSatisfy(\.isASCII)),
-                                    isOpen: open) {
-                            Haptics.tap()
-                            toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: open) { toggleOpen() }
-                        } accessory: {
-                            if let p = TaskNoteText.pill(n, startedAt: call.flatMap { index.startedAt[$0] }, at: item.ts) {
-                                BUIPill(p.text, tone: p.tone)
-                            }
+                StyleAdaptiveView {
+                    let subject = TaskNoteText.subject(n, description: call.flatMap { index.descriptions[$0] })
+                    // The tools' row: the task's icon, what it is, its description in a chip, how it went as a pill.
+                    ToolChipRow(BeautifulUI.ToolCall(id: item.id, .symbol(Theme.Icon.styled(TaskNoteText.symbol(n))), label: TaskNoteText.label(n), chip: subject,
+                                                     monospacedChip: subject.unicodeScalars.allSatisfy(\.isASCII)),
+                                isOpen: open) {
+                        Haptics.tap()
+                        toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: open) { toggleOpen() }
+                    } accessory: {
+                        if let p = TaskNoteText.pill(n, startedAt: call.flatMap { index.startedAt[$0] }, at: item.ts) {
+                            BUIPill(p.text, tone: p.tone)
                         }
-                        .padding(ToolCallRow.chipInsets(grouped: grouped))
-                    } else {
-                        Button {
-                            Haptics.tap()
-                            toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: open) { toggleOpen() }
-                        } label: {
-                            HStack(spacing: Theme.Space.m) {
-                                ZStack {
-                                    Circle().fill(tint(n).opacity(0.14)).scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
-                                    ThemedIcon(TaskNoteText.symbol(n))
-                                        .font(Theme.Font.labelStrong).dynamicTypeSize(...DynamicTypeSize.xLarge)
-                                        .foregroundStyle(tint(n))
-                                }
-                                Text(TaskNoteText.label(n)).font(Theme.Font.secondaryStrong).lineLimit(1).fixedSize()
-                                Text(TaskNoteText.subject(n, description: call.flatMap { index.descriptions[$0] }))
-                                    .font(Theme.Font.secondary)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 4)
-                                if let o = TaskNoteText.outcome(n, startedAt: call.flatMap { index.startedAt[$0] }, at: item.ts) {
-                                    Text(o).font(Theme.Font.label.monospacedDigit())
-                                        .foregroundStyle(n.failed ? AnyShapeStyle(Theme.danger) : AnyShapeStyle(.tertiary))
-                                        .lineLimit(1).fixedSize()
-                                }
-                                DisclosureChevron(open: open)
-                                    .font(Theme.Font.labelStrong)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.vertical, grouped ? 10 : 7)
-                            .padding(.leading, grouped ? WorkCardSlice.iconLeading : pad)
-                            .padding(.trailing, pad)
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
                     }
+                    .padding(ToolCallRow.chipInsets(grouped: grouped))
+                } plain: {
+                    Button {
+                        Haptics.tap()
+                        toggleInPlace(pin, pinKey, animation: Theme.Motion.state, unfold: $unfold, closing: open) { toggleOpen() }
+                    } label: {
+                        HStack(spacing: Theme.Space.m) {
+                            ZStack {
+                                Circle().fill(tint(n).opacity(0.14)).scaledFrame(width: Theme.Size.icon, height: Theme.Size.icon)
+                                ThemedIcon(TaskNoteText.symbol(n))
+                                    .font(Theme.Font.labelStrong).dynamicTypeSize(...DynamicTypeSize.xLarge)
+                                    .foregroundStyle(tint(n))
+                            }
+                            Text(TaskNoteText.label(n)).font(Theme.Font.secondaryStrong).lineLimit(1).fixedSize()
+                            Text(TaskNoteText.subject(n, description: call.flatMap { index.descriptions[$0] }))
+                                .font(Theme.Font.secondary)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            if let o = TaskNoteText.outcome(n, startedAt: call.flatMap { index.startedAt[$0] }, at: item.ts) {
+                                Text(o).font(Theme.Font.label.monospacedDigit())
+                                    .foregroundStyle(n.failed ? AnyShapeStyle(Theme.danger) : AnyShapeStyle(.tertiary))
+                                    .lineLimit(1).fixedSize()
+                            }
+                            DisclosureChevron(open: open)
+                                .font(Theme.Font.labelStrong)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.vertical, grouped ? 10 : 7)
+                        .padding(.leading, grouped ? WorkCardSlice.iconLeading : pad)
+                        .padding(.trailing, pad)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .accessibilityIdentifier("task-note")
                 if open {

@@ -150,7 +150,7 @@ struct VoiceBar: View {
     private func statusText(_ status: VoiceBarStatus) -> some View {
         Text(status.text)
             .font(Theme.Font.secondaryStrong)
-            .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink : Color.primary)
+            .foregroundStyle(ComposerInk.primary(theme))
             .lineLimit(1)
             .accessibilityIdentifier("voice-status")
     }

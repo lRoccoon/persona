@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -43,7 +44,7 @@ func TestCustodyReleaseStopCloseAndForceClose(t *testing.T) {
 
 		var resolved proto.Resolution
 		ix := proto.Interaction{ID: "ix_sub_perm", MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxPermission, ExpiresAt: time.Now().Add(time.Hour)}
-		putPending(ft.s, &pending{ix: ix, local: func(_ context.Context, r proto.Resolution) error {
+		pendCard(ft.s, cardbooktest.Card{Ix: ix, Local: func(_ context.Context, r proto.Resolution) error {
 			resolved = r
 			return nil
 		}})

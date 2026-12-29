@@ -75,11 +75,7 @@ func drainServiceWork(s *Service, timeout time.Duration, stopping bool) bool {
 		delete(b.holds, id)
 	}
 	b.mu.Unlock()
-	s.fleet.mu.Lock()
-	for _, p := range s.fleet.interactions {
-		p.stopReminderLocked() // keeps p.remindAt intact for card_reminders snapshot
-	}
-	s.fleet.mu.Unlock()
+	s.fleet.cards.StopReminders() // the planned times stay, for the card_reminders snapshot
 	s.supervise.mu.Lock()
 	if stopping {
 		s.supervise.stopped = true
@@ -268,13 +264,9 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 	reg.Register(writerlease.NewParticipant("card_reminders", func(context.Context) (int, []byte, error) {
 		now, out := time.Now(), map[string]handoverCardReminder{}
 		reg.ForEachDeferredCardReminder(now, func(c string, rem bool, at time.Time) { out[c] = handoverCardReminder{rem, at.UTC()} })
-		s.fleet.mu.Lock()
-		for id, p := range s.fleet.interactions {
-			if p != nil && !p.claimed && !p.graceEnded && (p.reminded || !p.remindAt.IsZero()) {
-				out[id] = handoverCardReminder{p.reminded, p.remindAt.UTC()}
-			}
+		for id, r := range s.fleet.cards.PlannedReminders() {
+			out[id] = handoverCardReminder{r.Sent(), r.Due().UTC()}
 		}
-		s.fleet.mu.Unlock()
 		raw, err := writerlease.MarshalHandoverJSON(writerlease.CapMap(out, lim))
 		return 1, raw, err
 	}, func(_ context.Context, ver int, raw []byte) error {
@@ -285,14 +277,7 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 		now := time.Now()
 		// Never start reminder timers inside Restore (Stage-A probation has zero side effects).
 		for card, r := range in {
-			s.fleet.mu.Lock()
-			p, applied := s.fleet.interactions[card], false
-			if p != nil && !p.claimed && !p.graceEnded && r.Reminded {
-				p.reminded, p.remindAt, applied = true, time.Time{}, true
-				p.stopReminderLocked()
-			}
-			s.fleet.mu.Unlock()
-			if !applied {
+			if !r.Reminded || !s.fleet.cards.NoteReminded(card) {
 				reg.StoreCardReminder(card, r.Reminded, r.RemindAt, now)
 			}
 		}

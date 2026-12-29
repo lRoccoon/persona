@@ -142,3 +142,55 @@ func TestEmitAutoInjectNeverContainsContent(t *testing.T) {
 		t.Fatalf("unexpected log line: %q", line)
 	}
 }
+
+func TestMainFactsRecentFallback(t *testing.T) {
+	const query = "What did we decide about that one?"
+	wait := func(ctx context.Context) []string {
+		<-ctx.Done()
+		return []string{"Orchard schedule"}
+	}
+	for _, tc := range []struct {
+		name   string
+		recent func(context.Context) []string
+		want   string
+	}{
+		{"timeout", wait, "recent=timeout"},
+		{"unavailable", nil, "recent=unavailable"},
+		{"empty", func(context.Context) []string { return nil }, "recent=unavailable"},
+		{"sensitive", func(context.Context) []string { return []string{"Orchard private key", "Orchard schedule"} }, "recent=filtered"},
+		{"total deadline", wait, "reason=timeout"},
+		{"already canceled", nil, "reason=timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs []string
+			var queries []string
+			r := semanticReadFunc(func(p wire.MemoryEntriesParams, personal bool) []wire.MemoryEntriesResult {
+				queries = append(queries, p.Query)
+				return enginePage("The team chose Thursday.")(p, personal)
+			})
+			c := NewWithSync(newHost(t), r, WithLogger(func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }))
+			ctx := WithMemoryPersonal(t.Context(), true)
+			if tc.name == "total deadline" {
+				timed, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+				defer cancel()
+				ctx = timed
+			} else if tc.name == "already canceled" {
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = canceled
+			}
+			c.MainFacts(ctx, query, nil, tc.recent)
+			t.Logf("calls=%d logs=%v", len(queries), logs)
+			if len(logs) != 1 || !strings.Contains(logs[0], tc.want) || strings.Contains(logs[0], "Orchard") || strings.Contains(logs[0], "private key") || strings.Contains(logs[0], query) {
+				t.Errorf("unexpected trace: %v", logs)
+			}
+			if tc.want == "reason=timeout" {
+				if len(queries) != 0 {
+					t.Error("expired turn reached provider")
+				}
+			} else if len(queries) != 1 || queries[0] != query || !strings.Contains(strings.Join(logs, " "), "entries=1 reason=delivered") {
+				t.Errorf("expected one current-only search, got %q", queries)
+			}
+		})
+	}
+}

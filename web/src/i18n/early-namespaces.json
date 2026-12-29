@@ -491,7 +491,6 @@
   "main-runtime.interactive",
   "main-runtime.last_location",
   "main-runtime.main",
-  "main-runtime.not_started",
   "main-runtime.offline",
   "main-runtime.print",
   "main-runtime.proxy",

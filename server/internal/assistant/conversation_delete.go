@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
@@ -352,10 +353,10 @@ func (s *Service) deleteConversationWithOptions(ctx context.Context, machine, id
 	if key := convpins.DeleteProtectionKeyForWithGroup(cfg.Main == id || s.isBackground(ctx, id), isLead, convpins.HasPin(cfg.PinnedConversations, id), isGrouped, endDirection); key != "" {
 		return false, &rpc.Error{Code: "conversation_protected", Message: i18n.T(s.lang(ctx), key)}
 	}
-	var d direction
+	var d directionowner.Direction
 	var loaded bool
 	if endDirection {
-		d, _, loaded = s.directionSnapshot(ctx, id)
+		d, _, loaded = s.directions().Snapshot(ctx, id)
 	}
 	endingDirection, canHandBack, err := convpins.PrepareDeleteDirection(endDirection, isLead, loaded, d.Outside != nil, d.EndedAt != nil, s.lang(ctx), errDirectionUnavailable)
 	if err != nil {

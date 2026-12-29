@@ -1,182 +1,177 @@
 {
-  "apple/LiveActivity/FleetPersona.swift" : {
-    "directory-listing" : {
-      "main" : 2
+  "apple/LiveActivity/FleetPersona.swift": {
+    "directory-listing": {
+      "main": 2
     },
-    "file-read" : {
-      "main" : 1
+    "file-read": {
+      "main": 1
     },
-    "image-decode" : {
-      "main" : 1
+    "image-decode": {
+      "main": 1
     }
   },
-  "apple/Modules/ScreenShare/ScreenCredentials.swift" : {
-    "keychain-read" : {
-      "main" : 1
+  "apple/Modules/ScreenShare/ScreenCredentials.swift": {
+    "keychain-read": {
+      "main": 1
     }
   },
-  "apple/Packages/PersonaWire/Sources/PersonaWire/Keychain.swift" : {
-    "keychain-read" : {
-      "main" : 2
+  "apple/Packages/PersonaWire/Sources/PersonaWire/Keychain.swift": {
+    "keychain-read": {
+      "main": 2
     }
   },
-  "apple/Packages/PersonaWire/Sources/PersonaWire/StateCache.swift" : {
-    "directory-listing" : {
-      "main" : 1
+  "apple/Packages/PersonaWire/Sources/PersonaWire/StateCache.swift": {
+    "directory-listing": {
+      "main": 1
     },
-    "file-read" : {
-      "main" : 1
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/App/DemoHub.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Persona/App/DemoHub.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/App/PhonePasteboard.swift" : {
-    "image-decode" : {
-      "main" : 2
+  "apple/Persona/App/PhonePasteboard.swift": {
+    "image-decode": {
+      "main": 2
     }
   },
-  "apple/Persona/Glasses/MetaGlasses.swift" : {
-    "image-decode" : {
-      "main" : 1
+  "apple/Persona/Glasses/MetaGlasses.swift": {
+    "image-decode": {
+      "main": 1
     }
   },
-  "apple/Persona/Persona/PersonaStore.swift" : {
-    "directory-listing" : {
-      "main" : 4
+  "apple/Persona/Persona/PersonaStore.swift": {
+    "directory-listing": {
+      "main": 4
     },
-    "file-read" : {
-      "main" : 2
+    "file-read": {
+      "main": 2
     },
-    "image-decode" : {
-      "main" : 1
+    "image-decode": {
+      "main": 1
     }
   },
-  "apple/Persona/PhoneTools/WorkoutReports.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Persona/PhoneTools/WorkoutReports.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/Recording/RecordingDayStore.swift" : {
-    "directory-listing" : {
-      "unknown" : 1
+  "apple/Persona/Recording/RecordingDayStore.swift": {
+    "directory-listing": {
+      "unknown": 1
     },
-    "file-read" : {
-      "unknown" : 6
+    "file-read": {
+      "unknown": 6
     }
   },
-  "apple/Persona/Recording/RecordingSync.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Persona/Recording/RecordingSync.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/Views/Chat/VideoAttach.swift" : {
-    "directory-listing" : {
-      "main" : 2
+  "apple/Persona/Views/Chat/VideoAttach.swift": {
+    "directory-listing": {
+      "main": 2
     }
   },
-  "apple/Persona/Views/Inbox/Lark/LarkAttachment.swift" : {
-    "directory-listing" : {
-      "main" : 1
+  "apple/Persona/Views/Inbox/Lark/LarkAttachment.swift": {
+    "directory-listing": {
+      "main": 1
     },
-    "file-read" : {
-      "main" : 1
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/Views/Inbox/Lark/LarkConversationsModel.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Persona/Views/Inbox/Lark/LarkConversationsModel.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/Views/Machines/BrowserLoginsSection.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Persona/Views/Machines/BrowserLoginsSection.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/Views/Session/SessionPanes.swift" : {
-    "image-decode" : {
-      "main" : 1
+  "apple/Persona/Views/Session/SessionPanes.swift": {
+    "image-decode": {
+      "main": 1
     }
   },
-  "apple/Persona/Views/Settings/ExtensionThemesModel.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Persona/Views/Settings/ExtensionThemesModel.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Persona/Views/Settings/StorageView.swift" : {
-    "directory-listing" : {
-      "main" : 1
+  "apple/Persona/Views/Settings/StorageView.swift": {
+    "directory-listing": {
+      "main": 1
     }
   },
-  "apple/PersonaWatch/WatchPetView.swift" : {
-    "directory-listing" : {
-      "main" : 1
+  "apple/PersonaWatch/WatchPetView.swift": {
+    "directory-listing": {
+      "main": 1
     },
-    "file-read" : {
-      "main" : 2
+    "file-read": {
+      "main": 2
     },
-    "image-decode" : {
-      "main" : 1
+    "image-decode": {
+      "main": 1
     }
   },
-  "apple/PersonaWatchWidgets/PetComplicationView.swift" : {
-    "image-decode" : {
-      "main" : 1
+  "apple/PersonaWatchWidgets/PetComplicationView.swift": {
+    "image-decode": {
+      "main": 1
     }
   },
-  "apple/Shared/APIClient.swift" : {
-    "file-read" : {
-      "main" : 2
+  "apple/Shared/APIClient.swift": {
+    "file-read": {
+      "main": 2
     }
   },
-  "apple/Shared/ChatStore.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Shared/ExtensionSurfaceStore.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Shared/ExtensionSurfaceStore.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Shared/HomeWidgets/HomeSnapshotStore.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Shared/HomeWidgets/HomeSnapshotStore.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Shared/NativeStateMigration.swift": {
+    "keychain-read": {
+      "main": 1
     }
   },
-  "apple/Shared/NativeStateMigration.swift" : {
-    "keychain-read" : {
-      "main" : 1
+  "apple/Shared/PushCrypto.swift": {
+    "keychain-read": {
+      "main": 2
     }
   },
-  "apple/Shared/PushCrypto.swift" : {
-    "keychain-read" : {
-      "main" : 2
+  "apple/Shared/Recording/AllDaySnapshot.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Shared/Recording/AllDaySnapshot.swift" : {
-    "file-read" : {
-      "main" : 1
-    }
-  },
-  "apple/Shared/Recording/RecordingLibrary.swift" : {
-    "directory-listing" : {
-      "main" : 2
+  "apple/Shared/Recording/RecordingLibrary.swift": {
+    "directory-listing": {
+      "main": 2
     },
-    "file-read" : {
-      "main" : 2
+    "file-read": {
+      "main": 2
     }
   },
-  "apple/Shared/Recording/RecordingSegmentWriter.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Shared/Recording/RecordingSegmentWriter.swift": {
+    "file-read": {
+      "main": 1
     }
   },
-  "apple/Shared/WatchPetSnapshot.swift" : {
-    "file-read" : {
-      "main" : 1
+  "apple/Shared/WatchPetSnapshot.swift": {
+    "file-read": {
+      "main": 1
     }
   }
 }

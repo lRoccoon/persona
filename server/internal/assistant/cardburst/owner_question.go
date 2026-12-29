@@ -70,7 +70,7 @@ func (g *OwnerQuestionGate) Take(ix proto.Interaction) bool {
 			relation = ownerAskRelationOf(ring, ix, now)
 		}
 		if relation == ownerAskCheckLive() {
-			// Never hold the gate across the fleet lock. A concurrent
+			// Never hold the gate across the cards' lock. A concurrent
 			// replacement or cleanup invalidates this lookup.
 			remembered := ring.id
 			g.mu.Unlock()

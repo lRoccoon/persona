@@ -213,7 +213,7 @@ type SetupTracker struct {
 }
 
 // Unreachable is the conversations that refuse every message. It has its own leaf lock, so unlike the rest of the
-// tracker it may be used without the relay queue mutex, and under the fleet lock.
+// tracker it may be used without the relay queue mutex, and under the cards' lock.
 func (t *SetupTracker) Unreachable() *Unreachable { return &t.unreachable }
 
 // FoldsRefusalNotice reports whether a refusal for good with code refuses every later message to the same

@@ -8,9 +8,9 @@ import (
 )
 
 // InteractionSnapshot is the immutable, lock-free fact set for one interaction at
-// the moment its completion is decided. The root fleet owns the live pending
-// map and its locks; it builds a snapshot under fleet.mu and never hands the
-// live *pending across the boundary. A snapshot is a value: its maps are owned
+// the moment its completion is decided. cardbook owns the live
+// cards and their lock; it builds a snapshot under it and never hands a live
+// card across the boundary. A snapshot is a value: its maps are owned
 // copies, so mutating the source pending (or a map it shared) after capture
 // cannot change the transition computed from the snapshot.
 //
@@ -47,7 +47,7 @@ type InteractionSnapshot struct {
 }
 
 // InteractionFinish is the completion-specific state of one pending card. Build
-// it with NewInteractionFinish while fleet.mu is held. Answers is copied by
+// it with NewInteractionFinish while the cards' lock is held. Answers is copied by
 // NewInteractionSnapshot; the caller keeps ownership of its own map.
 type InteractionFinish struct {
 	expired        bool
@@ -124,7 +124,7 @@ func (s InteractionSnapshot) CreatedAt() time.Time { return s.createdAt }
 // resolved wire event, the optional dismiss resolution for an expired ask_user
 // question or a terminal's card that is put away, and whether the terminal's screen must be read again. The root
 // still performs task-plan escalation and all notifications/IO as side effects
-// outside the fleet lock.
+// outside the cards' lock.
 type InteractionCompletion struct {
 	resolved     assistantwire.FleetResolved
 	dismiss      *proto.Resolution

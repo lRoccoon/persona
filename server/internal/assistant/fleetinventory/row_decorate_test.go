@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,19 +22,14 @@ func TestCollectPendingCardsCountsAndLocks(t *testing.T) {
 	}
 	elsewhere := card("other")
 	elsewhere.MachineID = "m2"
-	pending := map[string]proto.Interaction{
-		"1": card("answer"),
-		"2": read("read"),
-		"3": card("both"), "4": read("both"),
-		"5": elsewhere,
+	var pending []fleetstate.ActiveCardView
+	for _, ix := range []proto.Interaction{card("answer"), read("read"), card("both"), read("both"), elsewhere} {
+		pending = append(pending, fleetstate.NewActiveCardView(ix, ix, time.Time{}, false, false, false, false, false, false, false, false, 0))
 	}
 	counts, toRead, fresh, waiting, asking := CollectPendingCards(
 		"m", "", "", "m", nil, pending,
 		func(proto.Interaction) bool { return false },
 		func(_, _, _ time.Time) bool { return false },
-		func(ix proto.Interaction) (proto.Interaction, proto.Interaction, time.Time) {
-			return ix, ix, time.Time{}
-		},
 	)
 	if want := map[string]int{"answer": 1, "read": 1, "both": 2}; !maps.Equal(counts, want) {
 		t.Errorf("counts = %v, want %v", counts, want)

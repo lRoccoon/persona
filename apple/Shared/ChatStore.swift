@@ -3,817 +3,86 @@ import Observation
 import os
 import PersonaWire
 
-/// One tool invocation with its result, as shown in a chat.
-nonisolated struct ToolCall: Identifiable, Hashable, Sendable {
-    var use: Item
-    var result: Item?
-    var images: [ImagePayload] = []
-    var results: [Item] = []
-    var agentStatus: String?
-    var toolViews: [ExtensionView] = []
-
-    var id: String { use.id }
-    var name: String { folded?.name ?? use.toolName ?? "tool" }
-    var input: JSONValue { folded?.input ?? use.toolInput ?? .object([:]) }
-    private var folded: (name: String, input: JSONValue)? {
-        HubNaming.foldedPersonaTool(use.toolName, input: use.toolInput)
-    }
-    var isRunning: Bool {
-        if let agentStatus { return !SubagentDelivery.isTerminal(agentStatus) }
-        return result == nil
-    }
-    var isError: Bool { agentStatus == "failed" || agentStatus == "error" || (result?.isError ?? false) }
-    /// What it came to, when the node said (`ToolOutcome`).
-    var outcome: ToolOutcome? { result?.outcome }
-    /// An error that is not the call being denied, refused or interrupted: what it ran failed. The red a row and its
-    /// chip turn; `isError` still says the model got an error back.
-    var failed: Bool { isError && !(outcome?.stopped ?? false) }
-}
-
-nonisolated extension ChatRow {
-    /// The item of a user input row, including image-only messages.
-    var userInput: Item? {
-        switch self {
-        case .user(let i): i
-        case .image(let i) where i.role == "user" && i.toolUseID == nil: i
-        default: nil
-        }
-    }
-
-    var isUserInput: Bool { userInput != nil }
-
-    /// The item of an assistant answer row (words or HTML page, matching `ItemKind.answerKinds`, #41874).
-    var answerItem: Item? {
-        switch self {
-        case .assistant(let i), .page(let i): i
-        default: nil
-        }
-    }
-
-    var isAnswer: Bool { answerItem != nil }
-
-    /// The transcript items the row was built from.
-    var items: [Item] {
-        switch self {
-        case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .page(let i), .recap(let i), .backgroundFold(let i): [i]
-        case .tools(let steps): steps.flatMap { step in
-            switch step {
-            case .call(let call): [call.use] + [call.result].compactMap { $0 }
-            case .thought(let i), .folded(let i), .planResult(let i): [i]
-            }
-        }
-        }
-    }
-}
-
-nonisolated enum ChatRow: Identifiable, Hashable, Sendable {
-    case user(Item)
-    case assistant(Item)
-    case thinking(Item)
-    case tools([ToolStep])
-    case notice(Item)
-    case image(Item)
-    /// An HTML page the reply shows (`Item.visualization`, #41217): part of the answer, never of the work.
-    case page(Item)
-    case recap(Item)
-    /// A server-side cross-turn background fold placeholder (`Item.fold.scope == "background"`): one compact row
-    /// between exchanges, expanded on demand.
-    case backgroundFold(Item)
-
-    /// An answer or a notice that may be a model API error (`APIErrorInfo` decides).
-    var errorCandidate: Item? {
-        switch self {
-        case .assistant(let i), .notice(let i): i
-        default: nil
-        }
-    }
-
-    var id: String {
-        switch self {
-        case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .page(let i), .recap(let i), .backgroundFold(let i): i.id
-        case .tools(let steps): "tools-" + (steps.first?.id ?? "")
-        }
-    }
-}
-
-nonisolated extension ChatRow {
-    var firstTS: Date? {
-        switch self {
-        case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .page(let i), .recap(let i): i.ts
-        case .backgroundFold(let i): i.ts
-        case .tools(let steps): steps.lazy.compactMap(\.firstTS).first
-        }
-    }
-    var lastTS: Date? {
-        switch self {
-        case .user(let i), .assistant(let i), .thinking(let i), .notice(let i), .image(let i), .page(let i), .recap(let i): i.ts
-        case .backgroundFold(let i): i.fold?.until ?? i.ts
-        case .tools(let steps): steps.reversed().lazy.compactMap(\.lastTS).first
-        }
-    }
-}
-
-/// A step inside a run of tool activity: a call, a thought between calls, or a run of them the page left out
-/// (`Item.fold`, fetched when the work line is opened).
-nonisolated enum ToolStep: Identifiable, Hashable, Sendable {
-    case call(ToolCall)
-    case thought(Item)
-    case folded(Item)
-    /// A plan result whose tool call is outside the loaded work. It has no visible tool row.
-    case planResult(Item)
-
-    var id: String {
-        switch self {
-        case .call(let c): c.id
-        case .thought(let i), .folded(let i), .planResult(let i): i.id
-        }
-    }
-    var firstTS: Date? {
-        switch self {
-        case .call(let c): c.use.ts
-        case .thought(let i), .folded(let i), .planResult(let i): i.ts
-        }
-    }
-    var lastTS: Date? {
-        switch self {
-        case .call(let c): c.result?.ts ?? c.use.ts
-        case .thought(let i), .planResult(let i): i.ts
-        case .folded(let i): i.fold?.until ?? i.ts
-        }
-    }
-    /// Tool calls and thoughts in it (a fold counts what it stands for).
-    var tools: Int {
-        switch self {
-        case .call: 1
-        case .thought, .planResult: 0
-        case .folded(let i): i.fold?.tools ?? 0
-        }
-    }
-    var thoughts: Int {
-        switch self {
-        case .call, .planResult: 0
-        case .thought: 1
-        case .folded(let i): i.fold?.thoughts ?? 0
-        }
-    }
-}
-
-/// One exchange: what the user said (including messages queued while the agent worked), everything the agent did,
-/// and its final answer. Finished turns render as messages → one folded "process" row → the answer.
-nonisolated struct Turn: Identifiable, Hashable, Sendable {
-    var id: String
-    var users: [ChatRow] = []
-    var process: [ChatRow] = []
-    var answer: ChatRow?
-    var trailing: [ChatRow] = [] // notices that belong to the turn (e.g. "interrupted")
-    /// The background task that woke the idle agent for this exchange (its notice, or a subagent's report): the row it
-    /// opens with. Empty when a message opened it.
-    var wakes: [Item] = []
-    /// Automated inputs this turn took in while the owner's request was unanswered (#38608): they open no round.
-    var continued: Set<String> = []
-    /// Everything the agent did in arrival order, answer included.
-    var steps: [ChatRow] = []
-    /// Messages and steps in arrival order (how the running turn is shown: input sent mid-turn stays where it was sent).
-    var ordered: [ChatRow] = []
-
-    /// From the first message to the last thing the agent did ("Worked 5 min 12 s").
-    var startedAt: Date? { (users + steps).lazy.compactMap(\.firstTS).first }
-    var endedAt: Date? { (steps + trailing).reversed().lazy.compactMap(\.lastTS).first }
-
-    var toolCount: Int {
-        process.reduce(0) { n, r in
-            if case .tools(let steps) = r { return n + steps.reduce(0) { $0 + $1.tools } }
-            return n
-        }
-    }
-    var thoughtCount: Int {
-        process.reduce(0) { n, r in
-            switch r {
-            case .thinking: return n + 1
-            case .tools(let steps): return n + steps.reduce(0) { $0 + $1.thoughts }
-            default: return n
-            }
-        }
-    }
-    var interimCount: Int { process.filter { if case .assistant = $0 { true } else { false } }.count }
-}
-
-nonisolated enum SubagentDelivery {
-    static func isTerminal(_ status: String?) -> Bool {
-        switch status {
-        case "completed", "failed", "error", "killed", "stopped": true
-        default: false
-        }
-    }
-
-    static func isReceipt(_ item: Item) -> Bool {
-        if let task = item.task, task.kind == "agent" {
-            guard task.status == "running" || task.status == "waiting", task.detail == nil else { return false }
-        }
-        let text = item.text ?? ""
-        return text.hasPrefix("Async agent launched successfully") || text.contains("moved to the background (ID:")
-    }
-
-    static func isWake(_ row: ChatRow) -> Bool {
-        guard case .notice(let item) = row else { return false }
-        return item.kind == .toolResult && item.task?.kind == "agent" && item.wake == true
-    }
-}
-
-/// Background tasks and the calls that started them: a notice names its call by tool_use_id, or only by the task id
-/// the call's result announced ("running in background with ID: …", "Monitor started (task …"). Built with the
-/// rows; a call outside the loaded items is simply not found.
-nonisolated struct TaskIndex: Equatable, Sendable {
-    /// A call's notices, oldest first, by the call's tool_use_id.
-    var notes: [String: [TaskNote]] = [:]
-    var reports: [String: [Item]] = [:]
-    var agentStatuses: [String: String] = [:]
-    /// The call a notice came from (notice item id → tool_use_id).
-    var calls: [String: String] = [:]
-    /// Calls whose result says they went to the background (they may not have reported back yet).
-    var started: Set<String> = []
-    /// What each of those calls was: its description, and when it started.
-    var descriptions: [String: String] = [:]
-    var startedAt: [String: Date] = [:]
-    /// Every call in the lines, and those whose result is in (`Subagent.running(in:)`).
-    var asked: Set<String> = []
-    var answered: Set<String> = []
-
-    /// A subagent's id only after "agentId:", as the node reads it: Claude Code 2.1.319's receipt opens with "including the
-    /// agentId below", and "below" taken for the id left its notice without its card (#6381).
-    nonisolated(unsafe) private static let launched = /(?:(?:running in background with ID|Monitor started \(task|moved to the background \(ID):?|agentId:)\s*([A-Za-z0-9_-]+)/
-
-    static func build(_ items: [Item]) -> TaskIndex {
-        var x = TaskIndex()
-        var byTask: [String: String] = [:]
-        var uses: [String: Item] = [:]
-        for it in items {
-            switch it.kind {
-            case .toolUse:
-                if let id = it.toolUseID { uses[id] = it; x.asked.insert(id) }
-            case .toolResult:
-                if let id = it.toolUseID { x.answered.insert(id) }
-                if let id = it.toolUseID, let note = it.task, note.kind == "agent" {
-                    x.agentStatuses[id] = note.status ?? ""
-                    x.notes[id, default: []].append(note)
-                    x.calls[it.id] = id
-                    if !SubagentDelivery.isReceipt(it), !(it.text ?? "").isEmpty {
-                        x.reports[id, default: []].append(it)
-                    }
-                    if let task = note.taskID { byTask[task] = id }
-                }
-                if it.task?.kind == "agent", !SubagentDelivery.isReceipt(it) { continue }
-                guard let id = it.toolUseID, let text = it.text, text.contains("background") || text.contains("Monitor started") || text.contains("agentId"),
-                      let m = text.firstMatch(of: launched) else { continue }
-                // A subagent that ran to its end says its agentId under its report too (to go on with SendMessage):
-                // only its launch receipt means it went to the background (#5602: every finished one read as such).
-                if let use = uses[id], use.toolName == "Agent" || use.toolName == "Task",
-                   !text.contains("Async agent launched"), !text.contains("moved to the background"), use.toolInput?["run_in_background"]?.bool != true {
-                    continue
-                }
-                byTask[String(m.1)] = id
-                x.started.insert(id)
-                if let use = uses[id] {
-                    x.descriptions[id] = use.toolInput?["description"]?.string
-                    x.startedAt[id] = use.ts
-                }
-            case .notice:
-                guard let n = it.task, let call = n.toolUseID ?? n.taskID.flatMap({ byTask[$0] }) else { continue }
-                x.notes[call, default: []].append(n)
-                x.calls[it.id] = call
-                if n.kind == "agent", n.status != "event", x.agentStatuses[call] != nil {
-                    x.agentStatuses[call] = n.status ?? ""
-                }
-                if n.kind == "agent", n.status != "event", n.detail?.isEmpty == false {
-                    var report = it
-                    report.kind = .toolResult
-                    report.role = "user"
-                    report.toolUseID = call
-                    report.text = n.detail
-                    report.fullSize = nil
-                    report.isError = n.failed || n.status == "error"
-                    x.reports[call, default: []].append(report)
-                }
-                if x.descriptions[call] == nil, let use = uses[call] {
-                    x.descriptions[call] = use.toolInput?["description"]?.string
-                    x.startedAt[call] = use.ts
-                }
-            default: break
-            }
-        }
-        return x
-    }
-}
-
-/// Rows grouped for display: turns, plus standalone rows (recaps, compaction notices) between them.
-nonisolated enum ChatBlock: Identifiable, Hashable, Sendable {
-    case turn(Turn)
-    case row(ChatRow)
-
-    var id: String {
-        switch self {
-        case .turn(let t): "turn-" + t.id
-        case .row(let r): r.id
-        }
-    }
-
-    /// An input Persona or another conversation wrote, or a wake, rather than the owner's own words (the hub's
-    /// `isAutomatedRoundInput`). An owner quote, a subscription or a user-level supervision counts as the owner's.
-    static func isAutomatedInput(_ item: Item) -> Bool {
-        if item.wake == true { return true }
-        guard item.role == "user", item.kind == .text else { return false }
-        if MessageSource.hasOwnerRequestContext(item.text ?? "") { return false }
-        let injected = Injected.of(item)
-        if injected?.level == "user" { return false }
-        let source = MessageSource.of(item)
-        if source?.ownerVisible == true { return false }
-        if injected != nil { return true }
-        return source.map { MessageSource.automatedKinds.contains($0.kind) } ?? false
-    }
-
-    /// Inputs and wakes written after the runtime recorded that the turn was over. The record itself is never a row.
-    static func inputsAfterTurnEnd(_ items: [Item]) -> Set<String> {
-        var out: Set<String> = []
-        var ended = false
-        for item in items {
-            if item.kind == .turnDuration {
-                ended = true
-            } else if ended, item.isUserInput || item.wake == true {
-                out.insert(item.id)
-                ended = false
-            }
-        }
-        return out
-    }
-
-    /// Whether the automated input opening `rest` arrived while the owner's turn (`own`, since the owner's input) was
-    /// still working: tools called, no closing record and no final answer yet (#38608). The turn then goes on and the
-    /// answer that follows is the owner's. A stretch that closes quietly and writes nothing after it stands alone.
-    private static func continuesOwnerTurn(_ own: ArraySlice<ChatRow>, trailing: [ChatRow], rest: ArraySlice<ChatRow>) -> Bool {
-        guard trailing.isEmpty, let opening = rest.first else { return false }
-        var items: [Item] = []
-        for row in own {
-            if case .notice(let item) = row, item.compact != nil { return false }
-            items += row.items
-        }
-        guard items.contains(where: { $0.kind == .toolUse || $0.kind == .fold }),
-              Supervision.lastFormalReply(items) == nil else { return false }
-        let entry = opening.userInput?.entry
-        let stretch = [opening] + rest.dropFirst().prefix { row in
-            if case .backgroundFold = row { return false }
-            if case .notice(let item) = row { return item.wake != true }
-            guard let input = row.userInput, input.entry != entry else { return true }
-            return input.queued == true && isAutomatedInput(input)
-        }
-        let after = stretch.flatMap(\.items)
-        let results = after.reduce(into: [String: Item]()) { out, item in
-            if item.kind == .toolResult, let id = item.toolUseID { out[id] = item }
-        }
-        guard let closed = Supervision.quietClose(after, results: results) else { return true }
-        guard let reply = Supervision.lastFormalReply(after) else { return false }
-        return (reply.seq, reply.part) > (closed.seq, closed.part)
-    }
-
-    /// Whether an adjacent pair belongs to one transcript input record. The server and Android use this before
-    /// client IDs or entry prefixes can join multipart text and image rows.
-    private static func sameTurnInputRecord(_ previous: Item, _ candidate: Item) -> Bool {
-        guard isTurnInput(previous), isTurnInput(candidate) else { return false }
-        let previousPrefix = turnInputPrefix(previous)
-        let candidatePrefix = turnInputPrefix(candidate)
-        if previous.seq > 0 && candidate.seq > 0 {
-            guard previous.seq == candidate.seq else { return false }
-            return previousPrefix.isEmpty || candidatePrefix.isEmpty || previousPrefix == candidatePrefix
-        }
-        return previous.seq == 0 && candidate.seq == 0 &&
-            !previousPrefix.isEmpty && previousPrefix == candidatePrefix && previous.id != candidate.id
-    }
-
-    private static func turnInputPrefix(_ item: Item) -> String {
-        let id = item.id
-        guard let separator = id.lastIndex(of: "#"), separator > id.startIndex else { return "" }
-        return String(id[..<separator])
-    }
-
-    private static func isTurnInput(_ item: Item) -> Bool {
-        item.role == "user" && item.queued != true && item.toolUseID == nil &&
-            (item.kind == .text || item.kind == .image)
-    }
-
-    /// Multipart compatibility after record boundaries match. A tagged send can only be continued by a plain image;
-    /// a later text send starts a separate message even when its entry prefix is shared.
-    private static func sameTurnInputGroupMember(
-        groupClientID: String,
-        groupSource: MessageSource?,
-        groupRelayID: String,
-        groupHasNonImage: Bool,
-        candidate: Item,
-    ) -> Bool {
-        let candidateClientID = candidate.clientMsgID ?? ""
-        let candidateSource = MessageSource.of(candidate)
-        let candidateRelayID = MessageSource.relayID(candidate)
-
-        switch true {
-        case !groupClientID.isEmpty && !candidateClientID.isEmpty:
-            guard groupClientID == candidateClientID else { return false }
-        case !groupClientID.isEmpty && candidateClientID.isEmpty:
-            guard candidate.kind == .image, candidateSource == nil, candidateRelayID.isEmpty else { return false }
-        case groupClientID.isEmpty && !candidateClientID.isEmpty:
-            guard !groupHasNonImage, groupSource == nil, groupRelayID.isEmpty else { return false }
-        default:
-            break
-        }
-
-        if !groupRelayID.isEmpty && !candidateRelayID.isEmpty {
-            guard groupRelayID == candidateRelayID else { return false }
-        } else if groupClientID.isEmpty && candidateClientID.isEmpty {
-            if !groupRelayID.isEmpty, candidate.kind != .image { return false }
-            if !candidateRelayID.isEmpty, groupHasNonImage { return false }
-        }
-
-        // Two present sources must agree: matching provenance continues the record, a different source starts a new
-        // message. This precedes the client-id and image-only fallbacks, matching the server and Android ordering.
-        if let groupSource, let candidateSource { return groupSource == candidateSource }
-        if !groupClientID.isEmpty || !candidateClientID.isEmpty { return true }
-        if let groupSource { return candidate.kind == .image }
-        if let candidateSource { return !groupHasNonImage }
-        return true
-    }
-
-    /// `ended`: the inputs written after a turn's closing record (`inputsAfterTurnEnd`).
-    static func build(_ rows: [ChatRow], ended: Set<String> = []) -> [ChatBlock] {
-        var blocks: [ChatBlock] = []
-        var current: Turn?
-        // Where the owner's latest input opened in `current.ordered`; nil when the exchange is not the owner's.
-        var ownerStart: Int?
-        // Server-compatible multipart identity for the owner input currently opening the turn.
-        var ownerGroupStarted = false
-        var ownerGroupClientID = ""
-        var ownerGroupSource: MessageSource?
-        var ownerGroupRelayID = ""
-        var ownerGroupHasNonImage = false
-        // A Persona-written input's image/text blocks share one transcript entry even when an image carries no source.
-        var automatedEntry: String?
-
-        func resetOwnerGroup() {
-            ownerGroupStarted = false
-            ownerGroupClientID = ""
-            ownerGroupSource = nil
-            ownerGroupRelayID = ""
-            ownerGroupHasNonImage = false
-            automatedEntry = nil
-        }
-
-        func startOwnerGroup(_ item: Item) {
-            ownerGroupStarted = true
-            ownerGroupClientID = item.clientMsgID ?? ""
-            ownerGroupSource = MessageSource.of(item)
-            ownerGroupRelayID = MessageSource.relayID(item)
-            ownerGroupHasNonImage = item.kind != .image
-        }
-
-        func updateOwnerGroup(_ item: Item) {
-            if ownerGroupClientID.isEmpty, let clientID = item.clientMsgID, !clientID.isEmpty {
-                ownerGroupClientID = clientID
-            }
-            if ownerGroupSource == nil { ownerGroupSource = MessageSource.of(item) }
-            if ownerGroupRelayID.isEmpty { ownerGroupRelayID = MessageSource.relayID(item) }
-            if item.kind != .image { ownerGroupHasNonImage = true }
-        }
-
-        func close() {
-            ownerStart = nil
-            resetOwnerGroup()
-            guard var t = current else { return }
-            // The answer is the last thing the assistant said; everything before it is process.
-            // Prefer the last text reply when a reply has companion pages, falling back to a page-only answer (#41874).
-            // (Steps after the final words, rare trailing tool calls, stay in the process.)
-            t.steps = t.process
-            if let i = t.process.lastIndex(where: { if case .assistant = $0 { true } else { false } })
-                ?? t.process.lastIndex(where: \.isAnswer) {
-                t.answer = t.process.remove(at: i)
-            }
-            blocks.append(.turn(t))
-            current = nil
-        }
-
-        var messageEntry: String?
-        // Persists across recap/continuation blocks until the next actual input, not merely until `close`.
-        var supervisionRound = false
-        for (n, row) in rows.enumerated() {
-            if let item = row.userInput {
-                let sameEntry = current?.ordered.last?.isUserInput == true && item.entry == messageEntry
-                let supervision = Injected.of(item)?.isSupervision == true
-                let automated = isAutomatedInput(item)
-                let sameAutomatedEntry = sameEntry && (automated || automatedEntry == item.entry)
-                let ownerRecord = !automated && item.queued != true && !sameAutomatedEntry
-                let previousUserInput = current?.ordered.last?.userInput
-                let previousIsOwnerRecord = previousUserInput.map {
-                    !isAutomatedInput($0) && $0.queued != true
-                } ?? false
-                let sameOwnerGroup = ownerRecord && ownerGroupStarted && previousIsOwnerRecord &&
-                    (previousUserInput.map { previous in
-                        sameTurnInputRecord(previous, item) &&
-                            sameTurnInputGroupMember(
-                                groupClientID: ownerGroupClientID,
-                                groupSource: ownerGroupSource,
-                                groupRelayID: ownerGroupRelayID,
-                                groupHasNonImage: ownerGroupHasNonImage,
-                                candidate: item,
-                            )
-                    } ?? false)
-                if automated, !sameEntry, !ended.contains(item.id), let turn = current, let start = ownerStart,
-                   continuesOwnerTurn(turn.ordered[start...], trailing: turn.trailing, rest: rows[n...]) {
-                    current!.users.append(row)
-                    current!.ordered.append(row)
-                    current!.continued.insert(item.id)
-                    messageEntry = item.entry
-                    automatedEntry = item.entry
-                    continue
-                }
-                if current != nil,
-                   sameAutomatedEntry || sameOwnerGroup ||
-                   (item.queued == true && !supervision && !supervisionRound) {
-                    if !sameOwnerGroup, !sameEntry, !automated { ownerStart = current!.ordered.count }
-                    current!.users.append(row)
-                    current!.ordered.append(row)
-                    if ownerRecord {
-                        updateOwnerGroup(item)
-                    } else if item.queued == true && !automated {
-                        resetOwnerGroup()
-                    } else if sameAutomatedEntry {
-                        automatedEntry = item.entry
-                    }
-                } else {
-                    close()
-                    current = Turn(id: row.id, users: [row], ordered: [row])
-                    ownerStart = automated ? nil : 0
-                    if ownerRecord { startOwnerGroup(item) } else { resetOwnerGroup() }
-                    if automated { automatedEntry = item.entry }
-                }
-                if !sameEntry { supervisionRound = supervision }
-                messageEntry = item.entry
-                continue
-            }
-            switch row {
-            case .recap:
-                close()
-                blocks.append(.row(row))
-            case .backgroundFold:
-                close()
-                blocks.append(.row(row))
-            case .notice(let item):
-                // A model switch (#26534) closes the prior exchange so it never folds into the previous turn's work;
-                // it draws nothing of its own and marks the next reply (`ModelChanges.markReplyModels`).
-                if item.isModelSwitch {
-                    close()
-                    blocks.append(.row(row))
-                } else if item.modelRefusal != nil {
-                    // An upstream refusal (#4489): a line of its own after the exchange, never folded into the work row.
-                    if current == nil { current = Turn(id: row.id) }
-                    current!.trailing.append(row)
-                } else if item.wake == true {
-                    // A background task woke the idle agent: the turn before it was over, and the last words of that
-                    // turn stay its answer. The work it woke is an exchange of its own that opens with the notice,
-                    // where a message would be (#9140: kept in the exchange before it, each woken turn's last words
-                    // took the answer's place and the real answer folded into the work). After a recap it follows
-                    // the recap. A wake inside the owner's still unanswered turn stays in it (#38608).
-                    if !ended.contains(item.id), let turn = current, let start = ownerStart,
-                       continuesOwnerTurn(turn.ordered[start...], trailing: turn.trailing, rest: rows[n...]) {
-                        current!.process.append(row)
-                        current!.ordered.append(row)
-                        current!.wakes.append(item)
-                    } else {
-                        close()
-                        current = Turn(id: row.id, process: [row], wakes: [item], ordered: [row])
-                    }
-                } else if current == nil {
-                    // e.g. a background command finishing after a recap: part of the (next) work, never its own line.
-                    current = Turn(id: row.id)
-                    current!.process.append(row)
-                    current!.ordered.append(row)
-                } else if item.task == nil, (item.text ?? "").contains("中断") { // i18n-ignore: matches the hub's notice
-                    current!.trailing.append(row)
-                } else {
-                    current!.process.append(row)
-                    current!.ordered.append(row)
-                }
-            default:
-                if current == nil { current = Turn(id: row.id) }
-                current!.process.append(row)
-                current!.ordered.append(row)
-            }
-        }
-        close()
-        return blocks
-    }
-}
-
-/// One lazily loaded range of a server-side background fold (`fold.scope == "background"`), kept in session memory
-/// by `fold.id` and never written to the persistent chat cache.
-nonisolated struct ExpandedBackgroundFold: Equatable, Sendable {
-    var items: [Item]
-    var more: Bool
-    var nextFrom: Int?
-}
-
-nonisolated enum BackgroundFoldLoadState: Equatable, Sendable {
-    case loading
-    case failed(String)
-    case loaded(ExpandedBackgroundFold)
-}
-
-/// Where a batch of items sits in the transcript (the hub's `history` / `from_seq` / `to_seq` / `committed_to_seq`; nil from older hubs).
-nonisolated struct ItemSpan: Sendable, Equatable {
-    /// The version of the transcript file; another one means it was replaced and its seqs started over.
-    var history: String?
-    /// The seq the batch continues from (catch-up, live pushes, after_seq pages); nil for pages from the end.
-    var from: Int?
-    /// The last line the batch accounts for: lines without items count, so it is often past its last item.
-    var to: Int?
-    /// Stable persisted watermark when a live synthetic projection inflated `to` past durable history; nil means `to` is committed.
-    var committedToSeq: Int? = nil
-    var clearFloorSeq: Int? = nil
-}
-
-nonisolated extension Item {
-    /// The transcript entry, shared by all of one input's text and image blocks.
-    var entry: String { String(id.prefix { $0 != "#" }) }
-
-    var isUserInput: Bool { role == "user" && (kind == .text || (kind == .image && toolUseID == nil)) }
-
-    /// The block within its transcript line (ids end in "#<n>").
-    var part: Int { Self.part(of: id) }
-
-    static func part(of id: String) -> Int {
-        guard let hash = id.lastIndex(of: "#") else { return 0 }
-        return Int(id[id.index(after: hash)...]) ?? 0
-    }
-
-    /// Work a fold may stand for: tool calls, their results and images, thoughts, narration text, work folds. A
-    /// server background fold (`scope == "background"`) is a cross-turn summary, never work of one turn.
-    var isWork: Bool {
-        switch kind {
-        case .thinking, .toolUse, .toolResult: true
-        case .fold: fold?.isBackground != true
-        // Only a fold's range distinguishes narration from a final assistant answer.
-        case .text: role == "assistant"
-        case .image: toolUseID != nil
-        default: false
-        }
-    }
-
-    var foldStartSeq: Int { fold?.retainedFromSeq ?? seq }
-    var foldRequestID: String { "\(foldStartSeq)/\(fold?.throughID ?? "")" }
-
-    /// This fold's range holds `other` (by line, then block).
-    func folds(_ other: Item) -> Bool {
-        guard let f = fold else { return false }
-        return (other.seq, other.part) >= (seq, part) && (other.seq, other.part) <= (f.throughSeq, Self.part(of: f.throughID))
-    }
-}
-
-nonisolated extension Fold {
-    var endPosition: (Int, Int) { (throughSeq, Item.part(of: throughID)) }
-}
-
-/// Transcript items and live state of one session, shared by every view showing it.
-/// Pre-derived latest computer tool invocation from `ChatStore`'s async `blocks` pipeline so view bodies never scan
-/// `store.items` (P4/P5, #48751).
-nonisolated struct ChatComputerCall: Hashable, Sendable {
-    var toolName: String
-    var toolInput: JSONValue
-    var toolUseID: String
-    var running: Bool
-    /// Deterministic timestamp from the transcript (`result.ts ?? use.ts`); `nil` when neither carries a timestamp so
-    /// equality stays stable across rebuilds.
-    var at: Date?
-
-    static func isCuaTool(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return lower.hasPrefix("mcp__cua") || lower.contains("cua-driver") || lower.contains("cua_driver")
-    }
-
-    static func isComputerTool(_ name: String) -> Bool {
-        let base = HubNaming.baseToolName(name)
-        return base == "computer_run" || base == "computer_state" || isCuaTool(name)
-    }
-
-    static func latest(in items: [Item], window: Int = 300) -> ChatComputerCall? {
-        var resultAt: [String: Date] = [:]
-        for item in items.suffix(window).reversed() {
-            if item.kind == .toolResult, let id = item.toolUseID {
-                resultAt[id] = item.ts ?? .distantPast
-            }
-            guard item.kind == .toolUse, let name = item.toolName, isComputerTool(name), let id = item.toolUseID else { continue }
-            let done = resultAt[id]
-            return ChatComputerCall(
-                toolName: name,
-                toolInput: item.toolInput ?? .object([:]),
-                toolUseID: id,
-                running: done == nil,
-                at: done ?? item.ts
-            )
-        }
-        return nil
-    }
-}
-
-/// Derived read-only transcript metadata published alongside `blocks` in `ChatStore`'s async rebuild pipeline.
-nonisolated struct ChatStoreDerived: Equatable, Sendable {
-    var latestComputerCall: ChatComputerCall? = nil
-    var workflowFoldIndex: WorkflowFoldIndex = .empty
-    var latestPlanSource: ChatPlan.Latest = .transcript(nil)
-
-    static let empty = ChatStoreDerived()
-
-    static func build(_ items: [Item]) -> ChatStoreDerived {
-        ChatStoreDerived(
-            latestComputerCall: ChatComputerCall.latest(in: items),
-            workflowFoldIndex: WorkflowFoldIndex.build(items),
-            latestPlanSource: ChatPlan.newest(in: items)
-        )
-    }
-}
 
 @Observable
 final class ChatStore {
     let key: SessionKey
-    @ObservationIgnored private let cacheFolder: URL?
+    @ObservationIgnored let cacheFolder: URL?
     #if DEBUG
     @ObservationIgnored var initialContinuitySnapshot: NativeContinuitySnapshot?
     @ObservationIgnored var continuityShadowEnabled = true
     #endif
-    private(set) var items: [Item] = []
-    private(set) var rows: [ChatRow] = []
-    private(set) var blocks: [ChatBlock] = []
+    var items: [Item] = []
+    var rows: [ChatRow] = []
+    var blocks: [ChatBlock] = []
     /// Every image in the conversation (the viewer pages through them), rebuilt with `blocks`: a view that derived it
     /// from `items` in its body redrew on every item.
-    private(set) var images: [ImagePayload] = []
+    var images: [ImagePayload] = []
     /// Background tasks and their calls (`TaskIndex`), rebuilt with `blocks`.
-    private(set) var tasks = TaskIndex()
+    var tasks = TaskIndex()
     /// Latest computer tool call in the trailing window, derived in `blocks` pipeline so `ChatView.body` never scans `items`.
-    private(set) var latestComputerCall: ChatComputerCall?
+    var latestComputerCall: ChatComputerCall?
     /// Fold items and present tool-use IDs, derived incrementally in `blocks` pipeline for workflow-call unfolding.
-    private(set) var workflowFoldIndex = WorkflowFoldIndex.empty
+    var workflowFoldIndex = WorkflowFoldIndex.empty
     /// Newest plan source, derived incrementally in `blocks` pipeline so `ChatView.latestPlan` never scans `items` or mutates scratch.
-    private(set) var latestPlanSource: ChatPlan.Latest = .transcript(nil)
+    var latestPlanSource: ChatPlan.Latest = .transcript(nil)
     /// Resolved newest plan (`latestPlanSource` combined with synced `sessionChecklist`), derived once per change
     /// so `ChatView.body` never re-maps checklist items during streaming or scroll-driven redraws (#48751).
-    private(set) var latestPlan: ChatPlan?
-    @ObservationIgnored private var sessionChecklist: SessionChecklist?
+    var latestPlan: ChatPlan?
+    @ObservationIgnored var sessionChecklist: SessionChecklist?
     /// Bumped when the items start over (another history, or the latest page replacing what was here): a frozen view
     /// of the old items (`ChatView.Frozen`) means nothing any more.
-    private(set) var resets = 0
+    var resets = 0
     /// The latest user text prompt's id, updated when `items` changes so view bodies never scan `items` (P4).
-    private(set) var lastPromptID: String?
+    var lastPromptID: String?
     /// The latest indexed user input's entry id (matching `EdgeScrubState.marks`), updated when `items` changes.
-    private(set) var latestIndexedInputID: String?
+    var latestIndexedInputID: String?
     /// True while a history-switch reload is in flight and the previous visible items remain on screen.
-    private(set) var isReloadingHistory = false
+    var isReloadingHistory = false
     /// Bumped whenever `blocks` is rebuilt: views key derived data (the chat's lines) on it instead of diffing blocks.
-    @ObservationIgnored private(set) var version = 0
+    @ObservationIgnored var version = 0
     @ObservationIgnored lazy var directionClear = DirectionClearAction()
-    private(set) var clearFloorSeq: Int?
-    private(set) var clearGeneration = 0
-    @ObservationIgnored private var retiredClearHistory: String?
-    @ObservationIgnored private var acceptedClearEpoch: Int?
-    private(set) var showingEarlierHistory = false
-    private(set) var earlierBefore: Int?
-    private(set) var hasMore = false
-    private(set) var loadedOnce = false
+    var clearFloorSeq: Int?
+    var clearGeneration = 0
+    @ObservationIgnored var retiredClearHistory: String?
+    @ObservationIgnored var acceptedClearEpoch: Int?
+    var showingEarlierHistory = false
+    var earlierBefore: Int?
+    var hasMore = false
+    var loadedOnce = false
     /// `blocks` (so the chat's lines) are built from items that include the first backlog. `loadedOnce` turns true as
     /// the backlog merges, before its lines are built (`scheduleRebuild` builds off the main actor): what is looked up
     /// in the lines on screen waits for this one. A cold start with the chat cached gave up on the saved reading place
     /// while the lines were still the cache's last two turns (#597).
-    private(set) var backlogBuilt = false
+    var backlogBuilt = false
     var screen: String = ""
     /// Text of the assistant message being generated (headless sessions stream it token by token), or what of an
     /// agent's live message its newest items do not hold yet (`agentStreamed`). Set through `showLive`, which a clear's
     /// fallback watches.
-    private(set) var liveText: String = ""
+    var liveText: String = ""
     /// Quiet reply indicators observe the start and end of a stream without observing each delta.
-    private(set) var hasLiveText = false
+    var hasLiveText = false
     /// The stream of `liveText` is over (a clear came) and it only waits for its transcript line: drawn whole at once,
     /// no longer revealed a few characters a frame (`StreamReveal`, #6651).
-    private(set) var liveDone = false
+    var liveDone = false
     /// A clear's fallback is tied to this revision. A new delta invalidates it even if the displayed words stay the same.
-    @ObservationIgnored private var liveStamp = 0
+    @ObservationIgnored var liveStamp = 0
     /// The newest line when the live text began: its copy is written after it, so lines up to this one are not.
-    @ObservationIgnored private var liveSince = 0
+    @ObservationIgnored var liveSince = 0
     /// The live text is an agent's (its last delta came through `agentStreamed`): a chat of it draws it under the
     /// newest items, as the main chat draws the assistant's, matched against the transcript (`LiveText`).
-    private(set) var liveIsAgents = false
+    var liveIsAgents = false
     /// An agent's live message as its last delta brought it (docs/integrations/claude-integration.md "Live replies
     /// (MessageDisplay)"), "" for none: never drawn as it is, only what of it the newest items lack (`liveText`).
-    @ObservationIgnored private(set) var agentLive = ""
+    @ObservationIgnored var agentLive = ""
     /// What an agent's live text should be changed while a rebuild was on its way: worked out again when the rebuild
     /// publishes the rows, so words leave the live copy in the same pass their row comes (no gap, no double).
-    @ObservationIgnored private var agentLiveDue = false
+    @ObservationIgnored var agentLiveDue = false
     /// Where the latest page from the end begins (line, block): what is before it came with older pages, which an
     /// agent's live text is never checked against. Nil: all of it (a cached chat, an older hub's batches).
-    @ObservationIgnored private var newestFrom: (Int, Int)?
+    @ObservationIgnored var newestFrom: (Int, Int)?
     /// The accepted transcript item whose row will replace the live copy when the rebuild publishes it.
-    @ObservationIgnored private var liveEnds: String?
+    @ObservationIgnored var liveEnds: String?
     var screenStatus: SessionStatus = .unknown
     var screenUpdatedAt: Date?
     var error: String? {
@@ -837,24 +106,24 @@ final class ChatStore {
 
     /// True only after an authoritative non-fallback newest tail page or backlog has committed.
     /// Never set by disk cache, degraded fallback snapshots, or single incremental WebSocket pushes.
-    private(set) var anchored = false
+    var anchored = false
     /// Session-memory expansion of server background folds keyed by `fold.id` (never written to the chat cache).
-    private(set) var backgroundFoldStates: [String: BackgroundFoldLoadState] = [:]
+    var backgroundFoldStates: [String: BackgroundFoldLoadState] = [:]
     /// Session-memory authoritative timeline display metadata keyed by `TimelineEntryMeta.id` (never cached on disk).
-    private(set) var timelineEntries: [TimelineEntryMeta] = []
-    private(set) var timelineEntriesVersion = 0
+    var timelineEntries: [TimelineEntryMeta] = []
+    var timelineEntriesVersion = 0
     /// Snapshot of transcript window flags matching the currently published `blocks`.
-    private(set) var blocksWindow = BlocksWindowSnapshot()
+    var blocksWindow = BlocksWindowSnapshot()
     /// True when the latest committed page was a degraded fallback snapshot (`fallback == true`).
-    private(set) var partial = false
+    var partial = false
     /// Optional detail line for the pinned `/items` error banner when distinct from the classified headline.
-    private(set) var pageError: String?
+    var pageError: String?
     /// Classified `/items` load failure shown in the pinned banner while empty or unanchored.
-    private(set) var pageErrorKind: ItemsLoadErrorKind?
+    var pageErrorKind: ItemsLoadErrorKind?
     /// True while an explicit user-triggered `/items` retry is in flight.
-    private(set) var retryingItems = false
+    var retryingItems = false
     /// True while a bounded automatic `/items` retry timer is pending.
-    private(set) var autoRetryPending = false
+    var autoRetryPending = false
 
     /// Whether the pinned `/items` error banner should stay visible above the chat transcript.
     var shouldShowItemsLoadError: Bool {
@@ -869,7 +138,7 @@ final class ChatStore {
         return pageErrorKind != nil || historyNotFound || blocksWindow.partial
     }
 
-    private func makeBlocksWindow(
+    func makeBlocksWindow(
         items: [Item],
         hasMore: Bool,
         loadedOnce: Bool,
@@ -919,8 +188,10 @@ final class ChatStore {
     }
     var isLoadingOlder = false
     /// True while a large chat opened from its `.tail.json` slice is loading its older cached items off the main actor.
-    private(set) var loadingCachedHistory = false
-    @ObservationIgnored private var fullHistoryLoadTask: Task<Void, Never>?
+    var loadingCachedHistory = false
+    var warmingCachedTail = false
+    @ObservationIgnored var tailWarmupTask: Task<PreparedCachePayload?, Never>?
+    @ObservationIgnored var fullHistoryLoadTask: Task<Void, Never>?
     /// This client's latest send survives replacement of its pending bubble by transcript echo.
     var sendFeedback: ChatSendFeedback?
     /// Messages sent from this phone that the transcript has not shown yet: drawn at the end right away, and a failed one
@@ -932,16 +203,16 @@ final class ChatStore {
         }
     }
     /// The Persona queue's own messages, kept to derive their photo marks again when the outbox changes.
-    @ObservationIgnored private var ownQueue: [String] = []
+    @ObservationIgnored var ownQueue: [String] = []
     /// Local photo counts for the own queue rows, derived once per queue/outbox change rather than in a view body (P4).
-    private(set) var queuePhotoMarks: [Int] = []
+    var queuePhotoMarks: [Int] = []
 
     func updateQueuePhotoMarks(queued: [String]?, own: Int) {
         ownQueue = Array((queued ?? []).prefix(max(0, own)))
         rebuildQueuePhotoMarks()
     }
 
-    private func rebuildQueuePhotoMarks() {
+    func rebuildQueuePhotoMarks() {
         let marks = ownQueue.map { raw in
             pending.first { PendingMessage.same($0.text, raw) }?.images.count ?? 0
         }
@@ -950,7 +221,7 @@ final class ChatStore {
     /// When this phone wrote the messages it sent whose copies have arrived, by their id (`Item.clientMsgID`, upper
     /// case): a failed message goes by the phone's own times, not by when the computer wrote a copy (a queued message
     /// is written when the agent takes it in, minutes later; its clock may differ) (#6023). This run's only.
-    @ObservationIgnored private(set) var writtenAt: [String: Date] = [:]
+    @ObservationIgnored var writtenAt: [String: Date] = [:]
     func forgetWritten(_ id: UUID) { writtenAt[id.uuidString] = nil }
     /// Whether the chat's hub can say what became of a message (`client_ops`), or has not said yet; set by the app.
     @ObservationIgnored var hubKeepsReceipts: (() -> Bool)?
@@ -989,13 +260,13 @@ final class ChatStore {
     /// Sent messages whose transcript copy has arrived (gone from `pending`) while the rows with that copy are still
     /// being built: still drawn as they were until those rows are in, the same pass. Dropped at once, the message was
     /// off the screen for a pass, the first one of a new conversation with it (#1911).
-    private(set) var arriving: [PendingMessage] = []
+    var arriving: [PendingMessage] = []
 
     /// Membership and the rebuild that first sees each new or replaced item. A warm pass can
     /// skip unchanged rows using just their IDs, without reading or hashing message bodies.
-    @ObservationIgnored private var itemRevisions: [String: Int] = [:]
+    @ObservationIgnored var itemRevisions: [String: Int] = [:]
 
-    private func reindexItems() {
+    func reindexItems() {
         var next: [String: Int] = [:]
         for item in items { next[item.id] = itemRevisions[item.id] ?? rebuildRevision }
         itemRevisions = next
@@ -1007,43 +278,43 @@ final class ChatStore {
 
     /// The version of the transcript the items come from (`ItemSpan.history`). Another one means the file was replaced
     /// and its seqs started over: everything here is stale.
-    @ObservationIgnored private(set) var history: String?
+    @ObservationIgnored var history: String?
     /// Target history token while a non-destructive history-switch reload (`GET /items`) is in flight.
-    @ObservationIgnored private var reloadingHistory: String?
+    @ObservationIgnored var reloadingHistory: String?
     /// Next expected `from_seq` of a multi-frame `from_seq == 0` replay observed while `reloadingHistory` is in flight.
-    @ObservationIgnored private var reloadingPrefixNextFrom: Int?
+    @ObservationIgnored var reloadingPrefixNextFrom: Int?
     /// Active multi-frame `from_seq == 0` replay cursor (`through`: already covered seq, `nextFrom`: expected next chunk).
-    @ObservationIgnored private var prefixReplay: (through: Int, nextFrom: Int)?
+    @ObservationIgnored var prefixReplay: (through: Int, nextFrom: Int)?
     /// Everything from the first item through this seq is here, without holes (lines without items count). Catch-ups
     /// ask for what comes after it; 0 = no baseline yet (nothing loaded from the end of the transcript).
-    @ObservationIgnored private(set) var covered = 0
+    @ObservationIgnored var covered = 0
     /// Stable persisted watermark when a live synthetic projection inflated `covered` (`to_seq`) past durable history.
     /// Always strictly less than `covered` when present; nil means `covered` itself is committed.
-    @ObservationIgnored private(set) var committedToSeq: Int?
+    @ObservationIgnored var committedToSeq: Int?
     /// End of the last capped page of an incremental re-read that started at or below `committedToSeq`: the next
     /// page continuing from it still re-reads the uncommitted tail.
-    @ObservationIgnored private var rereadThrough: Int?
+    @ObservationIgnored var rereadThrough: Int?
     /// True while `items` contains rows from a degraded `fallback` response that the next authoritative latest page
     /// must replace whole rather than merging by id.
-    @ObservationIgnored private(set) var hasFallbackItems = false
+    @ObservationIgnored var hasFallbackItems = false
     /// Cursor safe for incremental catch-up (`after_seq`) and reconnect (`since_seq`): anchored at `committedToSeq`
     /// while a live synthetic projection exceeds durable history.
     var stableCovered: Int { committedToSeq.map { min($0, covered) } ?? covered }
     /// When the last batch of items came (a push, a page, a pull), empty ones included, or streamed words
     /// (`heardStream`): a subscription that stays quiet while its session moves on has stopped
     /// (`AgentSyncPacing.catchUpAt`). Nil before any.
-    @ObservationIgnored private(set) var arrivedAt: Date?
+    @ObservationIgnored var arrivedAt: Date?
     /// Folds opened here (`unfold`), as far as each reached. A page with one of them again (the latest page can come
     /// twice as a chat opens) leaves its work open: folded again, its row had already fetched it and stayed on
     /// "Loading N steps…" (#6038). Starting over forgets them. By the fold's id, the fold as the page brought it.
-    @ObservationIgnored private var opened: [String: Item] = [:]
+    @ObservationIgnored var opened: [String: Item] = [:]
     /// Detached historical branches returned by `GET /items` (`tail_branches`, #18238) after pure rewinds.
     var tailBranches: [BranchSummary] = []
     /// Known `branch_group` metadata by item ID (#18238). Kept beside `items` so live WebSocket item pushes that
     /// bypass the assistant branch overlay never wipe `‹ 2/2 ›` pills while `items` stays identical to `PersonaCore`.
-    private(set) var branchGroupsByItemID: [String: BranchGroup] = [:]
+    var branchGroupsByItemID: [String: BranchGroup] = [:]
     /// Incremented whenever authoritative branch overlay metadata updates (`branchGroupsByItemID` / `tailBranches`).
-    private(set) var branchOverlayVersion: Int = 0
+    var branchOverlayVersion: Int = 0
 
     /// Transcript items with any preserved `branch_group` overlay re-attached for rendering and branch projection.
     var itemsWithBranchGroups: [Item] {
@@ -1093,219 +364,25 @@ final class ChatStore {
         }
     }
 
+
     init(key: SessionKey, cacheFolder: URL? = nil) {
         self.key = key
         self.cacheFolder = cacheFolder
-        // Paint the last exchanges right away: O(1) from prewarm LRU, else a fast tail slice for large chats (loading
-        // the full cached history off the main actor), else the full disk cache for small/legacy chats.
+        // Paint immediately from O(1) in-memory caches (prewarm LRU or pending write queue) with zero main-actor
+        // filesystem I/O (docs/apple/performance.md P1 / P10). Cold disk caches warm asynchronously off `@MainActor`
+        // (fast `.tail.json` slice first, then full `.json` reconciliation).
         if let prewarmed = ChatPrewarmCache.shared.take(key, in: cacheFolder) {
-            clearFloorSeq = prewarmed.clearFloorSeq
-            items = prewarmed.items
-            reindexItems()
-            for it in items {
-                if let bg = it.branchGroup { branchGroupsByItemID[it.id] = bg }
-            }
-            hasMore = prewarmed.hasMore
-            history = prewarmed.history
-            covered = prewarmed.covered
-            rows = prewarmed.rows
-            blocks = prewarmed.blocks
-            blocksWindow = makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
-            tasks = prewarmed.tasks
-            applyDerived(prewarmed.derived)
-            syncPromptMarkers()
-            version += 1
-        } else if let tail = ChatCache.loadTail(key, in: cacheFolder) {
-            applyCachedPayload(tail)
-            loadingCachedHistory = true
-            let expectedHistory = tail.history
-            let expectedClearFloor = tail.clearFloorSeq
-            let expectedCovered = tail.covered ?? (tail.items.last?.seq ?? 0)
-            let expectedLastSeq = tail.items.last?.seq
-            let expectedResets = resets
-            fullHistoryLoadTask = Task { [weak self] in
-                let full = await Task.detached(priority: .userInitiated) {
-                    ChatCache.load(key, in: cacheFolder).map { loaded in
-                        (
-                            items: ChatStore.withImageRefs(loaded.items, key),
-                            hasMore: loaded.hasMore,
-                            history: loaded.history,
-                            covered: loaded.covered,
-                            clearFloorSeq: loaded.clearFloorSeq
-                        )
-                    }
-                }.value
-                guard !Task.isCancelled else { return }
-                self?.mergeCachedFullHistory(
-                    full,
-                    expectedHistory: expectedHistory,
-                    expectedClearFloor: expectedClearFloor,
-                    expectedCovered: expectedCovered,
-                    expectedLastSeq: expectedLastSeq,
-                    expectedResets: expectedResets
-                )
-            }
-        } else if let cached = ChatCache.load(key, in: cacheFolder) {
-            applyCachedPayload(cached)
-        }
-    }
-
-    private func applyCachedPayload(_ cached: (items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int?)) {
-        clearFloorSeq = cached.clearFloorSeq
-        opened = [:]
-        backgroundFoldStates = [:]
-        droppedDuringCachedLoad.removeAll()
-        invalidateSettled()
-        // Refs again: a cache written before they named a chat's group of hubs (#1555) sent its pictures to the
-        // current group's hub.
-        items = Self.withImageRefs(cached.items, key)
-        reindexItems()
-        branchGroupsByItemID = [:]
-        for it in items {
-            if let bg = it.branchGroup { branchGroupsByItemID[it.id] = bg }
-        }
-        hasMore = cached.hasMore
-        history = cached.history
-        covered = cached.covered ?? (cached.items.last?.seq ?? 0)
-        rows = ChatStore.buildRows(items)
-        blocks = ChatBlock.build(rows)
-        blocksWindow = makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
-        tasks = TaskIndex.build(items)
-        applyDerived(ChatStoreDerived.build(items))
-        syncPromptMarkers()
-        version += 1
-    }
-
-    private func cancelCachedFullHistoryLoad() {
-        fullHistoryLoadTask?.cancel()
-        fullHistoryLoadTask = nil
-        loadingCachedHistory = false
-        pendingSaveAfterFullHistory = false
-        pendingFlushAfterFullHistory = false
-        droppedDuringCachedLoad.removeAll()
-    }
-
-    private func mergeCachedFullHistory(
-        _ full: (items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int?)?,
-        expectedHistory: String?,
-        expectedClearFloor: Int?,
-        expectedCovered: Int,
-        expectedLastSeq: Int?,
-        expectedResets: Int
-    ) {
-        guard !Task.isCancelled, resets == expectedResets else { return }
-        loadingCachedHistory = false
-        fullHistoryLoadTask = nil
-        let droppedIDs = droppedDuringCachedLoad
-        droppedDuringCachedLoad.removeAll()
-        var shouldSave = pendingSaveAfterFullHistory
-        let shouldFlush = pendingFlushAfterFullHistory
-        pendingSaveAfterFullHistory = false
-        pendingFlushAfterFullHistory = false
-        defer {
-            if shouldSave {
-                scheduleSave()
-                if shouldFlush { cacheSaver.flush() }
+            applyPrewarmed(prewarmed)
+        } else {
+            switch ChatCache.loadQueued(key, in: cacheFolder) {
+            case .hit(let items, let hasMore, let history, let covered, let clearFloorSeq):
+                applyCachedPayload((items: items, hasMore: hasMore, history: history, covered: covered, clearFloorSeq: clearFloorSeq))
+            case .removed:
+                break
+            case .miss:
+                startAsyncDiskWarmup()
             }
         }
-        guard let full else { return }
-        let fullCovered = full.covered ?? (full.items.last?.seq ?? 0)
-        let tailWasStale = full.history != expectedHistory
-            || full.clearFloorSeq != expectedClearFloor
-            || fullCovered > expectedCovered
-            || (full.items.last?.seq ?? 0) > (expectedLastSeq ?? 0)
-
-        // Full `.json` is always written before `.tail.json`. If no live server state arrived yet and `.tail.json`
-        // lagged behind `.json`, reconcile directly from `full` and schedule a background `.tail.json` refresh:
-        // - A history change supersedes any local fold state opened on the obsolete tail generation.
-        // - Same-history stale replacement only runs when no local folds/drops happened; otherwise fall through to merge.
-        if arrivedAt == nil, !loadedOnce, history == expectedHistory, clearFloorSeq == expectedClearFloor {
-            if full.history != expectedHistory || (tailWasStale && opened.isEmpty && droppedIDs.isEmpty) {
-                applyCachedPayload(full)
-                shouldSave = true
-                return
-            }
-        }
-
-        // If live server data already established a different history, do not overwrite it with a mismatched cache.
-        guard full.history == history else { return }
-
-        let currentFloor = clearFloorSeq ?? -1
-        let fullFloor = full.clearFloorSeq ?? -1
-        var clearReconciled = false
-        if fullFloor > currentFloor {
-            clearFloorSeq = full.clearFloorSeq
-            let beforeCount = items.count
-            items.removeAll { $0.seq <= fullFloor }
-            if items.count != beforeCount {
-                reindexItems()
-                invalidateSettled()
-            }
-            clearReconciled = true
-        }
-
-        let effectiveFloor = clearFloorSeq ?? 0
-        // Keep live folds and opened folds authoritative: never reintroduce cached work or overlapping earlier folds
-        // covered by a live fold, never resurrect IDs dropped during live reconciliation, and never reintroduce a
-        // cached fold over live unfolded work.
-        let existingSeqs = Set(items.map(\.seq))
-        let liveFolds = items.filter { $0.kind == .fold && $0.fold?.isBackground != true }
-        let liveBackgroundFolds = items.filter { $0.kind == .fold && $0.fold?.isBackground == true }
-        let liveWork = items.filter { $0.isWork && $0.kind != .fold }
-        let missing = full.items.filter { item in
-            guard item.seq > effectiveFloor else { return false }
-            guard itemRevisions[item.id] == nil, !existingSeqs.contains(item.seq) else { return false }
-            guard !droppedIDs.contains(item.id) else { return false }
-            guard !stillOpen(item) else { return false }
-            if item.isWork, liveFolds.contains(where: { $0.folds(item) }) { return false }
-            if item.kind != .fold, liveBackgroundFolds.contains(where: { $0.folds(item) }) { return false }
-            if item.kind == .fold, item.fold?.isBackground != true {
-                if liveFolds.contains(where: { $0.id == item.id || $0.folds(item) || Self.earlierFold(item, overlaps: $0) }) {
-                    return false
-                }
-                if liveWork.contains(where: { item.folds($0) }) { return false }
-            }
-            if item.kind == .fold, item.fold?.isBackground == true {
-                if liveBackgroundFolds.contains(where: { $0.id == item.id || $0.folds(item) }) { return false }
-            }
-            return true
-        }
-        let nextCovered = max(covered, fullCovered)
-        let nextHasMore = hasAuthoritativeStart ? hasMore : full.hasMore
-        if tailWasStale { shouldSave = true }
-        guard clearReconciled || !missing.isEmpty || nextCovered != covered || nextHasMore != hasMore else { return }
-
-        if !missing.isEmpty {
-            var merged: [Item] = []
-            merged.reserveCapacity(items.count + missing.count)
-            var i = 0, j = 0
-            while i < missing.count && j < items.count {
-                if (missing[i].seq, missing[i].part) < (items[j].seq, items[j].part) {
-                    merged.append(missing[i])
-                    i += 1
-                } else {
-                    merged.append(items[j])
-                    j += 1
-                }
-            }
-            if i < missing.count { merged.append(contentsOf: missing[i...]) }
-            if j < items.count { merged.append(contentsOf: items[j...]) }
-            items = merged
-            reindexItems()
-            invalidateSettled()
-            for it in missing {
-                if let bg = it.branchGroup { branchGroupsByItemID[it.id] = bg }
-            }
-        }
-        covered = nextCovered
-        hasMore = nextHasMore
-        rows = ChatStore.buildRows(items)
-        blocks = ChatBlock.build(rows)
-        blocksWindow = makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
-        tasks = TaskIndex.build(items)
-        applyDerived(ChatStoreDerived.build(items))
-        syncPromptMarkers()
-        version += 1
     }
 
     var lastSeq: Int { items.last?.seq ?? 0 }
@@ -1340,7 +417,7 @@ final class ChatStore {
         if isReloadingHistory { isReloadingHistory = false }
     }
 
-    private func syncPromptMarkers() {
+    func syncPromptMarkers() {
         // A withdrawn message is not drawn (`buildRows`): neither marker stands on it.
         let promptID = items.last { $0.role == "user" && $0.kind == .text && !$0.isWithdrawn }?.id
         if lastPromptID != promptID { lastPromptID = promptID }
@@ -1357,7 +434,7 @@ final class ChatStore {
 
     /// True when a history-change `from_seq == 0` push looks like a partial or multi-frame replay of a long
     /// transcript rather than a tiny self-contained rewrite (e.g. `new_history_from_zero_is_self_contained`).
-    private func shouldReloadHistoryFromZero(new: [Item], backlog: Bool, hasMore: Bool?, moreAfter: Bool) -> Bool {
+    func shouldReloadHistoryFromZero(new: [Item], backlog: Bool, hasMore: Bool?, moreAfter: Bool) -> Bool {
         guard !items.isEmpty else { return false }
         if backlog || hasMore == true || moreAfter { return true }
         if self.hasMore, (items.first?.seq ?? 0) > 1 { return true }
@@ -1366,7 +443,7 @@ final class ChatStore {
 
     /// True when a history-change `from_seq > 0` push is a lightweight tip-reset (`items: []`, as emitted by
     /// `#18351`, `#20864`, and `logicalRebind`) rather than a destructive continuation carrying new-history items.
-    private func isLightweightTipReset(new: [Item], span: ItemSpan) -> Bool {
+    func isLightweightTipReset(new: [Item], span: ItemSpan) -> Bool {
         new.isEmpty && (span.from ?? 0) > 0
     }
 
@@ -1452,7 +529,7 @@ final class ChatStore {
         scheduleRebuild()
     }
 
-    private func updateCommitted(_ committed: Int?, authoritativeTail: Bool, replacedThrough: Int? = nil) {
+    func updateCommitted(_ committed: Int?, authoritativeTail: Bool, replacedThrough: Int? = nil) {
         if let committed {
             let effective: Int
             if authoritativeTail {
@@ -1474,12 +551,12 @@ final class ChatStore {
         if committedToSeq == nil { rereadThrough = nil }
     }
 
-    nonisolated private struct PriorUserSlot: Hashable, Sendable {
+    nonisolated struct PriorUserSlot: Hashable, Sendable {
         let seq: Int
         let part: Int
     }
 
-    private static func matchesPriorUserText(_ priorText: String, _ item: Item) -> Bool {
+    static func matchesPriorUserText(_ priorText: String, _ item: Item) -> Bool {
         if item.fullSize != nil {
             let start = PendingMessage.normalize(item.cutText)
             let prior = PendingMessage.normalize(priorText)
@@ -1493,7 +570,7 @@ final class ChatStore {
     /// raw, a `fold_background=1` page compresses them). Nil when one cannot, and the page is needed again. Reading it
     /// again for a placeholder that still stood brought it back for the next push to cross, replacing the whole chat
     /// each time (#38608).
-    private func standingFolds(from: Int, to: Int, committedFloor: Int, incoming: [Item]) -> [Item]? {
+    func standingFolds(from: Int, to: Int, committedFloor: Int, incoming: [Item]) -> [Item]? {
         let crossing = items.filter { item in
             guard item.fold != nil else { return false }
             let itemStart = min(item.seq, item.foldStartSeq)
@@ -1513,13 +590,13 @@ final class ChatStore {
         return stand ? crossing : nil
     }
 
-    private struct DroppedUncommitted {
+    struct DroppedUncommitted {
         var itemsByID: [String: Item] = [:]
         var openedFolds: [Item] = []
     }
 
     @discardableResult
-    private func dropUncommittedTail(above committedFloor: Int, through upperInclusive: Int?,
+    func dropUncommittedTail(above committedFloor: Int, through upperInclusive: Int?,
                                      keeping: [Item] = []) -> DroppedUncommitted {
         var removed: [String: Item] = [:]
         for item in items where !keeping.contains(where: { $0.id == item.id }) {
@@ -1553,6 +630,7 @@ final class ChatStore {
     func applyNative(_ new: [Item], span: ItemSpan, backlog: Bool = false, hasMore: Bool? = nil, moreAfter: Bool = false,
                      fallback: Bool = false, authoritativeTail: Bool = false, batchMore: Bool = false) -> Gap {
         guard acceptsClearBoundary(span) else { return .none }
+        if warmingCachedTail, items.isEmpty, (span.from == 0 || span.from == nil) { cancelCachedFullHistoryLoad() }
         adoptClearBoundary(span)
         let new = new.publicRefusals()
         if let floor = span.clearFloorSeq, let to = span.to, to == floor,
@@ -1798,7 +876,7 @@ final class ChatStore {
         return .none
     }
 
-    private func reset() {
+    func reset() {
         cancelCachedFullHistoryLoad()
         hasAuthoritativeStart = false
         clearPendingReload()
@@ -1844,7 +922,7 @@ final class ChatStore {
         #endif
     }
 
-    private func mergeNative(_ new: [Item], backlog: Bool = false, hasMore: Bool? = nil, fallback: Bool = false,
+    func mergeNative(_ new: [Item], backlog: Bool = false, hasMore: Bool? = nil, fallback: Bool = false,
                              authoritative: Bool? = nil, publishUnchangedWindow: Bool = true,
                              replacedByID: [String: Item] = [:], replacedOpenedFolds: [Item] = []) {
         let new = new.publicRefusals()
@@ -2087,13 +1165,13 @@ final class ChatStore {
     }
 
     /// An overlap can carry an older end of a known plan-bearing fold and a start that was previously unloaded.
-    private static func earlierFold(_ older: Item, overlaps newer: Item) -> Bool {
+    static func earlierFold(_ older: Item, overlaps newer: Item) -> Bool {
         guard let olderEnd = older.fold?.endPosition, let newerEnd = newer.fold?.endPosition else { return false }
         guard (newer.foldStartSeq, newer.part) <= olderEnd, (older.foldStartSeq, older.part) <= newerEnd else { return false }
         return olderEnd < newerEnd || (olderEnd == newerEnd && (newer.seq, newer.part) < (older.seq, older.part))
     }
 
-    private func partialPlanFolds(in items: [Item], incoming: [Item], overlappedBy work: [Item]) -> [Item] {
+    func partialPlanFolds(in items: [Item], incoming: [Item], overlappedBy work: [Item]) -> [Item] {
         guard !work.isEmpty else { return [] }
         let candidates = (items + incoming).filter { $0.fold?.planSnapshot != nil && $0.fold?.isBackground != true }
         guard !candidates.isEmpty else { return [] }
@@ -2111,7 +1189,7 @@ final class ChatStore {
 
     /// A fold stands for the work in its range: what is here of that work (steps, or the same fold over a shorter
     /// range from an older page) gives way to it.
-    private func dropFolded(by new: [Item]) -> Bool {
+    func dropFolded(by new: [Item]) -> Bool {
         let folds = new.filter { f in f.kind == .fold && f.fold?.isBackground != true && !items.contains { $0.id == f.id && $0.fold == f.fold } }
         guard !folds.isEmpty else { return false }
         let before = items.count
@@ -2128,7 +1206,7 @@ final class ChatStore {
 
     /// Real work from an overlapping page replaces the old fold, even when only part of its range has arrived.
     /// `merge` has already transferred any authoritative promotion to that work.
-    private func dropOverlappingFolds(by new: [Item]) -> Bool {
+    func dropOverlappingFolds(by new: [Item]) -> Bool {
         let work = new.filter { $0.isWork && $0.kind != .fold }
         guard !work.isEmpty, items.contains(where: { $0.kind == .fold && $0.fold?.isBackground != true }) else { return false }
         let before = items.count
@@ -2144,7 +1222,7 @@ final class ChatStore {
     }
 
     /// A fold over work opened here that reaches no further than what was opened (`opened`).
-    private func stillOpen(_ f: Item) -> Bool {
+    func stillOpen(_ f: Item) -> Bool {
         guard f.kind == .fold, let was = opened[f.id]?.fold, let now = f.fold else { return false }
         return (now.throughSeq, Item.part(of: now.throughID)) <= (was.throughSeq, Item.part(of: was.throughID))
     }
@@ -2169,19 +1247,19 @@ final class ChatStore {
         scheduleRebuild()
     }
 
-    @ObservationIgnored private var rebuildScheduled = false
+    @ObservationIgnored var rebuildScheduled = false
     /// A rebuild is on its way: `blocks` do not hold every item yet (not observed: asked, not watched).
     var isRebuilding: Bool { rebuildScheduled }
-    @ObservationIgnored private(set) var rebuildRevision = 0
+    @ObservationIgnored var rebuildRevision = 0
     /// Appending after a frozen cut leaves its projection reusable. Editing the prefix does not.
-    @ObservationIgnored private(set) var prefixRevision = 0
+    @ObservationIgnored var prefixRevision = 0
 
-    private func invalidateSettled() {
+    func invalidateSettled() {
         settled = nil
         prefixRevision = rebuildRevision + 1
     }
 
-    @ObservationIgnored private var settled: SettledRows?
+    @ObservationIgnored var settled: SettledRows?
 
     /// The rows, blocks, and incremental derivations of everything before the last exchange, reused while items only
     /// grow at the end (a live session): rebuilding all of them on every event took 30 ms at 1000 exchanges.
@@ -2301,12 +1379,12 @@ final class ChatStore {
         }
     }
 
-    private func updateLatestPlan() {
+    func updateLatestPlan() {
         let resolved = latestPlanSource.resolve(sessionChecklist)
         if resolved != latestPlan { latestPlan = resolved }
     }
 
-    private func applyDerived(_ derived: ChatStoreDerived) {
+    func applyDerived(_ derived: ChatStoreDerived) {
         if derived.latestComputerCall != latestComputerCall { latestComputerCall = derived.latestComputerCall }
         if derived.workflowFoldIndex != workflowFoldIndex { workflowFoldIndex = derived.workflowFoldIndex }
         if derived.latestPlanSource != latestPlanSource {
@@ -2316,7 +1394,7 @@ final class ChatStore {
     }
 
     /// Every tool result and tool image in the slice belongs to a call in it.
-    nonisolated private static func standsAlone(_ items: ArraySlice<Item>) -> Bool {
+    nonisolated static func standsAlone(_ items: ArraySlice<Item>) -> Bool {
         var calls = Set<String>()
         for it in items {
             guard let tid = it.toolUseID else { continue }
@@ -2326,7 +1404,7 @@ final class ChatStore {
     }
 
     /// Once the accepted item is ready to draw, its row takes over from the live copy in the same publication.
-    private func endLive(_ item: Item) {
+    func endLive(_ item: Item) {
         guard hasLiveText else { return }
         if rebuildScheduled { liveEnds = item.id }
         else if Self.isLiveCopy(item, of: liveText, after: liveSince) { showLive("") }
@@ -2340,7 +1418,7 @@ final class ChatStore {
     }
 
     /// Reconciliation can change the unlanded suffix of a cleared Agent reply without restarting its stream.
-    private func setLiveText(_ text: String) {
+    func setLiveText(_ text: String) {
         let hasText = !text.isEmpty
         if !hasLiveText, hasText { liveSince = items.last?.seq ?? 0 }
         if liveText != text { liveText = text }
@@ -2374,7 +1452,7 @@ final class ChatStore {
         liveCopy(in: items, of: live, after: since, window: window) != nil
     }
 
-    nonisolated private static func liveCopy(in items: [Item], of live: String, after since: Int, window: Int = 400) -> Item? {
+    nonisolated static func liveCopy(in items: [Item], of live: String, after since: Int, window: Int = 400) -> Item? {
         for item in items.reversed().prefix(window) {
             if item.seq <= since { break }
             if isLiveCopy(item, of: live, after: since) { return item }
@@ -2404,7 +1482,7 @@ final class ChatStore {
         if let copy = Self.liveCopy(in: items, of: liveText, after: liveSince) { endLive(copy) }
     }
 
-    private func holdLiveUntilItem() {
+    func holdLiveUntilItem() {
         guard !liveDone else { return }
         liveDone = true
         let stamp = liveStamp
@@ -2415,189 +1493,19 @@ final class ChatStore {
         }
     }
 
-    // MARK: An agent's live reply
-
-    /// A delta as the pacer lets it through (`AppModel`'s `.delta`): an agent's (`agents`) goes through
-    /// `agentStreamed`; the headless assistant's is its whole reply so far, "" when it ends (`newest`: a newer text the
-    /// pacer kept back).
-    func streamed(_ text: String, agents: Bool, newest: String? = nil) {
-        if agents {
-            agentStreamed(text, newest: newest)
-        } else if text.isEmpty {
-            clearLive(newest: newest)
-        } else if liveText.isEmpty, Self.holdsLive(items, text) {
-            // Its line is in already: the text sent again after a backlog (its line came with it), or a last delta
-            // after its copy landed. Drawn, it was taken for a new message and its line never ended it (#1966).
-            return
-        } else {
-            showLive(text)
-        }
-    }
-
-    /// An agent's delta as the pacer lets it through (docs/integrations/claude-integration.md "Live replies
-    /// (MessageDisplay)"): its message as Claude shows it, less what the node's transcript had. A clear may arrive
-    /// before the answer item, so finish revealing and keep the unlanded text until the corresponding rows publish.
-    private func agentStreamed(_ text: String, newest: String?) {
-        if !liveIsAgents { liveIsAgents = true }
-        if text.isEmpty {
-            if let newest, !newest.isEmpty { agentLive = newest }
-            if !agentLive.isEmpty { showAgentLive(ending: true) }
-            return
-        }
-        if liveDone {
-            liveDone = false
-            liveStamp += 1
-        }
-        agentLive = text
-        showAgentLive()
-    }
-
-    /// The newest items changed (a push, the latest page, a pull: `apply`, `replace`): an agent's live text is checked
-    /// against them again. An older page or an opened fold (`prepend`, `unfold`) never is the reply being written, and
-    /// leaves it as it is.
-    private func newestArrived() {
-        guard liveIsAgents, !agentLive.isEmpty || !liveText.isEmpty else { return }
-        showAgentLive()
-    }
-
-    /// The live text drops at once: the socket started over, or (an agent's) the chat's subscription ended or started
-    /// again (`AppModel.forgetAgentLive`); the hub sends the current one again after its catch-up.
-    func dropLive() {
-        showLive("")
-        agentLive = ""
-        agentLiveDue = false
-        liveEnds = nil
-    }
-
-    private func showAgentLive(ending: Bool = false) {
-        if rebuildScheduled {
-            // Match the delta against the items only once their rows can take over.
-            if ending { holdLiveUntilItem() }
-            agentLiveDue = true
-        } else {
-            publishAgentLive(ending: ending)
-        }
-    }
-
-    private func publishAgentLive(ending: Bool = false) {
-        let want = agentLive.isEmpty ? "" : LiveText.unlandedLive(agentLive, liveTail())
-        if ending || liveDone {
-            if want.isEmpty { dropLive() }
-            else {
-                setLiveText(want)
-                holdLiveUntilItem()
-            }
-        } else if want != liveText {
-            showLive(want)
-        }
-    }
-
-    /// The items an agent's live text is checked against: the newest ones, from the latest exchange's opening on (the
-    /// check never looks further back) and never before the latest page from the end (older pages are not the reply
-    /// being written), with the work of folds opened here folded again, as the page brought it, so that opening a
-    /// fold never changes what the live text is.
-    private func liveTail() -> [Item] {
-        let floor = newestFrom.flatMap { f in items.firstIndex { ($0.seq, $0.part) >= f } } ?? items.startIndex
-        let start = max(floor, items.lastIndex { LiveText.opens($0) } ?? floor)
-        guard !opened.isEmpty else { return Array(items[start...]) }
-        let folds = opened.values.filter { $0.fold != nil }
-        var out: [Item] = []
-        for it in items[start...] {
-            if let f = folds.first(where: { $0.folds(it) }) {
-                if out.last?.id != f.id { out.append(f) }
-            } else {
-                out.append(it)
-            }
-        }
-        return out
-    }
-
-    /// Coalesces events into one background worker; only a current snapshot is published on the main actor.
-    private func scheduleRebuild() {
-        rebuildRevision += 1
-        guard !rebuildScheduled else { return }
-        rebuildScheduled = true
-        Task { [weak self] in
-            guard let self else { return }
-            while true {
-                let revision = self.rebuildRevision
-                let items = self.items, settled = self.settled
-                let (built, images, tasks) = await Task.detached(priority: .userInitiated) {
-                    // The viewer pages through the pictures drawn: not those of a withdrawn message (#24231).
-                    (ChatStore.rebuildWithDerived(items, settled: settled), items.compactMap { $0.isWithdrawn ? nil : $0.image }, TaskIndex.build(items))
-                }.value
-                guard revision == self.rebuildRevision else { continue }
-                self.rows = built.rows
-                self.blocks = built.blocks
-                // The sent messages' rows are in: their local copies go in the same pass.
-                if !self.arriving.isEmpty { self.arriving = [] }
-                // The streamed message's row is in: its live copy goes in the same pass (a newer one that started
-                // meanwhile stays).
-                if let ended = self.liveEnds {
-                    self.liveEnds = nil
-                    if let item = items.last(where: { $0.id == ended }), Self.isLiveCopy(item, of: self.liveText, after: self.liveSince) {
-                        self.showLive("")
-                    }
-                }
-                // An agent's live text that waited for these rows (`showAgentLive`): in the same pass.
-                if self.agentLiveDue {
-                    self.agentLiveDue = false
-                    self.publishAgentLive()
-                }
-                // No item changed since the snapshot (same revision): these blocks hold everything loaded so far.
-                if self.backlogBuilt != self.loadedOnce { self.backlogBuilt = self.loadedOnce }
-                self.blocksWindow = self.makeBlocksWindow(items: items, hasMore: self.hasMore, loadedOnce: self.loadedOnce, anchored: self.anchored, partial: self.partial)
-                self.settled = built.settled
-                if images.map(\.identity) != self.images.map(\.identity) { self.images = images }
-                if tasks != self.tasks { self.tasks = tasks }
-                self.applyDerived(built.derived)
-                self.version += 1
-                self.rebuildScheduled = false
-                return
-            }
-        }
-    }
-
     /// Match the app snapshot cadence. Tail selection, encoding and comparison all happen on the disk queue.
-    @ObservationIgnored private let cacheSaver = Throttle(gap: .seconds(60))
-    @ObservationIgnored private var keepsCache = true
+    @ObservationIgnored let cacheSaver = Throttle(gap: .seconds(60))
+    @ObservationIgnored var keepsCache = true
     /// A continuation from a different history cannot replace the cached tail until a baseline arrives.
-    @ObservationIgnored private var awaitsCacheBaseline = false
-    @ObservationIgnored private var pendingSaveAfterFullHistory = false
-    @ObservationIgnored private var pendingFlushAfterFullHistory = false
-    @ObservationIgnored private var hasAuthoritativeStart = false
+    @ObservationIgnored var awaitsCacheBaseline = false
+    @ObservationIgnored var pendingSaveAfterFullHistory = false
+    @ObservationIgnored var pendingFlushAfterFullHistory = false
+    @ObservationIgnored var hasAuthoritativeStart = false
     /// IDs removed by live folds/uncommitted drops while `fullHistoryLoadTask` is in flight, so stale cached
     /// items from `.json` can never reintroduce work that live reconciliation already dropped.
-    @ObservationIgnored private var droppedDuringCachedLoad: Set<String> = []
+    @ObservationIgnored var droppedDuringCachedLoad: Set<String> = []
 
-    func flushCache() {
-        if loadingCachedHistory {
-            if pendingSaveAfterFullHistory { pendingFlushAfterFullHistory = true }
-            return
-        }
-        cacheSaver.flush()
-    }
 
-    func stopCaching() {
-        keepsCache = false
-        pendingSaveAfterFullHistory = false
-        pendingFlushAfterFullHistory = false
-        cacheSaver.cancel()
-    }
-
-    private func scheduleSave() {
-        guard keepsCache, !awaitsCacheBaseline, !partial, !hasFallbackItems else { return }
-        if loadingCachedHistory {
-            pendingSaveAfterFullHistory = true
-            return
-        }
-        cacheSaver.run { [weak self] in
-            guard let self, self.keepsCache, !self.awaitsCacheBaseline, !self.partial, !self.hasFallbackItems,
-                  !self.loadingCachedHistory else { return }
-            ChatCache.queueSave(key, items: items, hasMore: hasMore, history: history, covered: covered,
-                                committedToSeq: committedToSeq, clearFloorSeq: clearFloorSeq, in: cacheFolder)
-        }
-    }
 
     /// Lazy images learn where to fetch their bytes from, and so do those a fold says its work looked at and the HTML pages
     /// a reply shows. Every way items come in (a page, a push, the disk cache, the background sync) passes here, so the
@@ -2754,90 +1662,6 @@ final class ChatStore {
         mergeNative(older)
     }
 
-    // MARK: Server background fold expansion (session memory)
-
-    func recordTimelineEntries(_ entries: [TimelineEntryMeta]?, replace: Bool = false) {
-        if replace {
-            let next = entries ?? []
-            guard next != timelineEntries else { return }
-            timelineEntries = next
-            timelineEntriesVersion &+= 1
-            return
-        }
-        guard let entries, !entries.isEmpty else { return }
-        var byID = Dictionary(uniqueKeysWithValues: timelineEntries.map { ($0.id, $0) })
-        var order = timelineEntries.map(\.id)
-        var changed = false
-        for entry in entries {
-            if let existing = byID[entry.id] {
-                if existing != entry {
-                    byID[entry.id] = entry
-                    changed = true
-                }
-            } else {
-                byID[entry.id] = entry
-                order.append(entry.id)
-                changed = true
-            }
-        }
-        guard changed else { return }
-        timelineEntries = order.compactMap { byID[$0] }
-        timelineEntriesVersion &+= 1
-    }
-
-    func setBackgroundFoldLoading(_ id: String) {
-        if backgroundFoldStates[id] != .loading { backgroundFoldStates[id] = .loading }
-    }
-
-    func setBackgroundFoldFailed(_ id: String, message: String) {
-        let stem = message.isEmpty ? String(localized: "Failed to load background details [Background Fold]") : message
-        backgroundFoldStates[id] = .failed(stem)
-    }
-
-    /// Applies one lazily fetched page of a server background fold; successive pages append into the same session cache.
-    func applyBackgroundFoldPage(_ id: String, page: ExpandedBackgroundFold, continuation: Bool) {
-        let existing = continuation ? loadedBackgroundFold(id)?.items ?? [] : []
-        let items = Self.mergedBackgroundFoldItems(existing, normalizedBackgroundFoldItems(page.items))
-        backgroundFoldStates[id] = .loaded(ExpandedBackgroundFold(items: items, more: page.more, nextFrom: page.nextFrom))
-    }
-
-    func loadedBackgroundFold(_ id: String) -> ExpandedBackgroundFold? {
-        if case .loaded(let loaded) = backgroundFoldStates[id] { return loaded }
-        return nil
-    }
-
-    /// Replaces an inner work fold inside an expanded server background fold with its fetched work, staying in session memory.
-    @discardableResult
-    func expandBackgroundFoldInner(_ parentID: String, fold: Item, items: [Item]) -> Bool {
-        guard let current = loadedBackgroundFold(parentID) else { return false }
-        let work = normalizedBackgroundFoldItems(items.filter { fold.folds($0) && $0.kind != .fold })
-        guard !work.isEmpty else { return false }
-        let kept = current.items.filter { item in
-            item.id != fold.id && !(item.isWork && fold.folds(item))
-        }
-        let merged = Self.mergedBackgroundFoldItems(kept, work)
-        backgroundFoldStates[parentID] = .loaded(ExpandedBackgroundFold(items: merged, more: current.more, nextFrom: current.nextFrom))
-        return true
-    }
-
-    /// Every normal transcript path keeps items in this normalized form: public refusal words (#4489), no
-    /// `<persona-view-errors>` feedback from older hubs (#4315), and lazy image refs for the chat's hub group (#1555).
-    /// Background fold details live in session memory instead of `items`, so they pass through the same normalization.
-    private func normalizedBackgroundFoldItems(_ items: [Item]) -> [Item] {
-        Self.withImageRefs(items.publicRefusals(), key)
-    }
-
-    private static func mergedBackgroundFoldItems(_ existing: [Item], _ batch: [Item]) -> [Item] {
-        guard !batch.isEmpty else { return existing }
-        var byID: [String: Item] = [:]
-        for item in existing { byID[item.id] = item }
-        for item in batch { byID[item.id] = item }
-        return ordered(Array(byID.values))
-    }
-
-    /// Live preview: the lines Claude is currently printing, cut above the input box.
-    var livePreview: [String] { ScreenParser.activity(screen) }
-    var spinnerLine: String? { ScreenParser.spinner(screen) }
 
     /// Pictures the user sent come after the text of their message. claude -p writes a message sent to Persona with its
     /// pictures first (image blocks, then the text), where a picture pasted in an Agents chat comes after the text:
@@ -3025,1133 +1849,5 @@ final class ChatStore {
             flushThoughts(asRows: true)
         }
         return rows
-    }
-}
-
-/// Extracts useful bits from Claude Code's terminal screen.
-nonisolated enum ScreenParser {
-    private static let spinnerGlyphs: Set<Character> = ["✻", "✶", "✳", "✢", "✽", "·", "*", "⏺", "◐", "◓", "◑", "◒"]
-
-    /// "Cogitating… (12s · ↓ 3.2k tokens)" from the status line above the input box.
-    static func spinner(_ screen: String) -> String? {
-        for line in screen.split(separator: "\n", omittingEmptySubsequences: true).reversed() {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard let first = t.first, spinnerGlyphs.contains(first), t.contains("…") else { continue }
-            var s = String(t.dropFirst()).trimmingCharacters(in: .whitespaces)
-            s = s.replacingOccurrences(of: " · esc to interrupt", with: "").replacingOccurrences(of: "esc to interrupt", with: "")
-            return s.replacingOccurrences(of: "()", with: "").trimmingCharacters(in: .whitespaces)
-        }
-        return nil
-    }
-
-    /// The last few content lines above the prompt box (what is streaming right now).
-    static func activity(_ screen: String, max: Int = 8) -> [String] {
-        var lines = screen.components(separatedBy: "\n")
-        // Cut at the first horizontal rule from the bottom that starts the input box.
-        if let idx = lines.lastIndex(where: { isRule($0) }), let top = lines[..<idx].lastIndex(where: { isRule($0) }) {
-            lines = Array(lines[..<top])
-        } else if let idx = lines.lastIndex(where: { isRule($0) }) {
-            lines = Array(lines[..<idx])
-        }
-        let content = lines
-            .map { $0.replacingOccurrences(of: "\u{00a0}", with: " ") }
-            .filter { line in
-                let t = line.trimmingCharacters(in: .whitespaces)
-                return !t.isEmpty && spinner(t) == nil
-            }
-        return Array(content.suffix(max))
-    }
-
-    /// Terminal lines as text to read: the tree / box glyphs Claude Code draws in front of tool output (⎿ └ │ ├) and
-    /// the indent go, blank lines too; at most `max` lines.
-    static func plainLines(_ text: String, max: Int) -> String {
-        let glyphs = CharacterSet(charactersIn: "⎿└├│┃╰╭╮╯┌┐┘ \t\u{00a0}")
-        let lines = text.components(separatedBy: "\n")
-            .map { String($0.unicodeScalars.drop { glyphs.contains($0) }) }
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        return lines.prefix(max).joined(separator: "\n")
-    }
-
-    /// What a terminal with no dialog to read waits on: the last tool call on the screen ("⏺ Bash(git rebase …)")
-    /// and the last line of its output, as plain text; nil when there is neither.
-    static func waitingOn(_ screen: String) -> String? {
-        let lines = activity(screen, max: 40)
-        guard let call = lines.lastIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("⏺") }) else {
-            let tail = plainLines(lines.suffix(2).joined(separator: "\n"), max: 2)
-            return tail.isEmpty ? nil : tail
-        }
-        let head = lines[call].trimmingCharacters(in: .whitespaces).dropFirst().trimmingCharacters(in: .whitespaces)
-        let last = plainLines(lines[(call + 1)...].suffix(1).joined(separator: "\n"), max: 1)
-        return last.isEmpty ? head : head + "\n" + last
-    }
-
-    static func isRule(_ line: String) -> Bool {
-        let t = line.trimmingCharacters(in: .whitespaces)
-        return t.count > 20 && t.allSatisfy { $0 == "─" || $0 == "━" || $0 == "-" }
-    }
-
-    /// A choice the terminal is waiting on (AskUserQuestion without the hook, a permission prompt…), read off the
-    /// screen: its header chip, the question, numbered options with their descriptions.
-    struct Dialog: Equatable, Sendable {
-        enum Kind: Equatable, Sendable { case plain, typeSomething, chat }
-        struct Option: Equatable, Sendable {
-            var key: String
-            var label: String
-            var detail: String?
-            var kind: Kind = .plain
-            /// Ticked at the computer (a multi-select box), or an answered question's pick.
-            var checked = false
-            /// What is typed into the free-text field.
-            var text: String?
-        }
-        /// A step of a multi-question AskUserQuestion: the TUI's tab bar 「←  ☐ 审核策略  ✔ 推送代码  ✔ Submit  →」.
-        struct Step: Equatable, Sendable {
-            var label: String
-            var done: Bool
-        }
-        var header: String?
-        var question: String
-        /// Lines above the question that belong to it (the command a permission prompt is about).
-        var detail: String?
-        var options: [Option]
-        /// The questions of a multi-question dialog, from its tab bar (taken out of `detail`, where it read as text).
-        var steps: [Step] = []
-        /// A multi-select question (the hub's reading): boxes sent together by the `submit` row ("Submit" / "Next").
-        var multi = false
-        var submit: String?
-        /// The tab that submits every answer ("Review your answers"); incomplete: a question has none yet.
-        var review = false
-        var incomplete = false
-        /// A permission prompt for a shell command, as the hub reads it (#5266): nil for any other dialog, and from a hub
-        /// before it.
-        var commandAsk: CommandAsk?
-        /// Warning and live countdown carried on any screen dialog, including generic cards without `command` (#23311).
-        var notice: ScreenNotice?
-
-        init(header: String?, question: String, detail: String?, options: [Option]) {
-            self.header = header
-            self.question = question
-            self.options = options
-            let (steps, rest) = ScreenParser.steps(in: detail)
-            self.steps = steps
-            self.detail = rest
-        }
-    }
-
-    /// The tab bar of a multi-question dialog out of the lines above the question: its steps (Submit dropped), and the
-    /// lines left (nil when none).
-    static func steps(in detail: String?) -> ([Dialog.Step], String?) {
-        guard let detail, !detail.isEmpty else { return ([], nil) }
-        let marks: Set<Character> = ["☐", "□", "☒", "✔", "◻", "■", "✓"]
-        var steps: [Dialog.Step] = []
-        var rest: [String] = []
-        for line in detail.components(separatedBy: "\n") {
-            let count = line.filter { marks.contains($0) }.count
-            guard count >= 2 || (count >= 1 && (line.contains("←") || line.contains("→"))) else { rest.append(line); continue }
-            var label = "", mark: Character?
-            func flush() {
-                let t = label.trimmingCharacters(in: .whitespaces)
-                if let m = mark, !t.isEmpty, t.lowercased() != "submit" { steps.append(.init(label: t, done: m == "☒" || m == "✔" || m == "■" || m == "✓")) }
-                label = ""
-            }
-            for c in line where c != "←" && c != "→" {
-                if marks.contains(c) { flush(); mark = c } else { label.append(c) }
-            }
-            flush()
-        }
-        return (steps, rest.isEmpty ? nil : rest.joined(separator: "\n"))
-    }
-
-    /// The dialog at the bottom of the screen, or nil when there is none (plain options or none at all).
-    static func dialog(_ screen: String) -> Dialog? {
-        let lines = screen.components(separatedBy: "\n")
-        // Numbered rows: (line index, number, label, indent of the label).
-        var rows: [(i: Int, n: Int, label: String, indent: Int)] = []
-        for (i, raw) in lines.enumerated() {
-            var t = Substring(raw)
-            let lead = t.prefix { $0 == " " }.count
-            t = t.dropFirst(lead)
-            var indent = lead
-            if t.hasPrefix("❯") || t.hasPrefix(">") {
-                t = t.dropFirst()
-                let sp = t.prefix { $0 == " " }.count
-                t = t.dropFirst(sp)
-                indent += 1 + sp
-            }
-            guard let dot = t.firstIndex(of: "."), let n = Int(t[..<dot]), (1...9).contains(n) else { continue }
-            let after = t[t.index(after: dot)...]
-            guard after.hasPrefix(" ") else { continue }
-            let label = after.trimmingCharacters(in: .whitespaces)
-            guard !label.isEmpty else { continue }
-            rows.append((i, n, label, indent + t.distance(from: t.startIndex, to: dot) + 2))
-        }
-        // The last run 1, 2, 3… is the live dialog.
-        guard let start = rows.lastIndex(where: { $0.n == 1 }) else { return nil }
-        var block = [rows[start]]
-        for r in rows[(start + 1)...] where r.n == block.last!.n + 1 { block.append(r) }
-        guard block.count >= 2 else { return nil }
-
-        // Claude Code draws "Chat about this" last and the free-text field right above it ("Type something." until
-        // something is typed): a choice of the agent's only named like either stays a choice (#38023).
-        let last = block.count - 1
-        let chat = block[last].label.lowercased() == "chat about this"
-        let fieldAt = chat ? last - 1 : last
-        var options: [Dialog.Option] = []
-        for (k, r) in block.enumerated() {
-            let end = k + 1 < block.count ? block[k + 1].i : min(lines.count, r.i + 6)
-            var detail: [String] = []
-            for line in lines[(r.i + 1)..<end] {
-                let lead = line.prefix { $0 == " " }.count
-                let t = line.trimmingCharacters(in: .whitespaces)
-                if t.isEmpty || isRule(t) || lead < r.indent - 1 { if !detail.isEmpty { break } else { continue } }
-                detail.append(t)
-            }
-            let lower = r.label.lowercased()
-            let kind: Dialog.Kind = k == last && chat ? .chat
-                : k == fieldAt && (lower == "type something" || lower == "type something.") ? .typeSomething : .plain
-            options.append(Dialog.Option(key: String(r.n), label: r.label, detail: detail.isEmpty ? nil : joinWrapped(detail), kind: kind))
-        }
-
-        // Above the options, up to the rule that opens the dialog.
-        let first = block[0].i
-        var top = 0
-        for i in stride(from: first - 1, through: 0, by: -1) where isRule(lines[i]) { top = i + 1; break }
-        var header: String?
-        var quoted: [String] = []
-        var plain: [String] = []
-        for line in lines[top..<first] {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.isEmpty { continue }
-            if let c = t.first, "☐□☒✔◻■".contains(c) {
-                header = t.dropFirst().trimmingCharacters(in: .whitespaces)
-            } else if t.hasPrefix("│") || t.hasPrefix("|") {
-                quoted.append(t.dropFirst().trimmingCharacters(in: .whitespaces))
-            } else {
-                plain.append(t)
-            }
-        }
-        let question: String
-        var detail: String?
-        if !quoted.isEmpty {
-            question = joinWrapped(quoted)
-            if !plain.isEmpty { detail = plain.joined(separator: "\n") }
-        } else if let last = plain.last {
-            question = last
-            if plain.count > 1 { detail = plain.dropLast().joined(separator: "\n") }
-        } else {
-            question = header ?? ""
-            if header != nil { header = nil }
-        }
-        return Dialog(header: header, question: question, detail: detail, options: options)
-    }
-
-    /// Rows the terminal wrapped, back into one text: no space where a row ended inside CJK text.
-    static func joinWrapped(_ rows: [String]) -> String {
-        var out = ""
-        for r in rows {
-            if let last = out.last, let next = r.first, !(last.isCJK || next.isCJK) { out += " " }
-            out += r
-        }
-        return out
-    }
-
-    /// Numbered options on a TUI dialog ("❯ 1. Yes", "2. No") → (number, label).
-    static func options(_ screen: String) -> [(key: String, label: String, selected: Bool)] {
-        var out: [(String, String, Bool)] = []
-        for raw in screen.components(separatedBy: "\n") {
-            var t = raw.trimmingCharacters(in: .whitespaces)
-            var selected = false
-            if t.hasPrefix("❯") { selected = true; t = String(t.dropFirst()).trimmingCharacters(in: .whitespaces) }
-            guard let dot = t.firstIndex(of: "."), let n = Int(t[..<dot]), n >= 1, n <= 9 else { continue }
-            let label = t[t.index(after: dot)...].trimmingCharacters(in: .whitespaces)
-            guard !label.isEmpty else { continue }
-            out.append((String(n), label, selected))
-        }
-        // Keep only the trailing contiguous 1…N block (the active dialog).
-        if let lastOne = out.lastIndex(where: { $0.0 == "1" }) { out = Array(out[lastOne...]) }
-        return out
-    }
-}
-
-/// On-disk copy of each conversation's last exchanges (Caches/chats), so opening or switching to a chat never
-/// shows a blank page while the hub catches up.
-nonisolated enum ChatCache {
-    private struct Entry: Codable, Sendable {
-        var items: [Item]
-        var hasMore: Bool
-        var history: String?
-        var covered: Int?
-        var clearFloorSeq: Int?
-    }
-    private static let maxBytes = 6 << 20
-    /// The caches folder holding the copies. v2: items carry `wake`; older copies would keep the merged turns until
-    /// they scrolled out. v3: notices carry `task` (a page's copy of an item never replaces the cached one: old
-    /// notices stayed centered blocks). v4: Codex unknown events are retained and external sources have distinct identities.
-    /// v5: several groups of hubs (docs/protocol/multi-hub.md): the default group's copies at the top, another group's in
-    /// `group-<id>/`. v6: a Feishu /agent request's first message is rewritten by the hub (its instructions in a
-    /// <persona-context> block, #876), so v5's copies would keep showing the old text: they are dropped, not moved
-    /// (`dropOlder`). v7: items carry `client_msg_id`, the message sent from the phone they came from (#968).
-    /// v8: folds carry the images their work looked at (`Fold.images`); v7's folds had none, and their turns no strip.
-    /// v9: user lines Persona typed in for the model carry `injected` (docs/protocol/protocol.md「Messages injected by Persona」, #2358).
-    /// v10: a background workflow's end notice is kind `workflow` (#3731) and the hub gives it in the App's language
-    /// (#5511); v9's copies would keep its Chinese text for English and Japanese users. v11: folds carry the task
-    /// lists their calls left (`Fold.tasks`), the chat's plan while its TodoWrite is folded (#5602).
-    /// v12: relayed and automated assistant input retains additive source metadata.
-    /// v13: cached tails count user questions, not automatic supervision; discard the old shallow tails.
-    /// v14: injected supervision levels and folded promotion are retained, including client evidence on replaced folds.
-    /// v16: tool results carry `outcome` (docs/protocol/protocol.md "Tool outcomes", #4303); older copies have none, and
-    /// their denied or interrupted calls would stay red.
-    /// v17: refusal notices carry `model_refusal` and their text is the refusal's words (#4489); an older hub made it the
-    /// record's whole line, which v16's copies would keep showing.
-    /// v18: Codex commentary is assistant text rather than thinking; older cached items would keep hiding mid-turn answers.
-    /// v19: Paseo's input to an agent is another session's message, a subagent's task note or a notice (#8220); v18's
-    /// copies would keep the raw <paseo-system> envelopes as the user's bubbles.
-    /// v20: Codex sleeps, subagent activity and subagent waits are tool calls, not notices (#10436); v19's copies would
-    /// keep the notice under the call's id.
-    /// v21: pages retain silent finish receipts, and narration stays distinguishable from a final reply.
-    /// v22: replies retain the model that wrote each assistant item; older copies could not mark model changes.
-    /// v23: Codex image generation completions are Read items; older copies keep their notices without the image strip.
-    /// v24: tool_result and fold items carry out-of-band tool_views (interactive maps, etc.); older copies omit them.
-    /// v25: folds retain `changes` for completed Agent turn Changed Files cards (#12016); older copies lacked `changes`.
-    /// v26: tool results and folds retain the plan snapshots that came with them.
-    /// Bump it whenever the item structure or the text the hub gives an item changes.
-    // v27 omits private extension cards from the transcript. Discard pre-filter disk copies.
-    // v28: folds carry optional scope/rounds/categories for server background placeholders (Phase 4A).
-    // v29: the HTML pages a reply shows are items of their own kind (#41217); older copies kept them as unknown ones.
-    static let folder = "chats-v29"
-
-    /// Once per launch, before the first copy is read or written (a static let runs once, on whichever thread asks first).
-    private static let dropOlder: Void = {
-        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
-        // Off the caller's thread (often the main actor): the current folder is never among them, so nothing waits for it.
-        Task.detached(priority: .utility) { removeOlderFolders(in: base) }
-    }()
-
-    /// Removes every older version's folder in `base`, not only the one right before: a phone that skipped versions
-    /// between installs kept each skipped one's copies, read by nothing (#8340).
-    static func removeOlderFolders(in base: URL) {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
-        for name in names where name != folder && isFolder(name) {
-            try? FileManager.default.removeItem(at: base.appending(path: name))
-        }
-    }
-
-    /// Whether a caches folder is one of ChatCache's, this version or an older one ("chats", "chats-v<N>"): what
-    /// Settings › Storage counts under 「Agent 对话」.
-    static func isFolder(_ name: String) -> Bool {
-        guard name != "chats" else { return true }
-        guard name.hasPrefix("chats-v") else { return false }
-        let version = name.dropFirst("chats-v".count)
-        return !version.isEmpty && version.allSatisfy { $0.isASCII && $0.isNumber }
-    }
-
-    /// The default group's copies where they always were; another group's in a folder of its own (docs/protocol/multi-hub.md:
-    /// the same machine and session ids can be in two groups).
-    /// Threshold above which `save` also maintains a compact `.tail.json` slice for instant first-frame restore.
-    static let tailThresholdBytes = 256 * 1024
-    /// Minimum recent items kept in `.tail.json` (expanded backward to whole `seq` lines so a line is never cut).
-    static let tailItemLimit = 30
-
-    private static func url(_ key: SessionKey, in root: URL?) -> URL? {
-        guard let dir = directory(key.group, in: root) else { return nil }
-        let safe = "\(key.machineID)_\(key.sessionID)".map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return dir.appending(path: String(safe) + ".json")
-    }
-
-    static func tailURL(_ key: SessionKey, in root: URL? = nil) -> URL? {
-        guard let dir = directory(key.group, in: root) else { return nil }
-        let safe = "\(key.machineID)_\(key.sessionID)".map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return dir.appending(path: String(safe) + ".tail.json")
-    }
-
-    /// The last `limit` items aligned to whole `seq` boundaries (never splitting a multi-part transcript line).
-    static func tailSlice(_ items: [Item], limit: Int = tailItemLimit) -> [Item] {
-        guard items.count > limit, limit > 0 else { return items }
-        var start = items.count - limit
-        while start > 0 && items[start].seq == items[start - 1].seq { start -= 1 }
-        return start > 0 ? Array(items[start...]) : items
-    }
-
-    private static func directory(_ group: String, in root: URL?) -> URL? {
-        // An isolated model owns its cache too; late saves must never target another model's disk.
-        if root == nil { _ = dropOlder }
-        guard let base = root ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let dir = base.appending(path: folder)
-        guard !group.isEmpty else { return dir }
-        let safe = group.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return dir.appending(path: "group-" + String(safe))
-    }
-
-    /// A group that is gone: its copies go too (the default group's: the files at the top, not the other groups' folders).
-    static func removeGroup(_ group: String, in root: URL? = nil) {
-        ChatPrewarmCache.shared.invalidateGroup(group, in: root)
-        guard let dir = directory(group, in: root) else { return }
-        guard group.isEmpty else { try? FileManager.default.removeItem(at: dir); return }
-        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        for f in files where f.pathExtension == "json" { try? FileManager.default.removeItem(at: f) }
-    }
-
-    private struct CacheLocation: Hashable, Sendable {
-        let key: SessionKey
-        let root: URL?
-    }
-
-    struct Snapshot: Equatable, Sendable {
-        var items: [Item]
-        var hasMore: Bool
-        var history: String?
-        var covered: Int?
-        var clearFloorSeq: Int? = nil
-    }
-
-    private struct DuplicateUserKey: Hashable, Sendable {
-        let seq: Int
-        let part: Int
-        let clientMsgID: String
-    }
-
-    /// What of a chat may be cached: its committed part only. While a live synthetic projection inflates `covered`
-    /// past persisted history (`committedToSeq`), the items past the watermark are left out and the cursor stays at
-    /// it, so a restart reads that tail again instead of restoring a projection the persisted lines have since
-    /// replaced.
-    static func committedSnapshot(
-        items: [Item], hasMore: Bool, history: String?, covered: Int?,
-        committedToSeq: Int?, clearFloorSeq: Int? = nil
-    ) -> Snapshot {
-        let maxEnd = items.lazy.map { max($0.seq, $0.fold?.throughSeq ?? $0.seq) }.max() ?? 0
-        let upper = max(covered ?? 0, maxEnd)
-        guard let committed = committedToSeq, committed >= 0, committed < upper else {
-            return Snapshot(items: items, hasMore: hasMore, history: history, covered: covered, clearFloorSeq: clearFloorSeq)
-        }
-        // Any fold spanning across `safeCovered` (including a plan-bearing fold whose `retainedFromSeq` sits below the
-        // watermark while `seq` or `throughSeq` exceeds it) carries uncommitted steps; drop it and pull the safe cursor
-        // back before its start until no remaining fold straddles the boundary.
-        let floor = clearFloorSeq ?? 0
-        var safeCovered = committed
-        while true {
-            var nextCovered = safeCovered
-            for item in items {
-                let itemStart = min(item.seq, item.foldStartSeq)
-                let itemEnd = max(item.seq, item.fold?.throughSeq ?? item.seq)
-                if itemStart <= safeCovered && itemEnd > safeCovered {
-                    nextCovered = min(nextCovered, max(floor, itemStart - 1))
-                }
-            }
-            if nextCovered == safeCovered { break }
-            safeCovered = nextCovered
-        }
-        let kept = items.filter { item in
-            let itemStart = min(item.seq, item.foldStartSeq)
-            let itemEnd = max(item.seq, item.fold?.throughSeq ?? item.seq)
-            return itemStart <= safeCovered && itemEnd <= safeCovered
-        }
-        return Snapshot(
-            items: kept,
-            hasMore: hasMore,
-            history: history,
-            covered: safeCovered,
-            clearFloorSeq: clearFloorSeq
-        )
-    }
-
-    /// Repairs a cache an older build wrote with a stale synthetic projection beside the persisted copy of the same
-    /// user message: two user items at one seq and block with the same non-empty `client_msg_id` but different ids.
-    /// Which copy is current cannot be told offline, so the cache is cut before the first such seq and the cursor
-    /// moved back to it: the catch-up read after restore brings that tail back from the hub. Messages with different
-    /// client ids, other blocks of a line and anything else are kept.
-    static func withoutDuplicateUserProjections(
-        items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int? = nil
-    ) -> Snapshot? {
-        var seen: [DuplicateUserKey: String] = [:]
-        var cut: Int?
-        for item in items {
-            guard item.role == "user", let clientID = item.clientMsgID, !clientID.isEmpty else { continue }
-            let key = DuplicateUserKey(seq: item.seq, part: item.part, clientMsgID: clientID)
-            if let first = seen[key] {
-                if first != item.id {
-                    cut = cut.map { min($0, item.seq) } ?? item.seq
-                }
-            } else {
-                seen[key] = item.id
-            }
-        }
-        guard let at = cut else {
-            return Snapshot(items: items, hasMore: hasMore, history: history, covered: covered, clearFloorSeq: clearFloorSeq)
-        }
-        let kept = items.filter { $0.seq < at }
-        if kept.isEmpty {
-            guard let floor = clearFloorSeq else { return nil }
-            let floorCovered = min(covered ?? floor, max(floor, at - 1))
-            return Snapshot(items: [], hasMore: hasMore, history: history, covered: floorCovered, clearFloorSeq: floor)
-        }
-        let currentCovered = covered ?? (items.last?.seq ?? 0)
-        let nextCovered = min(currentCovered, max(0, at - 1))
-        return Snapshot(items: kept, hasMore: hasMore, history: history, covered: nextCovered, clearFloorSeq: clearFloorSeq)
-    }
-
-    private static func committedEntry(_ entry: Entry, committedToSeq: Int?) -> Entry {
-        let snap = committedSnapshot(
-            items: entry.items, hasMore: entry.hasMore, history: entry.history,
-            covered: entry.covered, committedToSeq: committedToSeq, clearFloorSeq: entry.clearFloorSeq
-        )
-        return Entry(items: snap.items, hasMore: snap.hasMore, history: snap.history,
-                     covered: snap.covered, clearFloorSeq: snap.clearFloorSeq)
-    }
-
-    private static func repaired(_ entry: Entry) -> Entry? {
-        guard let clean = withoutDuplicateUserProjections(
-            items: entry.items, hasMore: entry.hasMore, history: entry.history,
-            covered: entry.covered, clearFloorSeq: entry.clearFloorSeq
-        ) else { return nil }
-        return Entry(items: clean.items, hasMore: clean.hasMore, history: clean.history,
-                     covered: clean.covered, clearFloorSeq: clean.clearFloorSeq)
-    }
-
-    private struct PendingWrite: Sendable {
-        let id: UUID
-        let entry: Entry
-        let committedToSeq: Int?
-
-        var snapshot: Entry {
-            ChatCache.windowEntry(ChatCache.committedEntry(entry, committedToSeq: committedToSeq))
-        }
-    }
-
-    private struct Removal: Sendable {
-        let root: URL?
-        let group: String
-        let key: SessionKey?
-
-        func matches(_ location: CacheLocation) -> Bool {
-            root == location.root && group == location.key.group && (key == nil || key == location.key)
-        }
-    }
-
-    private struct Pending: Sendable {
-        var writes: [CacheLocation: PendingWrite] = [:]
-        var removals: [UUID: Removal] = [:]
-    }
-    private static let pending = OSAllocatedUnfairLock(initialState: Pending())
-
-    /// Keep the latest submitted value for a chat that reopens before its write reaches disk. Queued work carries
-    /// only the location and id, so superseded snapshots do not pile up behind a slow write.
-    @MainActor
-    static func queueSave(_ key: SessionKey, items: [Item], hasMore: Bool, history: String?, covered: Int?,
-                          committedToSeq: Int? = nil, clearFloorSeq: Int? = nil, in root: URL?) {
-        ChatPrewarmCache.shared.invalidate(key, in: root)
-        let location = CacheLocation(key: key, root: root)
-        let id = UUID()
-        let entry = Entry(items: items, hasMore: hasMore, history: history, covered: covered, clearFloorSeq: clearFloorSeq)
-        pending.withLock { $0.writes[location] = PendingWrite(id: id, entry: entry, committedToSeq: committedToSeq) }
-        CacheWrites.enqueue {
-            guard let write = pending.withLock({ $0.writes[location] }), write.id == id else { return }
-            let entry = write.snapshot
-            if entry.items.isEmpty && entry.clearFloorSeq == nil {
-                remove(key, in: root)
-            } else {
-                save(key, items: entry.items, hasMore: entry.hasMore, history: entry.history, covered: entry.covered,
-                     clearFloorSeq: entry.clearFloorSeq, in: root)
-            }
-            pending.withLock {
-                if $0.writes[location]?.id == id { $0.writes[location] = nil }
-            }
-        }
-    }
-
-    /// Order deletions after submitted writes and hide the old file from a chat opened while deletion is queued.
-    @MainActor
-    static func queueRemoval(group: String, key: SessionKey? = nil, in root: URL?) {
-        if let key {
-            ChatPrewarmCache.shared.invalidate(key, in: root)
-        } else {
-            ChatPrewarmCache.shared.invalidateGroup(group, in: root)
-        }
-        let id = UUID()
-        let removal = Removal(root: root, group: group, key: key)
-        pending.withLock {
-            $0.removals[id] = removal
-            $0.writes = $0.writes.filter { !removal.matches($0.key) }
-        }
-        CacheWrites.enqueue {
-            if let key { remove(key, in: root) } else { removeGroup(group, in: root) }
-            _ = pending.withLock { $0.removals.removeValue(forKey: id) }
-        }
-    }
-
-    /// Maximum items kept in a session's continuous tail window (Web parity: 2,000).
-    static let maxWindowItems = 2000
-
-    /// One session's bounded contiguous tail window: trims only from the oldest end, keeping whole transcript lines,
-    /// and reports whether anything was dropped so `hasMore` stays true.
-    static func continuousWindow(_ items: [Item], limit: Int = maxWindowItems) -> (items: [Item], trimmed: Bool) {
-        guard items.count > limit, limit > 0 else { return (items, false) }
-        var start = items.count - limit
-        while start < items.count && start > 0 && items[start].seq == items[start - 1].seq { start += 1 }
-        guard start > 0 && start < items.count else { return (items, false) }
-        return (Array(items[start...]), true)
-    }
-
-    private static func windowEntry(_ entry: Entry) -> Entry {
-        let current = entry.clearFloorSeq.map { floor in entry.items.filter { $0.seq > floor } } ?? entry.items
-        let (items, trimmed) = continuousWindow(current)
-        return Entry(items: items, hasMore: entry.hasMore || trimmed,
-                     history: entry.history, covered: entry.covered, clearFloorSeq: entry.clearFloorSeq)
-    }
-
-    /// Reads the compact `.tail.json` slice for a large chat when no fresher in-memory write is queued.
-    static func loadTail(_ key: SessionKey, in root: URL? = nil) -> (items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int?)? {
-        let location = CacheLocation(key: key, root: root)
-        let (hasWrite, removing) = pending.withLock {
-            ($0.writes[location] != nil, $0.removals.values.contains { $0.matches(location) })
-        }
-        guard !hasWrite, !removing, let url = tailURL(key, in: root), let data = try? Data(contentsOf: url),
-              let entry = try? JSON.decoder.decode(Entry.self, from: data),
-              let clean = repaired(entry) else { return nil }
-        if clean.items.isEmpty, clean.clearFloorSeq == nil { return nil }
-        return (clean.items, clean.hasMore, clean.history, clean.covered, clean.clearFloorSeq)
-    }
-
-    /// Whether a cache file (or queued write not yet removed) exists on disk for `key`, even when `load` returns `nil`
-    /// after repairing a legacy corrupt file.
-    static func hasCacheFile(_ key: SessionKey, in root: URL? = nil) -> Bool {
-        let location = CacheLocation(key: key, root: root)
-        let (hasWrite, removing) = pending.withLock {
-            ($0.writes[location] != nil, $0.removals.values.contains { $0.matches(location) })
-        }
-        if hasWrite { return true }
-        guard !removing, let url = url(key, in: root) else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
-    }
-
-    /// Optional slow-load telemetry callback (`source`, `start`, `end`, `bytes`, `itemCount`).
-    /// Stored inside a struct (never a bare closure in `OSAllocatedUnfairLock`, #36196).
-    nonisolated private struct SlowLoadObserver: Sendable {
-        var record: (@Sendable (String, Date, Date, Int, Int) -> Void)?
-    }
-
-    private static let slowLoadObserver = OSAllocatedUnfairLock(initialState: SlowLoadObserver())
-    static let slowLoadFloorMS: Double = 16
-
-    static var onSlowLoad: (@Sendable (String, Date, Date, Int, Int) -> Void)? {
-        get { slowLoadObserver.withLock { $0.record } }
-        set { slowLoadObserver.withLock { $0.record = newValue } }
-    }
-
-    static func load(_ key: SessionKey, in root: URL? = nil) -> (items: [Item], hasMore: Bool, history: String?, covered: Int?, clearFloorSeq: Int?)? {
-        let observer = slowLoadObserver.withLock { $0.record }
-        let startedAt = observer != nil ? Date() : nil
-        let location = CacheLocation(key: key, root: root)
-        let (queued, removing) = pending.withLock {
-            ($0.writes[location], $0.removals.values.contains { $0.matches(location) })
-        }
-        if let queued {
-            let entry = queued.snapshot
-            guard let clean = repaired(entry) else { return nil }
-            if clean.items.isEmpty, clean.clearFloorSeq == nil { return nil }
-            if let observer, let startedAt {
-                let endedAt = Date()
-                if endedAt.timeIntervalSince(startedAt) * 1000 >= slowLoadFloorMS {
-                    observer("pending", startedAt, endedAt, 0, clean.items.count)
-                }
-            }
-            return (clean.items, clean.hasMore, clean.history, clean.covered, clean.clearFloorSeq)
-        }
-        guard !removing, let url = url(key, in: root), let data = try? Data(contentsOf: url),
-              let entry = try? JSON.decoder.decode(Entry.self, from: data),
-              let clean = repaired(entry) else { return nil }
-        if clean.items.isEmpty, clean.clearFloorSeq == nil { return nil }
-        if let observer, let startedAt {
-            let endedAt = Date()
-            if endedAt.timeIntervalSince(startedAt) * 1000 >= slowLoadFloorMS {
-                observer("disk", startedAt, endedAt, data.count, clean.items.count)
-            }
-        }
-        return (clean.items, clean.hasMore, clean.history, clean.covered, clean.clearFloorSeq)
-    }
-
-    static func removeAll() {
-        _ = dropOlder
-        ChatPrewarmCache.shared.clear()
-        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
-        try? FileManager.default.removeItem(at: base.appending(path: folder))
-    }
-
-    static func remove(_ key: SessionKey, in root: URL? = nil) {
-        ChatPrewarmCache.shared.invalidate(key, in: root)
-        if let url = url(key, in: root) { try? FileManager.default.removeItem(at: url) }
-        if let tail = tailURL(key, in: root) { try? FileManager.default.removeItem(at: tail) }
-    }
-
-    static func save(_ key: SessionKey, items: [Item], hasMore: Bool, history: String? = nil, covered: Int? = nil,
-                     committedToSeq: Int? = nil, clearFloorSeq: Int? = nil, in root: URL? = nil) {
-        ChatPrewarmCache.shared.invalidate(key, in: root)
-        let committed = committedSnapshot(
-            items: items, hasMore: hasMore, history: history, covered: covered,
-            committedToSeq: committedToSeq, clearFloorSeq: clearFloorSeq
-        )
-        guard let url = url(key, in: root) else { return }
-        guard !committed.items.isEmpty || committed.clearFloorSeq != nil else {
-            if committedToSeq != nil { remove(key, in: root) }
-            return
-        }
-        let safe = committed.items.map { item in
-            var copy = item
-            if item.role == "assistant", let text = item.text { copy.text = AssistantCardText.forPersistentCache(text) }
-            if let views = item.toolViews { copy.toolViews = views.filter(\.allowsPersistentCache) }
-            if let views = item.fold?.toolViews { copy.fold?.toolViews = views.filter { $0.view.allowsPersistentCache } }
-            return copy
-        }
-        var entry = Entry(items: safe, hasMore: committed.hasMore, history: committed.history,
-                          covered: committed.covered, clearFloorSeq: committed.clearFloorSeq)
-        guard var data = try? CacheWrites.encoder.encode(entry) else { return }
-        if data.count > maxBytes { // screenshots make turns huge: keep the words, drop the pictures
-            entry.items = safe.filter { $0.kind != .image }
-            guard let slim = try? CacheWrites.encoder.encode(entry) else { return }
-            data = slim
-        }
-        if data.count > maxBytes, !entry.items.isEmpty {
-            // Still over budget: trim only from the oldest end, keeping whole lines, and keep paging available.
-            let items = entry.items
-            func alignedStart(_ raw: Int) -> Int {
-                var start = max(0, min(raw, items.count))
-                while start < items.count && start > 0 && items[start].seq == items[start - 1].seq { start += 1 }
-                return start
-            }
-            var low = 1, high = items.count, best: (items: [Item], data: Data)?
-            while low <= high {
-                let mid = (low + high) / 2
-                let start = alignedStart(mid)
-                guard start < items.count else { high = mid - 1; continue }
-                var probe = entry
-                probe.items = Array(items[start...])
-                if let encoded = try? CacheWrites.encoder.encode(probe), encoded.count <= maxBytes {
-                    best = (probe.items, encoded)
-                    high = mid - 1
-                } else {
-                    low = mid + 1
-                }
-            }
-            if let best {
-                entry.items = best.items
-                entry.hasMore = entry.hasMore || best.items.count < items.count
-                data = best.data
-            }
-        }
-        CacheWrites.writeIfChanged(data, to: url)
-        if let tailPath = tailURL(key, in: root) {
-            let tailItems = tailSlice(entry.items, limit: tailItemLimit)
-            if data.count > tailThresholdBytes, tailItems.count < entry.items.count {
-                let tailEntry = Entry(items: tailItems, hasMore: true, history: entry.history,
-                                      covered: entry.covered, clearFloorSeq: entry.clearFloorSeq)
-                if let tailData = try? CacheWrites.encoder.encode(tailEntry) {
-                    CacheWrites.writeIfChanged(tailData, to: tailPath)
-                }
-            } else {
-                try? FileManager.default.removeItem(at: tailPath)
-            }
-        }
-    }
-
-    /// Items from the `turns`-th last user question on; automatic prompts do not consume the budget (never half a transcript line: what a page before
-    /// its first seq would bring back leaves out the rest of that line).
-    static func tail(_ items: [Item], turns: Int) -> [Item] {
-        var seen = 0
-        var start = 0
-        for i in items.indices.reversed() where items[i].role == "user" && items[i].kind == .text
-            && items[i].queued != true && items[i].wake != true && Injected.of(items[i]) == nil {
-            seen += 1
-            if seen == turns { start = i; break }
-        }
-        guard start > 0 else { return items }
-        var launches: [String: Int] = [:]
-        var question = 0
-        for i in items.indices {
-            let item = items[i]
-            if item.isUserInput, item.queued != true, Injected.of(item) == nil { question = i }
-            if item.kind == .toolUse, item.toolName == "Agent" || item.toolName == "Task", let id = item.toolUseID {
-                launches[id] = question
-            }
-        }
-        var i = items.count - 1
-        while i >= start {
-            let item = items[i]
-            if item.task?.kind == "agent", let call = item.toolUseID ?? item.task?.toolUseID, let launch = launches[call] {
-                start = min(start, launch)
-            }
-            i -= 1
-        }
-        while start > 0 && items[start - 1].seq == items[start].seq { start -= 1 }
-        return Array(items[start...])
-    }
-}
-
-/// Bounded LRU cache of pre-decoded & pre-built chat payloads warmed off `@MainActor` so opening a recent
-/// conversation paints its first frame without synchronous disk I/O or row/block/task construction.
-nonisolated final class ChatPrewarmCache: Sendable {
-    static let shared = ChatPrewarmCache()
-
-    struct Prewarmed: Sendable {
-        let items: [Item]
-        let hasMore: Bool
-        let history: String?
-        let covered: Int
-        let clearFloorSeq: Int?
-        let rows: [ChatRow]
-        let blocks: [ChatBlock]
-        let tasks: TaskIndex
-        let derived: ChatStoreDerived
-
-        init(
-            items: [Item],
-            hasMore: Bool,
-            history: String?,
-            covered: Int,
-            clearFloorSeq: Int?,
-            rows: [ChatRow],
-            blocks: [ChatBlock],
-            tasks: TaskIndex,
-            derived: ChatStoreDerived = .empty
-        ) {
-            self.items = items
-            self.hasMore = hasMore
-            self.history = history
-            self.covered = covered
-            self.clearFloorSeq = clearFloorSeq
-            self.rows = rows
-            self.blocks = blocks
-            self.tasks = tasks
-            self.derived = derived
-        }
-    }
-
-    private struct CacheKey: Hashable, Sendable {
-        let key: SessionKey
-        let root: URL?
-    }
-
-    private struct GroupScope: Hashable, Sendable {
-        let group: String
-        let root: URL?
-    }
-
-    private struct State: Sendable {
-        var entries: [CacheKey: Prewarmed] = [:]
-        var order: [CacheKey] = []
-        var totalItems = 0
-        var generation: UInt64 = 0
-        var lastClearGeneration: UInt64 = 0
-        var invalidatedAt: [CacheKey: UInt64] = [:]
-        var groupInvalidatedAt: [GroupScope: UInt64] = [:]
-    }
-
-    let maxEntries: Int
-    let maxTotalItems: Int
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    init(maxEntries: Int = 16, maxTotalItems: Int = 12_000) {
-        self.maxEntries = max(1, maxEntries)
-        self.maxTotalItems = max(1, maxTotalItems)
-    }
-
-    /// Removes and returns a prewarmed entry if present.
-    func take(_ key: SessionKey, in root: URL? = nil) -> Prewarmed? {
-        let cacheKey = CacheKey(key: key, root: root)
-        return state.withLock { s in
-            guard let entry = s.entries.removeValue(forKey: cacheKey) else { return nil }
-            s.order.removeAll { $0 == cacheKey }
-            s.totalItems = max(0, s.totalItems - entry.items.count)
-            return entry
-        }
-    }
-
-    func contains(_ key: SessionKey, in root: URL? = nil) -> Bool {
-        let cacheKey = CacheKey(key: key, root: root)
-        return state.withLock { $0.entries[cacheKey] != nil }
-    }
-
-    var count: Int {
-        state.withLock { $0.entries.count }
-    }
-
-    var totalItemCount: Int {
-        state.withLock { $0.totalItems }
-    }
-
-    var currentGeneration: UInt64 {
-        state.withLock { $0.generation }
-    }
-
-    func store(_ entry: Prewarmed, for key: SessionKey, in root: URL? = nil, expectedGeneration: UInt64? = nil) {
-        guard entry.items.count <= maxTotalItems else { return }
-        let cacheKey = CacheKey(key: key, root: root)
-        let groupScope = GroupScope(group: key.group, root: root)
-        state.withLock { s in
-            if let expectedGeneration {
-                if expectedGeneration < s.lastClearGeneration { return }
-                if let groupInv = s.groupInvalidatedAt[groupScope], expectedGeneration < groupInv { return }
-                if let keyInv = s.invalidatedAt[cacheKey], expectedGeneration < keyInv { return }
-            }
-            if let existing = s.entries.removeValue(forKey: cacheKey) {
-                s.totalItems = max(0, s.totalItems - existing.items.count)
-                s.order.removeAll { $0 == cacheKey }
-            }
-            s.entries[cacheKey] = entry
-            s.order.append(cacheKey)
-            s.totalItems += entry.items.count
-            while s.order.count > maxEntries || s.totalItems > maxTotalItems {
-                let oldest = s.order.removeFirst()
-                if let removed = s.entries.removeValue(forKey: oldest) {
-                    s.totalItems = max(0, s.totalItems - removed.items.count)
-                }
-            }
-        }
-    }
-
-    /// Decodes and prebuilds `keys` off the main actor on a `.utility` detached task.
-    func prewarm(_ keys: [SessionKey], in root: URL? = nil) {
-        guard !keys.isEmpty else { return }
-        var seen = Set<SessionKey>()
-        let unique = keys.filter { seen.insert($0).inserted }.prefix(maxEntries)
-        let startGen = state.withLock { $0.generation }
-        let keysToWarm = Array(unique)
-        Task.detached(priority: .utility) { [self] in
-            for key in keysToWarm {
-                guard !Task.isCancelled else { return }
-                if self.contains(key, in: root) { continue }
-                guard let loaded = ChatCache.load(key, in: root) else { continue }
-                let items = ChatStore.withImageRefs(loaded.items, key)
-                let rows = ChatStore.buildRows(items)
-                let blocks = ChatBlock.build(rows)
-                let tasks = TaskIndex.build(items)
-                let derived = ChatStoreDerived.build(items)
-                let prewarmed = Prewarmed(
-                    items: items,
-                    hasMore: loaded.hasMore,
-                    history: loaded.history,
-                    covered: loaded.covered ?? (items.last?.seq ?? 0),
-                    clearFloorSeq: loaded.clearFloorSeq,
-                    rows: rows,
-                    blocks: blocks,
-                    tasks: tasks,
-                    derived: derived
-                )
-                self.store(prewarmed, for: key, in: root, expectedGeneration: startGen)
-            }
-        }
-    }
-
-    func invalidate(_ key: SessionKey, in root: URL? = nil) {
-        let cacheKey = CacheKey(key: key, root: root)
-        state.withLock { s in
-            s.generation &+= 1
-            s.invalidatedAt[cacheKey] = s.generation
-            if let removed = s.entries.removeValue(forKey: cacheKey) {
-                s.totalItems = max(0, s.totalItems - removed.items.count)
-                s.order.removeAll { $0 == cacheKey }
-            }
-            let limit = maxEntries * 4
-            if s.invalidatedAt.count > limit {
-                // Prune oldest half while advancing `lastClearGeneration` so no older in-flight prewarm can ever slip past.
-                let sorted = s.invalidatedAt.sorted { $0.value < $1.value }
-                let dropCount = s.invalidatedAt.count - limit / 2
-                var prunedMax: UInt64 = 0
-                for (oldKey, gen) in sorted.prefix(dropCount) {
-                    s.invalidatedAt.removeValue(forKey: oldKey)
-                    prunedMax = max(prunedMax, gen)
-                }
-                s.lastClearGeneration = max(s.lastClearGeneration, prunedMax)
-            }
-        }
-    }
-
-    func invalidateGroup(_ group: String, in root: URL? = nil) {
-        let scope = GroupScope(group: group, root: root)
-        state.withLock { s in
-            s.generation &+= 1
-            s.groupInvalidatedAt[scope] = s.generation
-            let matching = s.order.filter { $0.key.group == group && $0.root == root }
-            for cacheKey in matching {
-                s.invalidatedAt[cacheKey] = s.generation
-                if let removed = s.entries.removeValue(forKey: cacheKey) {
-                    s.totalItems = max(0, s.totalItems - removed.items.count)
-                }
-            }
-            s.order.removeAll { $0.key.group == group && $0.root == root }
-            let limit = maxEntries * 4
-            if s.groupInvalidatedAt.count > limit {
-                let sorted = s.groupInvalidatedAt.sorted { $0.value < $1.value }
-                let dropCount = s.groupInvalidatedAt.count - limit / 2
-                var prunedMax: UInt64 = 0
-                for (oldScope, gen) in sorted.prefix(dropCount) {
-                    s.groupInvalidatedAt.removeValue(forKey: oldScope)
-                    prunedMax = max(prunedMax, gen)
-                }
-                s.lastClearGeneration = max(s.lastClearGeneration, prunedMax)
-            }
-        }
-    }
-
-    func clear() {
-        state.withLock { s in
-            s.generation &+= 1
-            s.lastClearGeneration = s.generation
-            s.entries.removeAll()
-            s.order.removeAll()
-            s.totalItems = 0
-            s.invalidatedAt.removeAll()
-            s.groupInvalidatedAt.removeAll()
-        }
-    }
-}
-
-/// The live choices that affect follow-up delivery. Even an omitted steer is part of the hub's receipt.
-nonisolated struct FollowUpDelivery: Hashable, Codable, Sendable {
-    let steer: Bool?
-    let launcher: String?
-    let model: String?
-}
-
-/// A message on its way: shown at once, the request runs in the background.
-nonisolated struct PendingMessage: Identifiable, Hashable, Codable, Sendable {
-    /// waiting: no network or no hub; it goes by itself once the app is connected and caught up (AppModel.flushOutbox).
-    enum State: Hashable, Codable, Sendable { case sending, sent, failed, waiting }
-    /// An Agent hand-off's filing intent, restored with the outbox so delivery after an app relaunch still files the item.
-    struct InboxHandOff: Hashable, Codable, Sendable {
-        let itemID: String
-        let manager: String?
-        /// The inbox the item came from; its Agent can be on another hub. The pairing survives regrouping.
-        var sourceGroup: String? = nil
-        var sourcePairing: String? = nil
-        var filed = false
-    }
-    var id = UUID() {
-        didSet { if id != oldValue { delivery = nil } }
-    }
-    var text: String
-    var images: [ImagePayload]
-    var state: State = .sending
-    /// Why the last send failed, kept with the message so a caller waiting through outbox retries can show the reason.
-    var failure: String?
-    /// The hub's structured refusal (`shell_waiting`), kept so only messages that start definitely refused can be resent.
-    var failureCode: String?
-    var inboxHandOff: InboxHandOff?
-    /// When it was written, in whole seconds (it survives the outbox's JSON as it is); nil in outboxes saved before this
-    /// was kept.
-    var createdAt: Date? = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-    /// The send broke off while the message was being typed (delivered: unknown): it may be on the computer. A resend
-    /// the user asks for goes with a new id, or the hub would answer it from the first one.
-    var mayHaveArrived: Bool?
-    /// The hub refused it with nothing typed (delivered: none: a draft in the computer's input box, a dialog…) and
-    /// answers its id with that refusal from then on: Resend and Clear and Send go with a new id (#6425).
-    var refused: Bool?
-    /// When its sends started coming back waiting while its group's link was up (AppModel.settleSend, `OutboxWait`);
-    /// in memory only: a relaunch starts the run again.
-    var stalledSince: Date?
-    /// How the app wrote it when the user did not type it (a card's button): sent with it, so it never counts as the
-    /// user's own words for a secret hand-off's Always rule.
-    var via: APIClient.MessageVia?
-    /// It was written while the agent worked (the composer's queue mode): the queue strip draws it, not the chat
-    /// (`QueuePlacement`, #1461). nil for one written while the agent was idle, and in outboxes saved before this.
-    var queuedMode: Bool?
-    /// The composer's choice, subject to live guards until the first dispatch.
-    var steer: Bool?
-    /// Absent until dispatch. A new ID after refusal gets its own decision.
-    var delivery: FollowUpDelivery?
-    /// The latest effort choice seen while this message waited. Kept across app and node restarts.
-    var requiredEffort: String?
-    /// In-place edit branch group returned by Phase-1 rewind (`edit_group_id`, #18238). Preserved across retries.
-    var editGroupID: String? = nil
-    /// Source item ID whose images the server reuses on an in-place edit (`reuse_images_from_item_id`, #18238).
-    var reuseImagesFromItemID: String? = nil
-    /// Draft text to clear in a terminal Claude input box on Phase-2 send or retry (`clear_draft`, #18238).
-    var editClearDraft: String? = nil
-    /// Serialized `PersonaAgentSwitch.SwitchSendIntent` captured at send time (`planSend`); optional for older outbox entries.
-    var switchIntent: Data? = nil
-    /// Waiting locally while a pending engine switch write or complete-row reconciliation settles (`.waitForSwitch`).
-    var waitsForSwitch: Bool? = nil
-    /// Persisted once the handoff send has been dispatched to the Hub so reconnect/relaunch checks receipts before retry.
-    var switchDispatched: Bool? = nil
-    /// Whether a request with it ever left for the hub. false: never, so nothing in the chat can be it (`arrived`). It turns
-    /// true, on disk too, before the first request leaves, and stays so for a message sent again after an unknown outcome:
-    /// the first try's copy may still come in. nil where it is not known (an outbox saved before this was kept).
-    var dispatched: Bool?
-    /// A line of the chat with its words and no id came in, and nobody knows whether it is this message (a request left, no
-    /// answer came): the hub is asked before it goes again or its bubble does (`AppModel.askAboutSeen`).
-    var wordsSeen: Bool?
-
-    private enum CodingKeys: String, CodingKey {
-        case id, text, images, state, failure, failureCode, inboxHandOff, createdAt, mayHaveArrived, refused, via, queuedMode, steer, delivery, requiredEffort
-        case editGroupID, reuseImagesFromItemID, editClearDraft
-        case switchIntent, waitsForSwitch, switchDispatched, dispatched, wordsSeen
-    }
-
-    /// The hub refused it with nothing typed, and answers its id with that refusal from then on: it goes again as a message
-    /// that has not been out yet.
-    mutating func renewAfterRefusal() {
-        id = UUID()
-        refused = nil
-        dispatched = false
-    }
-
-    /// Only on this phone as far as it knows: failed, or waiting for the network. Deleting it (its long press, its mark's
-    /// menu) drops the bubble and its outbox entry and sends nothing (#4626). One being sent may be arriving and a sent
-    /// one is the hub's: neither can be deleted.
-    var onlyHere: Bool { state == .failed || state == .waiting }
-
-    /// Comparable form: what the transcript keeps of it — the phone's image note, pasted wrappers and Claude's
-    /// "[Image #21]" placeholders removed, whitespace ignored, and a context or file block read under either
-    /// generation's tag name (historical transcripts may keep the previous tag).
-    private static let normalized = TextMemo<String>(limit: 512)
-
-    static func normalize(_ s: String) -> String {
-        normalized(s) { s in
-            var t = s.replacingOccurrences(of: #"(<\s*/?\s*)"# + HubNaming.productPattern + #"-(context|file)"#,
-                                           with: "$1persona-$2", options: .regularExpression)
-            for pattern in [#"<attached_images>[\s\S]*?</attached_images>"#, #"<[\\/]*pasted_content[^>]*>"#, #"\[Image #\d+\]"#, #"\s+"#] {
-                t = t.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-            }
-            return t
-        }
-    }
-
-    /// This transcript item is the message. An item the hub tied to a message (`Item.clientMsgID`) is the one with that
-    /// id, whatever its role, kind or words (a rewritten text, the notice `/compact` became), and no other: two "Continue"
-    /// each take their own bubble. One it tied to none: a user message that arrived after it was written (two minutes'
-    /// slack for the computer's clock), with its text — when the page cut a long one, its start. An older message with
-    /// the same words (a second "Continue") is not it: the bubble of one never sent stayed gone. Nor is any item one that
-    /// never left this device (`dispatched`): the same words typed on the computer while the phone was offline took it for
-    /// arrived, and it was never sent. Nor one the hub refused with nothing typed: its bubble is where Retry is.
-    static func arrived(_ p: PendingMessage, as item: Item) -> Bool {
-        if let tied = tied(item, to: p.id) { return tied }
-        if p.dispatched == false || p.refused == true { return false }
-        guard item.role == "user", item.kind == .text, Injected.of(item) == nil, MessageSource.of(item) == nil else { return false }
-        if let created = p.createdAt, let ts = item.ts, ts < created.addingTimeInterval(-120) { return false }
-        guard item.fullSize != nil else { return same(item.text ?? "", p.text) }
-        let start = normalize(item.cutText), whole = normalize(p.text)
-        return start.count >= 8 && whole.hasPrefix(start)
-    }
-
-    /// Whether the hub says this item came from the message with this id; nil when it says nothing (older hubs, or
-    /// the node could not tie it) and only the words can tell. The app sends `uuidString` (upper case): compared
-    /// ignoring case.
-    static func tied(_ item: Item, to id: UUID) -> Bool? {
-        item.clientMsgID.map { $0.caseInsensitiveCompare(id.uuidString) == .orderedSame }
-    }
-
-    /// The transcript's copy of a message sent from here (equal once normalized, or one containing the other:
-    /// Claude adds placeholders and the phone adds notes). Containing only counts for longer texts: a pending "ok"
-    /// was taken for any message with ok in it.
-    static func same(_ a: String, _ b: String) -> Bool {
-        let x = normalize(a), y = normalize(b)
-        guard !x.isEmpty, !y.isEmpty else { return false }
-        return x == y || (min(x.count, y.count) >= 8 && (x.contains(y) || y.contains(x)))
-    }
-}
-
-nonisolated private extension Character {
-    var isCJK: Bool {
-        guard let v = unicodeScalars.first?.value else { return false }
-        return (0x2E80...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v) || (0xFF00...0xFFEF).contains(v) || (0x3000...0x303F).contains(v)
     }
 }

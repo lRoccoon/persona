@@ -35,19 +35,57 @@ def _text(p):
     return text, mentions
 
 
-def _option(c, p):
+def _plain_reply_hint(backend):
+    locale = backend.hook_locale()[1] if hasattr(backend, "hook_locale") else "en"
+    if locale == "zh-Hans":
+        return "将作为会话内的新消息发送，不会引用原消息。"
+    if locale == "ja":
+        return "元のメッセージを引用せず、このチャットに新しいメッセージとして送信します。"
+    return "Sends a new message in the same chat without quoting the original."
+
+
+def _is_open_chat(p):
+    target = p.get("target")
+    return (p.get("channel") == "lark" and isinstance(target, str)
+            and re.fullmatch(r"oc_[A-Za-z0-9_-]{1,253}", target) is not None)
+
+
+def _open_chat_target(c, target):
+    # Lark CLI uses open ids. Local rows are candidates only. Do not search by
+    # name or let a stale id, a missing match or an ambiguous match pick a chat.
+    ids = [row["id"] for row in c.store.all_chats(limit=100)
+           if row["kind"] in ("dm", "group") and re.fullmatch(r"[1-9][0-9]*", row["id"])
+           and not c._is_excluded(row["id"], row["kind"])]
+    infos = c.backend.chat_infos(ids) if ids else {}
+    matches = [cid for cid in ids if infos.get(cid, {}).get("open_chat_id") == target]
+    if len(matches) != 1:
+        raise RpcError("The original conversation could not be verified.", "cannot_send")
+    return matches[0]
+
+
+def _option(c, p, *, preparing=False):
     target = p.get("target")
     if not isinstance(target, str) or not target or len(target) > 256 or target != target.strip() or any(ord(x) < 32 for x in target) or (target.isnumeric() and not re.fullmatch(r"[1-9][0-9]*", target)):
         raise RpcError("An exact recipient or conversation id is required.", "invalid_params")
-    if p.get("reply_to") or p.get("reply_in_thread"):
+    open_chat = _is_open_chat(p)
+    # Inbox includes the source reference in prepare but drops it for a plain
+    # cross-connector send. Never drop a reference on an actual send ourselves.
+    reply = p.get("reply_to")
+    plain = preparing and open_chat and isinstance(reply, str) and re.fullmatch(r"om_[A-Za-z0-9_-]{1,197}", reply)
+    if p.get("reply_in_thread") or (reply and not plain):
         raise RpcError("Quoted and thread replies are not supported by this transport.", "cannot_send")
     if not c._signed_in or not c._account_id:
         raise RpcError("Sign in before using the owner sender.", "cannot_send")
     # No create_chat, search, or cached-kind fallback: preflight must not create remote state or guess a destination.
-    info = c.backend.outbound_chat(target)
+    dispatch = _open_chat_target(c, target) if open_chat else target
+    info = c.backend.outbound_chat(dispatch)
     scope = info.get("scope")
-    dispatch = target
-    if scope == "unknown" and re.fullmatch(r"[1-9][0-9]*", target) and hasattr(c.backend, "outbound_user_dm"):
+    if open_chat:
+        kind = "dm" if scope == "owner_dm" else "group"
+        if (info.get("open_chat_id") != target or c._is_excluded(dispatch, kind)
+                or c.backend.is_thread_chat(dispatch)):
+            raise RpcError("The original conversation could not be verified.", "cannot_send")
+    elif scope == "unknown" and re.fullmatch(r"[1-9][0-9]*", target) and hasattr(c.backend, "outbound_user_dm"):
         # A delegated recipient may be a user id. CheckP2PChatsExistByUser is
         # read-only; never create a chat or infer one from message history.
         dispatch = c.backend.outbound_user_dm(target)
@@ -55,12 +93,13 @@ def _option(c, p):
             raise RpcError("The target is not a visible conversation and no existing direct conversation could be verified for this recipient.", "cannot_send")
         info = c.backend.outbound_chat(dispatch)
         scope = info.get("scope")
-        if scope == "owner_dm" and (not hasattr(c.backend, "outbound_dm_matches") or not c.backend.outbound_dm_matches(dispatch, target)):
+        if scope != "owner_dm":
+            raise RpcError("A user recipient resolves only to a verified direct conversation.", "cannot_send")
+        if not hasattr(c.backend, "outbound_dm_matches") or not c.backend.outbound_dm_matches(dispatch, target):
             raise RpcError("The resolved direct conversation does not contain the exact recipient and the signed-in account.", "cannot_send")
     if scope not in ("owner_dm", "group"):
         raise RpcError("The destination could not be verified as an existing direct or group conversation.", "cannot_send")
-    if dispatch != target and scope != "owner_dm":
-        raise RpcError("A user recipient resolves only to a verified direct conversation.", "cannot_send")
+
     binding = json.dumps([str(c._account_id), target, dispatch, scope], separators=(",", ":"))
     return {"option_key": "owner:" + hashlib.sha256(binding.encode()).hexdigest(),
             "identity": "user", "label": "Feishu — your account", "chat_scope": scope,
@@ -71,14 +110,23 @@ def prepare(c, p):
     if p.get("channel") not in ("larkx", "lark", "feishu"):
         return {"supported": False}
     try:
-        _text(p)
-        option = _option(c, p)
+        # The sender picker can run before a draft exists. Send still requires text.
+        if not _is_open_chat(p) or p.get("text", "") != "" or p.get("mentions"):
+            _text(p)
+        option = _option(c, p, preparing=True)
+        if p.get("reply_to"):
+            option["hint"] = _plain_reply_hint(c.backend)
     except Exception as e:
         reason = str(e) if isinstance(e, RpcError) else "The owner sender is temporarily unavailable."
         return {"supported": True, "options": [{"option_key": "owner:unavailable", "identity": "user",
                 "label": "Feishu — your account", "disabled": True, "chat_scope": "unknown",
                 "unavailable_reason": reason}]}
-    return {"supported": True, "options": [option], "canonical_target": option["resolved_target"]}
+    result = {"supported": True, "options": [option]}
+    # The numeric chat id is private to this connector, not a shared alias
+    # for other senders to probe in place of the original open id.
+    if not _is_open_chat(p):
+        result["canonical_target"] = option["resolved_target"]
+    return result
 
 
 def send(c, p):

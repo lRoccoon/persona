@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/link"
@@ -142,17 +143,17 @@ func TestLinkAttentionOfTheFleetsInputs(t *testing.T) {
 	}
 	card := proto.Interaction{ID: "ix-1", MachineID: "mac", SessionID: "s-1", Kind: proto.IxPermission, OutwardWrite: true, ToolName: "Bash",
 		Summary: "npm test", CreatedAt: time.Now()}
-	putPending(s, &pending{ix: card})
+	pendCard(s, cardbooktest.Card{Ix: card})
 	if a := summary(); a.NeedsYou != 1 || a.Items[0].Notify {
 		t.Fatalf("a card not told yet notifies: %+v", a)
 	}
 	older := card
 	older.CreatedAt = card.CreatedAt.Add(-time.Minute)
-	s.markTold(older) // an older card under the same id, told late: not this one
+	s.fleet.cards.NoteTold(older) // an older card under the same id, told late: not this one
 	if a := summary(); a.Items[0].Notify {
 		t.Fatalf("a newer card under the same id notifies: %+v", a)
 	}
-	s.markTold(card)
+	s.fleet.cards.NoteTold(card)
 	a := summary()
 	if a.NeedsYou != 1 || a.Items[0] != (link.AttentionItem{MachineID: "mac", SessionID: "s-1", Title: "Fix the login redirect",
 		Place: "Mac", Kind: proto.IxPermission, Detail: "npm test", Notify: true, InteractionID: "ix-1", Since: a.Items[0].Since,

@@ -63,5 +63,13 @@
   "env_no": "否",
   "env_none": "未检测到",
   "env_path_show": "展开搜索 PATH（{count} 项）",
-  "env_path_hide": "收起搜索 PATH"
+  "env_path_hide": "收起搜索 PATH",
+  "cli_install": "安装",
+  "cli_installing": "正在安装…",
+  "cli_retry_install": "重试安装",
+  "cli_installed_notice": "已安装，正在刷新工具链…",
+  "cli_install_failed": "安装失败：{error}",
+  "cli_install_old_node": "这台电脑上的 Persona 暂不支持自动安装，请更新后重试或手动安装。",
+  "cli_install_old_hub": "当前 Persona 服务器暂不支持自动安装 Agent CLI。",
+  "cli_install_forbidden": "安装 Agent CLI 需要完整设备权限。"
 }

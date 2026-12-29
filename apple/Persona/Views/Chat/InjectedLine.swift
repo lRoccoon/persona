@@ -112,7 +112,7 @@ struct InjectedLine: View {
         .onTapGesture {
             if let todo {
                 Haptics.tap()
-                store.detailTask = todo
+                TaskNavigationRouter.shared.openTask(todo)
             } else if expandable {
                 toggle()
             }

@@ -213,16 +213,11 @@ func (s *Service) highlightsDirectionSessions(ctx context.Context, cfg Settings,
 			}
 		}
 	}
-	b := &s.directions
-	b.mu.Lock()
-	if s.directionsLocked(ctx) {
-		for id, d := range b.m {
-			if d != nil && d.EndedAt == nil && d.Outside != nil && currentDir(id) &&
-				d.Outside.MachineID != "" && d.Outside.SessionID != "" {
-				out[[2]string{d.Outside.MachineID, d.Outside.SessionID}] = id
-			}
+	records, _ := s.directions().All(ctx)
+	for id, d := range records {
+		if d.EndedAt == nil && d.Outside != nil && currentDir(id) && d.Outside.MachineID != "" && d.Outside.SessionID != "" {
+			out[[2]string{d.Outside.MachineID, d.Outside.SessionID}] = id
 		}
 	}
-	b.mu.Unlock()
 	return out
 }

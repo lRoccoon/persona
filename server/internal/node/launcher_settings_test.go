@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -244,7 +245,7 @@ func TestClaudePluginWorktreeSettingsWithoutHooksPlugin(t *testing.T) {
 	}
 	n := &Node{home: home, dir: filepath.Join(home, ".persona"), logger: log.New(io.Discard, "", 0)}
 	ctx := context.Background()
-	cwd := mkdir(t, filepath.Join(n.dir, nodePluginsDir, "plugin", "worktree"))
+	cwd := mkdir(t, filepath.Join(n.dir, program.DirName, "plugin", "worktree"))
 	repo := mkdir(t, filepath.Join(home, "project"))
 	n.setManaged([]proto.ManagedLauncher{{Name: "gateway", BaseURL: "https://gateway.example.com"}})
 	withLauncherSettings(t, map[string]string{"work": "project-settings.json"})
@@ -301,7 +302,7 @@ func TestClaudePluginWorktreeSettingsWithoutHooksPlugin(t *testing.T) {
 func TestClaudePluginWorktreeSettingsUseLaunchConfigDir(t *testing.T) {
 	home := t.TempDir()
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
-	cwd := mkdir(t, filepath.Join(n.dir, nodePluginsDir, "plugin", "worktree"))
+	cwd := mkdir(t, filepath.Join(n.dir, program.DirName, "plugin", "worktree"))
 	repo := mkdir(t, filepath.Join(home, "project"))
 	defaultProfile := mkdir(t, filepath.Join(home, ".claude"))
 	plainProfile := mkdir(t, filepath.Join(home, ".config", "claude-work"))
@@ -377,7 +378,7 @@ func TestClaudePluginWorktreeSettingsUseLaunchConfigDir(t *testing.T) {
 func TestClaudePluginWorktreeSettingsExcludeAncestorInstructions(t *testing.T) {
 	home := t.TempDir()
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
-	plugins := filepath.Join(n.dir, nodePluginsDir)
+	plugins := filepath.Join(n.dir, program.DirName)
 	parent := filepath.Join(plugins, "plugin", "checkouts")
 	worktree := filepath.Join(parent, "worktree")
 	subdir := filepath.Join(worktree, "subdir")

@@ -30,7 +30,7 @@ func (s *Service) heldBy(ctx context.Context, machine, session string) *proto.In
 }
 
 func (s *Service) releasedCard(ix proto.Interaction) bool {
-	v, _ := s.fleet.cardView(ix.ID)
+	v, _ := s.fleet.cards.View(ix.ID)
 	return ix.Kind == proto.IxPermission && (v.PreparedWaiting() || v.PreparedTerminal())
 }
 
@@ -434,7 +434,7 @@ func (s *Service) finishChannelRun(r *channel.Run, res *channel.Result) (unrelat
 	}
 	close(prog.done)
 	if id := r.Ext["clarify"]; id != "" {
-		clarifyFlow.ChannelEnded(clarifyPortFor(s), id, r.ID)
+		clarifyFlow.ChannelEnded(resolvePortFor(s), id, r.ID)
 	}
 	s.channelsChanged()
 	if ts, ok := sink.(channelTyping); ok && !others {

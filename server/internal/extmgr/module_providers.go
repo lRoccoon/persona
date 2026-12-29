@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/builtinext"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/moduleslot"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
@@ -249,4 +252,63 @@ func (h *Manager) moduleMarket(ctx context.Context, id string) (extension.Market
 		return extension.MarketRecord{}, false
 	}
 	return s.rec, true
+}
+
+// packageContract is what a package of extension id must declare (Options.PackageContracts); nil when the composition
+// asks nothing of it.
+func (h *Manager) packageContract(id string) *moduleslot.Contract {
+	i := slices.IndexFunc(h.opts.PackageContracts, func(c moduleslot.Contract) bool { return c.ID == id })
+	if i < 0 {
+		return nil
+	}
+	return &h.opts.PackageContracts[i]
+}
+
+// breaksPackageContract reports whether m takes the slot or the routes of a contract it does not fulfill, or does so from
+// outside a market.
+func (h *Manager) breaksPackageContract(m *extension.Manifest, fromMarket bool) bool {
+	return slices.ContainsFunc(h.opts.PackageContracts, func(c moduleslot.Contract) bool {
+		return c.Claims(m) && (!fromMarket || !c.Complete(m))
+	})
+}
+
+// heldInstallRefusal is the registry's HeldInstall: only a package that fulfills a contract may go in while its module is
+// off.
+func (h *Manager) heldInstallRefusal(ctx context.Context, m *extension.Manifest, official bool) error {
+	var saved db.ModuleSwitch
+	if h.store == nil || h.opts.EnableModule == nil {
+		return extension.ErrIdentity
+	}
+	if _, err := h.store.Setting(ctx, db.ModulesSettingKey, &saved); err != nil {
+		return err
+	}
+	turnOn := h.withheld(m.ID)
+	if turnOn == nil { // switched off since the manager started
+		turnOn = extension.ErrIdentity
+	}
+	_, compiled := builtinext.LookupProgram(m.ID)
+	contract := h.packageContract(m.ID)
+	return moduleslot.InstallRefusal(moduleslot.InstallFacts{Compiled: compiled,
+		SwitchedOff: slices.Contains(saved.Disabled, m.ID), Official: official && contract != nil && contract.Complete(m)}, turnOn)
+}
+
+// openHeldModules turns on the modules whose packages the owner confirmed while they were off. It runs before the
+// install commits: a module left on without a package is harmless, a package its module holds back is not.
+func (h *Manager) openHeldModules(ctx context.Context, previewID string, refs []bundleRef) error {
+	reg := h.extensions.reg
+	for _, ref := range append([]bundleRef{{PreviewID: previewID}}, refs...) {
+		pv := reg.PreviewOf(ref.PreviewID)
+		if pv == nil || !reg.ModuleHeld(pv.Manifest.ID) {
+			continue
+		}
+		// A held id has a preview only from the official market; the owner may have switched the module off since.
+		if err := h.heldInstallRefusal(ctx, pv.Manifest, true); err != nil {
+			return err
+		}
+		if err := h.opts.EnableModule(ctx, pv.Manifest.ID); err != nil {
+			return err
+		}
+		reg.HoldModule(pv.Manifest.ID, false)
+	}
+	return nil
 }

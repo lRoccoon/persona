@@ -53,24 +53,11 @@ type deviceRelayPending struct {
 	origin   *wire.DeviceRelayOriginBinding
 	client   *client
 	ch       chan deviceRelayWireResult
+	gate     extwire.DeviceRelayCallGate
 }
 
-type deviceRelayCallFrame struct {
-	Type          string                         `json:"type"`
-	Channel       string                         `json:"channel"`
-	CallID        wire.DeviceRelayCallID         `json:"call_id"`
-	DeadlineMs    int                            `json:"deadline_ms"`
-	OriginBinding *wire.DeviceRelayOriginBinding `json:"origin_binding,omitempty"`
-	Payload       wire.DeviceRelayPayload        `json:"payload"`
-}
-
-type deviceRelayCancelFrame struct {
-	Type          string                         `json:"type"`
-	Channel       string                         `json:"channel"`
-	CallID        wire.DeviceRelayCallID         `json:"call_id"`
-	Reason        string                         `json:"reason"`
-	OriginBinding *wire.DeviceRelayOriginBinding `json:"origin_binding,omitempty"`
-}
+type deviceRelayCallFrame = extwire.DeviceRelayCallFrame
+type deviceRelayCancelFrame = extwire.DeviceRelayCancelFrame
 
 const (
 	deviceRelayMaxMetaBytes         = 16 << 10
@@ -96,8 +83,6 @@ func deliverRelayResult(ch chan deviceRelayWireResult, res deviceRelayWireResult
 	default:
 	}
 }
-
-func deviceRelayOwnerKey(from, extID string) string { return from + "\x00" + strings.TrimSpace(extID) }
 
 func (h *Hub) verifyDeviceRelayOrigin(from, extID string, origin *wire.DeviceRelayOriginBinding, proof string) (*wire.DeviceRelayOriginBinding, error) {
 	return extwire.VerifyDeviceRelayOrigin(h.busProofKey(from), from, extID, origin, proof, time.Now())
@@ -157,6 +142,10 @@ func sendDeviceRelayFrame(c *client, frame any) bool {
 	}
 	// Bypass compat.ProjectJSON so opaque channel payloads are forwarded verbatim.
 	return c.queueProjected(b)
+}
+
+func sendDeviceRelayCancel(c *client, channel string, callID wire.DeviceRelayCallID, reason string, origin *wire.DeviceRelayOriginBinding) bool {
+	return sendDeviceRelayFrame(c, deviceRelayCancelFrame{Type: deviceRelayFrameCancel, Channel: channel, CallID: callID, Reason: reason, OriginBinding: origin})
 }
 
 func (h *Hub) onDeviceRelayRegister(c *client, data []byte) {
@@ -482,6 +471,7 @@ func (h *Hub) hubDeviceRelayCallOrigin(ctx context.Context, from, extID string, 
 		return wire.DeviceRelayCallResult{}, bindErr
 	}
 	frameOrigin := extwire.DeviceRelayFrameOriginWhen(origin, forwardOrigin, time.Duration(deadlineMs)*time.Millisecond)
+	originSupport := targetReg.OriginBinding
 	if h.deviceRelayCalls == nil {
 		h.deviceRelayCalls = map[string]*deviceRelayPending{}
 	}
@@ -516,14 +506,12 @@ func (h *Hub) hubDeviceRelayCallOrigin(ctx context.Context, from, extID string, 
 		h.mu.Unlock()
 	}()
 
-	if !sendDeviceRelayFrame(target, deviceRelayCallFrame{
-		Type:          deviceRelayFrameCall,
-		Channel:       p.Channel,
-		CallID:        pending.wireID,
-		DeadlineMs:    deadlineMs,
-		OriginBinding: frameOrigin,
-		Payload:       wire.DeviceRelayPayload(payload),
+	switch pending.gate.Dispatch(func() bool {
+		return sendDeviceRelayFrame(target, deviceRelayCallFrame{Type: deviceRelayFrameCall, Channel: p.Channel, CallID: pending.wireID, DeadlineMs: deadlineMs, OriginBinding: frameOrigin, Payload: wire.DeviceRelayPayload(payload)})
 	}) {
+	case extwire.DeviceRelayWithdrawn:
+		return wire.DeviceRelayCallResult{}, relayErr("cancelled", "device relay call cancelled")
+	case extwire.DeviceRelayQueueFull:
 		return wire.DeviceRelayCallResult{}, relayErr("device_disconnected", "target device outbound queue full")
 	}
 
@@ -544,11 +532,8 @@ func (h *Hub) hubDeviceRelayCallOrigin(ctx context.Context, from, extID string, 
 			reason, code, msg = "timeout", "timeout", "timed out waiting for target device"
 		}
 		if !clientClosed(target) {
-			sendDeviceRelayFrame(target, deviceRelayCancelFrame{
-				Type:    deviceRelayFrameCancel,
-				Channel: p.Channel,
-				CallID:  pending.wireID,
-				Reason:  reason,
+			pending.gate.Cancel(func() {
+				sendDeviceRelayCancel(target, p.Channel, pending.wireID, reason, extwire.DeviceRelayAutoCancelOrigin(pending.origin, originSupport, extwire.DeviceRelayCancelOriginTTL))
 			})
 		}
 		return wire.DeviceRelayCallResult{}, relayErr(code, msg)
@@ -608,13 +593,7 @@ func (h *Hub) hubDeviceRelayCancelOrigin(from, extID string, raw json.RawMessage
 
 	deliverRelayResult(cur.ch, deviceRelayWireResult{internalErr: relayErr("cancelled", "device relay call cancelled")})
 	if !clientClosed(cur.client) {
-		sendDeviceRelayFrame(cur.client, deviceRelayCancelFrame{
-			Type:          deviceRelayFrameCancel,
-			Channel:       p.Channel,
-			CallID:        cur.wireID,
-			Reason:        reason,
-			OriginBinding: frameOrigin,
-		})
+		cur.gate.Cancel(func() { sendDeviceRelayCancel(cur.client, p.Channel, cur.wireID, reason, frameOrigin) })
 	}
 	return wire.DeviceRelayCancelResult{Cancelled: true}, nil
 }

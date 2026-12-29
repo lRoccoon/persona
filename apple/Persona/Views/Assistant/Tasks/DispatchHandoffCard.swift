@@ -81,7 +81,8 @@ struct DispatchHandoffCard: View {
         let meta = meta(entry: shown, todo: todo, session: session, superseded: superseded)
         let binding = Self.bindingLine(entry: shown, session: session, showsRoles: showsRoles,
                                        roleName: resolvedRoleName(shown))
-        let pipeline = showsRoles ? todo?.rolePipeline : nil
+        // An earlier plan's card is its own Agent only: the pipeline is the running plan's.
+        let pipeline = showsRoles && entry.successor == nil ? todo?.rolePipeline : nil
         let pipelineStopped: RolePipelineStop? = {
             guard let pipeline else { return nil }
             let status: AssistantEntries.Status? = {
@@ -184,6 +185,10 @@ struct DispatchHandoffCard: View {
         if entry.sessionID != nil, let todo {
             let view = todoStore.views[todo.id]
             let at = (session?.activityAt ?? session?.updatedAt).flatMap { $0.isMeaningful ? $0 : nil }
+            if entry.successor != nil {
+                let over = entry.releasedAt != nil || todo.effectiveDoneAt(view: view) != nil
+                return .agent(at: entry.releasedAt ?? at, state: Self.earlierState(session, over: over), limit: false)
+            }
             let state = session.map { TaskState(todo: todo, sessions: [$0], view: view) } ?? store.state(todo)
             let closed = todo.effectiveDoneAt(view: view) != nil
             let limit = session.map { Self.limited(state: state, closed: closed, lead: $0) } ?? false
@@ -258,6 +263,19 @@ struct DispatchHandoffCard: View {
         return .starting
     }
 
+    /// What an earlier plan's card says once a later plan carried its to-do on (#11854): how its own Agent is. The to-do's
+    /// question, limit, error and state are on the later plan's card. `over`: the task closed or let the Agent go, and
+    /// what that Agent does since is another task's.
+    nonisolated static func earlierState(_ session: Session?, over: Bool) -> TaskState {
+        guard !over, let session else { return .done }
+        if session.waitsToBeWoken { return .waiting }
+        switch session.state {
+        case .needsYou: return .needsYou
+        case .working: return .working
+        default: return .done
+        }
+    }
+
     /// A missing row is proof of deletion only after a current list read with no read in flight. A hub without write
     /// sequences uses the explicit refetch and grace window instead; a non-empty cached list is never enough.
     nonisolated static func confirmedMissing(entry: DispatchedTasks.Entry, sync: MissingTodoSync) -> Bool {
@@ -284,7 +302,8 @@ struct DispatchHandoffCard: View {
     /// Why the task's Agent did not start: the hub's word on the to-do, its plan's, the Agent's own row, or the plan task's.
     private func failure(_ todo: TodoItem?) -> String? {
         if let todo, todo.hasFollowUpStartDiagnostic(view: store.views[todo.id]) { return nil }
-        let why = todo.flatMap { store.startFailure($0) ?? $0.agents.first(where: { !($0.startError ?? "").isEmpty })?.startError } ?? entry.error
+        let own = { (agent: TodoItem.Agent) in entry.tenure.map { $0.contains(agent.linkedAt ?? .distantPast) } ?? true }
+        let why = todo.flatMap { store.startFailure($0) ?? $0.agents.first(where: { !($0.startError ?? "").isEmpty && own($0) })?.startError } ?? entry.error
         let trimmed = why?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
     }
@@ -491,7 +510,7 @@ struct DispatchHandoffCardBody: View, Equatable {
         }
         guard let id = entry.detailTodoID else { return }
         if showsRoles, rolePipeline != nil {
-            store.detailTask = id
+            TaskNavigationRouter.shared.openTask(id)
             return
         }
         let agent: SessionKey? = {
@@ -501,9 +520,9 @@ struct DispatchHandoffCardBody: View, Equatable {
             return store.todos[id].flatMap { store.leadSession($0)?.key }
         }()
         #if os(iOS)
-        store.openDispatchedTask(id, agent: agent, pushAgent: true)
+        TaskNavigationRouter.shared.openDispatchedTask(id, agent: agent, pushAgent: true)
         #else
-        store.openDispatchedTask(id, agent: agent, pushAgent: false)
+        TaskNavigationRouter.shared.openDispatchedTask(id, agent: agent, pushAgent: false)
         #endif
     }
 }

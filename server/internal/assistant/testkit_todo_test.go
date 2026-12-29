@@ -24,6 +24,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/direction/directiontest"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -602,15 +604,12 @@ func notesEnv(t *testing.T) (*Service, *fakeHub) {
 	if err := e.Store.PutProject(p); err != nil {
 		t.Fatal(err)
 	}
+	directionsOn(s, s.placementNow, time.AfterFunc) // setClock moves it
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"conv_lead", "conv_other"} })
-	b := &s.directions
-	b.mu.Lock()
-	if !s.directionsLocked(context.Background()) {
-		t.Fatal("directions unreadable")
-	}
-	b.m["conv_lead"] = &direction{MachineID: "server", Project: "天气-app", By: directionByUser, At: time.Now(), Name: "Weather"}
-	b.m["conv_other"] = &direction{MachineID: "server", By: directionByUser, At: time.Now(), Name: "Infra"}
-	b.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead"] = &directionowner.Direction{MachineID: "server", Project: "天气-app", By: directionowner.ByUser, At: time.Now(), Name: "Weather"}
+		m["conv_other"] = &directionowner.Direction{MachineID: "server", By: directionowner.ByUser, At: time.Now(), Name: "Infra"}
+	})
 	return s, f
 }
 
@@ -691,15 +690,10 @@ func directionTitleEnv(t *testing.T) *todoEventEnv {
 		proto.Session{MachineID: cfg.MachineID, SessionID: "conv_main", Assistant: true, Agent: "codex"},
 		proto.Session{MachineID: cfg.MachineID, SessionID: "lead0001", Assistant: true, Agent: "codex"},
 		proto.Session{MachineID: cfg.MachineID, SessionID: "side0001", Assistant: true, Agent: "codex"})
-	b := &e.s.directions
-	b.mu.Lock()
-	if !e.s.directionsLocked(t.Context()) {
-		b.mu.Unlock()
-		t.Fatal("direction records unavailable")
-	}
-	b.m["lead0001"] = &direction{MachineID: cfg.MachineID, By: directionByUser, At: time.Now(),
-		Name: "Platform supervisor", NameBy: directionByAssistant}
-	b.mu.Unlock()
+	editDirections(t, e.s, func(m map[string]*directionowner.Direction) {
+		m["lead0001"] = &directionowner.Direction{MachineID: cfg.MachineID, By: directionowner.ByUser, At: time.Now(),
+			Name: "Platform supervisor", NameBy: directionowner.ByAssistant}
+	})
 	return e
 }
 
@@ -2116,7 +2110,8 @@ func newTodoEventEnv(t *testing.T, st Store, modulesOff ...string) *todoEventEnv
 	s.tevents.after = clock.After
 	// Install before settings publish: a wall-clock callback left from setup can otherwise
 	// re-arm the direction tree in the middle of a fake-clock scheduling assertion.
-	s.directions.after, s.dtree.after = clock.After, clock.After
+	directionsOn(s, time.Now, directiontest.After(clock.After))
+	s.dtree.after = clock.After
 	s = withSettings(t, f.Hub.(*fakeHub), s)
 	return &todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: f.Hub.(*fakeHub)}, hub: f, clock: clock}
 }
@@ -2321,6 +2316,9 @@ func (s *heldRestartStore) EditTodo(_ context.Context, id string, edit db.TodoEd
 	if edit.Title != nil {
 		r.Title = *edit.Title
 	}
+	if edit.DirectionID != nil {
+		r.DirectionID, r.DirectionStored = *edit.DirectionID, true
+	}
 	if edit.Notes != nil {
 		r.Notes = *edit.Notes
 	}
@@ -2334,8 +2332,7 @@ func (s *heldRestartStore) EditTodo(_ context.Context, id string, edit db.TodoEd
 	}
 	r.UpdatedAt = updatedAt
 	s.todos[id] = r
-	cp := r
-	return &cp, nil
+	return &r, nil
 }
 
 func (s *heldRestartStore) DeleteTodo(_ context.Context, id string) error {
@@ -3852,7 +3849,7 @@ func spaceSupervised(s *Service, space, lead string) {
 	defer s.trackReg.mu.Unlock()
 	s.trackReg.list, s.trackReg.at = append(s.builtinTracks(), trackEntry{Slug: space, Config: assistantwire.TrackKindConfig{
 		Supervision: "none"}, Supervisor: lead}), time.Now()
-	s.directions.seats.Invalidate()
+	s.directions().SeatsChanged()
 }
 
 // privateSpace turns space's privacy on (SpacePrivacy), as the owner does in its settings.
@@ -3864,7 +3861,7 @@ func privateSpace(s *Service, space string) {
 		}
 	}
 	s.trackReg.mu.Unlock()
-	s.directions.seats.Invalidate()
+	s.directions().SeatsChanged()
 }
 
 // briefingOn gives s one daily routine with facts on (enabled as given), due within the hour: what a held decision

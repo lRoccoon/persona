@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +26,9 @@ type app struct {
 func newApp() *app { return &app{client: newClient(siteBase)} }
 
 func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
+	if a == nil || in == nil {
+		return nil, fmt.Errorf("%w: Lobsters initialization parameters are missing", errInvalid)
+	}
 	var cfg config
 	if err := in.Config(&cfg); err != nil {
 		return nil, fmt.Errorf("configuration: %w", err)
@@ -34,6 +36,8 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 	if cfg.MinScore < 0 {
 		cfg.MinScore = 0
 	}
+	cfg.Tags = cleanTags(cfg.Tags)
+	cfg.ExcludeTags = cleanTags(cfg.ExcludeTags)
 	a.mu.Lock()
 	a.cfg = cfg
 	a.mu.Unlock()
@@ -47,11 +51,22 @@ func (a *app) currentConfig() config {
 }
 
 func (a *app) record(err error) {
+	a.recordAt(err, time.Now())
+}
+
+func (a *app) recordAt(err error, now time.Time) {
+	if a == nil {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err == nil {
-		a.lastOK, a.lastErr = time.Now(), nil
-	} else if !errors.Is(err, context.Canceled) && !errors.Is(err, errNotFound) && !strings.Contains(err.Error(), "invalid") {
+		wall := now.UTC().Round(0)
+		if wall.After(a.lastOK) {
+			a.lastOK = wall
+		}
+		a.lastErr = nil
+	} else if !errors.Is(err, context.Canceled) && !errors.Is(err, errNotFound) && !errors.Is(err, errInvalid) {
 		a.lastErr = err
 	}
 }
@@ -71,15 +86,16 @@ func (a *app) status() map[string]any {
 }
 
 func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var in struct {
 		Contribution string          `json:"contribution"`
 		Name         string          `json:"name"`
 		Args         json.RawMessage `json:"args"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: "invalid connector parameters"}
-		}
+	if err := decodeSingleObject(raw, maxConnectorParamBytes, &in, false); err != nil {
+		return nil, &ext.Error{Code: "invalid", Message: "invalid connector parameters"}
 	}
 	if in.Contribution != "" && in.Contribution != connectorID {
 		return nil, ext.NoContribution(in.Contribution)

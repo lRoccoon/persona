@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -36,7 +35,6 @@ type client struct {
 	baseURL *url.URL
 	token   string
 	http    *http.Client
-	secrets []string
 }
 
 type projectItem struct {
@@ -84,15 +82,6 @@ func newClient(base, token string) *client {
 		token:   cleanToken,
 		http:    ext.NewSafeHTTPClient(httpTimeout),
 	}
-	if cleanToken != "" {
-		appendSecrets(&c.secrets, "Bearer "+cleanToken, cleanToken, basicToken(cleanToken))
-	}
-	if parsedBase != nil {
-		if envProxy, err := http.ProxyFromEnvironment(&http.Request{URL: parsedBase}); err == nil && envProxy != nil {
-			addProxySecrets(&c.secrets, envProxy)
-		}
-	}
-	slices.SortFunc(c.secrets, func(a, b string) int { return len(b) - len(a) })
 	return c
 }
 
@@ -112,94 +101,6 @@ func validToken(token string) bool {
 
 func basicToken(token string) string {
 	return base64.StdEncoding.EncodeToString([]byte(token + ":"))
-}
-
-func appendSecrets(dst *[]string, values ...string) {
-	for _, v := range values {
-		if v == "" || slices.Contains(*dst, v) {
-			continue
-		}
-		*dst = append(*dst, v)
-	}
-}
-
-func addProxySecrets(dst *[]string, p *url.URL) {
-	if p == nil || p.User == nil {
-		return
-	}
-	user := p.User.Username()
-	pw, hasPW := p.User.Password()
-	appendSecrets(dst, p.User.String())
-	if hasPW && pw != "" {
-		appendSecrets(dst,
-			pw,
-			url.PathEscape(pw),
-			url.QueryEscape(pw),
-			user+":"+pw,
-			base64.StdEncoding.EncodeToString([]byte(user+":"+pw)),
-		)
-		if user != "" {
-			appendSecrets(dst, user+":", url.PathEscape(user)+":")
-		}
-		return
-	}
-	if user != "" {
-		appendSecrets(dst,
-			user,
-			url.PathEscape(user),
-			url.QueryEscape(user),
-			base64.StdEncoding.EncodeToString([]byte(user+":")),
-		)
-	}
-}
-
-func (c *client) redact(text string) string {
-	if text == "" {
-		return ""
-	}
-	if c != nil {
-		for _, s := range c.secrets {
-			if s != "" {
-				text = strings.ReplaceAll(text, s, "[redacted]")
-			}
-		}
-		if c.baseURL != nil {
-			if envProxy, err := http.ProxyFromEnvironment(&http.Request{URL: c.baseURL}); err == nil && envProxy != nil && envProxy.User != nil {
-				var dyn []string
-				addProxySecrets(&dyn, envProxy)
-				slices.SortFunc(dyn, func(a, b string) int { return len(b) - len(a) })
-				for _, s := range dyn {
-					if s != "" {
-						text = strings.ReplaceAll(text, s, "[redacted]")
-					}
-				}
-			}
-		}
-	}
-	return scrubURLUserinfo(text)
-}
-
-func scrubURLUserinfo(text string) string {
-	var b strings.Builder
-	rest := text
-	for {
-		idx := strings.Index(rest, "://")
-		if idx < 0 {
-			b.WriteString(rest)
-			return b.String()
-		}
-		b.WriteString(rest[:idx+3])
-		rest = rest[idx+3:]
-		end := strings.IndexAny(rest, "/?# \t\r\n\"'")
-		authority := rest
-		if end >= 0 {
-			authority = rest[:end]
-		}
-		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-			b.WriteString("[redacted]@")
-			rest = rest[at+1:]
-		}
-	}
 }
 
 func oneLine(text string) string {
@@ -249,18 +150,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 		if res != nil && res.Body != nil {
 			_ = res.Body.Close()
 		}
-		if ctx != nil {
-			if cerr := ctx.Err(); cerr != nil {
-				return fmt.Errorf("%w: %w", errUnavailable, cerr)
-			}
-		}
-		if errors.Is(err, context.Canceled) {
-			return fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
-		}
-		return fmt.Errorf("%w: %s", errUnavailable, clipText(oneLine(c.redact(err.Error())), 300))
+		return sanitizeTransportError(ctx, err, c.token)
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
@@ -271,18 +161,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 		return errors.New("Jira returned an oversized response")
 	}
 	if err != nil {
-		if ctx != nil {
-			if cerr := ctx.Err(); cerr != nil {
-				return fmt.Errorf("%w: %w", errUnavailable, cerr)
-			}
-		}
-		if errors.Is(err, context.Canceled) {
-			return fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
-		}
-		return errUnavailable
+		return sanitizeTransportError(ctx, err, c.token)
 	}
 	switch res.StatusCode {
 	case http.StatusOK, http.StatusCreated:

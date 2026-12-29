@@ -19,11 +19,11 @@ enum TranslationModelNote {
 /// shows its translation (#20662), which applies whether or not the rest is on.
 struct TranslationSettingsView: View {
     @Environment(AppModel.self) private var model
-    @StoredValue(TranslationPrefs.replyModeKey) private var replyMode: ReplyTranslationMode = .bilingual
-    @AppStorage(TranslationPrefs.enabledKey) private var enabled = false
-    @AppStorage(TranslationPrefs.targetKey) private var target = TranslationPrefs.defaultTarget
-    @AppStorage(TranslationPrefs.mailKey) private var mail = true
-    @AppStorage(TranslationPrefs.chatsKey) private var chatsRaw = ""
+    @StoredValue(TranslationPrefs.replyModePref) private var replyMode
+    @StoredValue(.translationEnabled) private var enabled
+    @StoredValue(.translationTarget) private var target
+    @StoredValue(.translationMail) private var mail
+    @StoredValue(.translationChats) private var chatsRaw
     @State private var picking = false
 
     private var chats: [TranslationPrefs.Chat] { TranslationPrefs.chats(chatsRaw) }

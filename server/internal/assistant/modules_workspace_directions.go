@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -28,7 +29,7 @@ func (p workspaceConfigPort) Direction(ctx context.Context, id modapi.WorkspaceD
 	}
 	i := slices.IndexFunc(list, func(view leaderView) bool { return view.ID == string(id) })
 	if i < 0 {
-		return modapi.WorkspaceDirection{}, errNoDirection
+		return modapi.WorkspaceDirection{}, directionowner.ErrNoDirection
 	}
 	return workspaceDirection(list[i]), nil
 }
@@ -44,12 +45,12 @@ func (p workspaceConfigPort) CreateDirection(ctx context.Context, in modapi.Work
 }
 
 func (p workspaceConfigPort) RenameDirection(ctx context.Context, id modapi.WorkspaceDirectionID, name string) (string, error) {
-	err := p.s.setDirectionName(ctx, string(id), name, directionByUser)
-	return clip(oneLine(name), directionNameMost), err
+	err := p.s.setDirectionName(ctx, string(id), name, directionowner.ByUser)
+	return directionowner.CleanName(name), err
 }
 
 func (p workspaceConfigPort) EditDirectionNotes(ctx context.Context, id modapi.WorkspaceDirectionID, edit modapi.WorkspaceDirectionNotes) (modapi.WorkspaceDirectionNotes, error) {
-	from := &notesFrom{}
+	from := &directionowner.NotesFrom{}
 	if edit.NotesAt != nil {
 		from.At = &edit.NotesAt.Time
 	}

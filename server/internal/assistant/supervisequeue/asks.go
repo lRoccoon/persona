@@ -43,7 +43,7 @@ type heldAsk struct {
 	reminded bool
 }
 
-// HeldAsks collects live cards under the fleet lock for rendering after unlock.
+// HeldAsks collects live cards under the cards' lock for rendering after unlock.
 type HeldAsks []heldAsk
 
 func (list *HeldAsks) Add(ix proto.Interaction, step int, reminded, pending bool, now time.Time) {

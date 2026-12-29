@@ -6,33 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-type questionPersistence struct {
-	done  chan struct{}
-	err   error
-	retry bool // a rejected owner decision released its claim; await must arbitrate again
-}
-
-// persistenceWakeLocked returns a channel closed by every owner-proposal
-// claim transition. Replacing it at each signal lets the next await select
-// distinguish a completed transition from a newly started attempt.
-func persistenceWakeLocked(p *pending) <-chan struct{} {
-	if p.persistenceWake == nil {
-		p.persistenceWake = make(chan struct{})
-	}
-	return p.persistenceWake
-}
-
-func signalPersistenceWakeLocked(p *pending) {
-	if p.persistenceWake == nil {
-		return
-	}
-	close(p.persistenceWake)
-	p.persistenceWake = make(chan struct{})
-}
 
 func durableQuestion(ix proto.Interaction) bool {
 	return ix.Kind == proto.IxQuestion && (ix.ToolName == workCardTool || ix.ToolName == toolLoopCardTool || ix.ToolName == sessionReviewTool)
@@ -40,25 +17,10 @@ func durableQuestion(ix proto.Interaction) bool {
 
 // These owner cards are reconstructed from snapshots. A successful response must
 // survive that reconstruction before the owner is allowed to act on it.
-func (s *Service) persistQuestion(p *pending, status string, resolution proto.Resolution) error {
-	s.fleet.mu.Lock()
-	by := cmpOr(p.endedBy, endedByOf(status, &resolution))
-	s.fleet.mu.Unlock()
-	return s.finishQuestionPersistence(p, s.writeQuestionOutcome(p.ix, status, by, resolution))
-}
-
-func (s *Service) finishQuestionPersistence(p *pending, err error) error {
-	s.fleet.mu.Lock()
-	attempt := p.persisting
-	attempt.err = err
-	if err != nil {
-		p.claimed, p.resolution = false, nil
-		p.answeredBy, p.answeredReason, p.answeredWith = "", "", nil
-		p.persistenceErr = err
-	}
-	p.persisting = nil
-	close(attempt.done)
-	s.fleet.mu.Unlock()
+func (s *Service) persistQuestion(card *cardbook.Card, ix proto.Interaction, status string, resolution proto.Resolution) error {
+	by := cmpOr(s.fleet.cards.EndedBy(card), endedByOf(status, &resolution))
+	err := s.writeQuestionOutcome(ix, status, by, resolution)
+	s.fleet.cards.Saved(card, err)
 	return err
 }
 

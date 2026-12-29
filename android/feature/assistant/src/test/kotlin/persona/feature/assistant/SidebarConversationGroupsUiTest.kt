@@ -13,22 +13,28 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -186,6 +192,49 @@ class SidebarConversationGroupsUiTest {
         assertFalse(legacyProjected.conversationGroupsEditable)
         assertEquals(listOf("Planning", "cooking"), legacyProjected.sidebarGroups.map { it.group.tag })
         assertEquals(listOf("blue", "green"), legacyProjected.sidebarGroups.map { it.group.color })
+    }
+
+    private fun assertRowTags(id: String, vararg labels: String) {
+        val chips = rule.onNodeWithTag("conversation-row-tags-hub/$id").onChildren()
+        chips.assertCountEquals(labels.size)
+        labels.forEachIndexed { index, label -> chips[index].assert(hasAnyDescendant(hasText(label))) }
+    }
+
+    @Test fun groupedRowsOmitOnlyTheExactHeadingEvenWithoutEditActions() {
+        val base = sampleSnapshot()
+        val tags = listOf("Reading", "Planning", "planning", "Planning notes")
+        val snap = base.copy(conversations = base.conversations.map {
+            if (it.sessionId == "c1") it.copy(tags = tags) else it
+        })
+        val projected = conversationGroups(snap, "", words)
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides AppStyleStore(context), LocalHomeDrawer provides true) {
+                PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                    Box(Modifier.width(360.dp).height(900.dp).background(PersonaTheme.palette.background)) {
+                        AssistantDrawer(
+                            query = "",
+                            onQuery = {},
+                            groups = projected,
+                            active = SessionKey("hub", "main"),
+                            hasMain = true,
+                            onEnd = null,
+                            onMain = {},
+                            onOpen = {},
+                            onInfo = {},
+                            onNew = {},
+                            onSettings = {},
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        assertRowTags("c1", "Reading", "planning", "Planning notes")
+        assertRowTags("c2", "budget")
+        rule.onNodeWithTag("sidebar-group-row-Reading-c3").assertIsDisplayed()
+        rule.onNodeWithTag("conversation-row-tags-hub/c3").assertDoesNotExist()
+        assertRowTags("c4", "cooking")
+        assertEquals(tags, snap.conversations.first { it.sessionId == "c1" }.tags)
     }
 
     @Test fun foldPersistsAcrossStoreAndNeverHidesActiveConversation() {
@@ -914,6 +963,8 @@ class SidebarConversationGroupsUiTest {
         }
         rule.waitForIdle()
 
+        assertRowTags("c1", "Reading", "Planning")
+
         // Grouped search result exposes Move to group and Remove from group.
         rule.onNodeWithText("Kyoto itinerary").performTouchInput { longClick() }
         rule.waitForIdle()
@@ -1100,12 +1151,16 @@ class SidebarConversationGroupsUiTest {
             val foldFirst: Boolean = false,
             val openEditor: Boolean = false,
             val openNewEditor: Boolean = false,
+            val fontScale: Float = 1f,
         )
         val specs = listOf(
             ShotSpec("01-glass-light-en.png", AppStyle.Glass, dark = false),
             ShotSpec("02-glass-dark-en-folded.png", AppStyle.Glass, dark = true, foldFirst = true),
             ShotSpec("03-brief-light-en.png", AppStyle.Brief, dark = false),
             ShotSpec("04-board-dark-en.png", AppStyle.Board, dark = true),
+            ShotSpec("glass-dark.png", AppStyle.Glass, dark = true),
+            ShotSpec("glass-light-large.png", AppStyle.Glass, dark = false, fontScale = 2f),
+            ShotSpec("glass-dark-large.png", AppStyle.Glass, dark = true, fontScale = 2f),
             ShotSpec("05-glass-light-edit-sheet.png", AppStyle.Glass, dark = false, openEditor = true),
             ShotSpec("06-board-dark-new-sheet.png", AppStyle.Board, dark = true, openNewEditor = true),
         )
@@ -1120,6 +1175,7 @@ class SidebarConversationGroupsUiTest {
             androidx.compose.runtime.key(currentIndex) {
                 val layers = androidx.compose.runtime.remember { InWindowLayers() }
                 CompositionLocalProvider(
+                    LocalDensity provides Density(LocalDensity.current.density, spec.fontScale),
                     LocalAppStyleStore provides store,
                     LocalHomeDrawer provides true,
                     LocalInWindowLayers provides layers,

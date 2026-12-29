@@ -12,9 +12,8 @@ import (
 	"testing"
 )
 
-// The active cards (fleetBook.interactions) are read outside the card files through read-only views (#42495). Every
-// function of the assistant root that still touches the map, or takes it or a live card from one of cardDoors, is
-// listed by name; the list only shrinks.
+// The active cards are cardbook's (#42495), whose unexported fields the compiler guards. This keeps the root from
+// growing a table of its own again under one of the names it had; the list is empty and only shrinks.
 //
 // Scan syntax, not receiver spelling: an alias of s.fleet must not evade the guard, so every selector with one of these
 // names counts. No other type of the root has a member called so.
@@ -25,9 +24,9 @@ var cardAccessSites = siteList{
 	name: "card_access.txt",
 	does: "touches the active cards",
 	gone: "touches them that often",
-	why:  "a card's state changes under fleet.mu, and a reader that holds a live card or the map can change or outlive it",
-	fix: "read fleetBook.cardView, sessionCardViews or activeCardViews (server/internal/assistant/fleet_ix.go), or give the " +
-		"fleet book a method that answers the question; never add a line",
+	why:  "a card's state changes under cardbook's lock, and a reader that holds a live card or the map can change or outlive it",
+	fix: "read cardbook.Book's View, ViewsOf or Views (server/internal/assistant/conversation/cardbook), or give it an " +
+		"operation that decides the question; never add a line",
 	good: "server/internal/assistant/task_stages.go",
 	doc:  `see docs/server/architecture.md "The assistant root package"`,
 }

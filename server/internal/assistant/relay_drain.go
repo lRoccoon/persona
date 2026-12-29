@@ -700,7 +700,7 @@ func (s *Service) deliverPicked(d *relaySend) (lost bool) {
 	}
 	if !d.stale && d.msg.standalonePermission() {
 		// A restored card gets a fresh route. An old wake must leave before its
-		_, pending := s.pendingStandalonePermission(id, d.msg, time.Now())
+		_, pending := s.fleet.cards.Woken(d.msg.wake(id), time.Now())
 		d.stale = !pending
 	}
 	if !d.stale && d.msg.Tool == noticeTool && d.msg.State == "needs" {
@@ -1114,11 +1114,11 @@ func (w relaySweep) Stays(to string, m relayMsg) (string, bool) {
 	if !m.standalonePermission() {
 		return "", true
 	}
-	if _, pending := w.s.pendingStandalonePermission(to, m, w.now); pending {
+	if _, pending := w.s.fleet.cards.Woken(m.wake(to), w.now); pending {
 		return "", true
 	}
 	// Not bound to this queue: if the SAME occurrence is live on another rung, migrate the unique wake there
-	if cur, _, live := w.s.standaloneWakeLiveRung(m, w.now); live && cur != to {
+	if cur, _, live := w.s.fleet.cards.LiveRung(m.wake(to), w.now); live && cur != to {
 		return cur, false
 	}
 	return "", false

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,14 +22,13 @@ func overviewHub(t *testing.T, publicURL string) (*Service, *fleetDevs, *[]map[s
 	d := newFleetDevs()
 	d.add("server", "srv")
 	s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), Devices: d}))
-	s.fleet.interactions = map[string]*pending{}
 	s.todos.loaded, s.todos.todos, s.todos.activeBySession = true, map[string]*Todo{}, map[[2]string]string{}
 	return s, d, posts
 }
 
 func addPending(s *Service, id, machine, session, question string) {
-	s.fleet.interactions[id] = &pending{ix: proto.Interaction{ID: id, MachineID: machine, SessionID: session,
-		Kind: proto.IxQuestion, Questions: []proto.Question{{Question: question}}}}
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: id, MachineID: machine, SessionID: session,
+		Kind: proto.IxQuestion, Questions: []proto.Question{{Question: question}}}})
 }
 
 func addActiveTodo(s *Service, td Todo, sessions ...[2]string) {

@@ -2780,10 +2780,16 @@ test('the sidebar move button saves unavailable page slots within the navigation
     assert.deepEqual(model.sidebarEnabled(), ['settings']);
     assert.deepEqual(editor.rows.pages, ['settings']);
 
-    // Toggle extension page back on via v1 restore_page PATCH
+    // Toggle extension page on via v2 enable_page PATCH + clear omission via restore_page PATCH
     editor.toggleVisibility('p:notes/index', true);
     await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(model.sidebarEnabled(), ['settings', 'p:notes/index']);
     assert.deepEqual(model.sidebarOmitted(), []);
+
+    // Toggle extension page off via v2 disable_page PATCH
+    editor.toggleVisibility('p:notes/index', false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(model.sidebarEnabled(), ['settings']);
 
     // Reset visibility writes PUT { sidebar_enabled: [], sidebar_omitted: [] }
     editor.restore();
@@ -2793,7 +2799,9 @@ test('the sidebar move button saves unavailable page slots within the navigation
     assert.deepEqual(editor.rows.pages, []);
     assert.deepEqual(writes, [
       ['/api/v1/navigation', 'PATCH', { op: 'enable_page', page: 'settings' }],
+      ['/api/v1/navigation', 'PATCH', { op: 'enable_page', page: 'p:notes/index' }],
       ['/api/v1/navigation', 'PATCH', { op: 'restore_page', page: 'p:notes/index' }],
+      ['/api/v1/navigation', 'PATCH', { op: 'disable_page', page: 'p:notes/index' }],
       ['/api/v1/navigation', 'PUT', { sidebar_enabled: [], sidebar_omitted: [] }]
     ]);
   });
@@ -2827,7 +2835,16 @@ test('the sidebar move button saves unavailable page slots within the navigation
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(legacyModel.sidebarOmitted(), []);
     assert.ok(legacyEditor.rows.pages.includes('inbox'));
-    assert.deepEqual(legacyWrites, [['/api/v1/navigation', 'PATCH', { op: 'restore_page', page: 'inbox' }]]);
+    // Legacy v1 hubs also keep extension pages visible unless omitted and toggle via omit_page/restore_page.
+    assert.deepEqual(legacyModel.arrangedSidebarSpaces(['overview', 'p:markets/watchlist']), ['overview', 'p:markets/watchlist']);
+    legacyEditor.toggleVisibility('p:markets/watchlist', false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(legacyModel.sidebarOmitted(), ['p:markets/watchlist']);
+    assert.deepEqual(legacyModel.arrangedSidebarSpaces(['overview', 'p:markets/watchlist']), ['overview']);
+    assert.deepEqual(legacyWrites, [
+      ['/api/v1/navigation', 'PATCH', { op: 'restore_page', page: 'inbox' }],
+      ['/api/v1/navigation', 'PATCH', { op: 'omit_page', page: 'p:markets/watchlist' }]
+    ]);
 
     // 2. v2 hub with external-review allowed + legacy pages.hidden entry:
     //    - review-center appears in the opt-in catalog and can be enabled.

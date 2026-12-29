@@ -174,7 +174,7 @@
   "start_page_footer_local": "Saved in this browser only; this Persona server can't sync it to other devices yet.",
   "start_page_failed": "Couldn't save the start page: {error}",
   "sidebar_pages": "Sidebar pages",
-  "sidebar_pages_footer": "Choose Sidebar, More, or Hidden for each page. Drag or use arrows to reorder visible pages, or move them between groups. Hidden pages stay reachable from Quick Search and direct links. Up to {cap} grouped extension pages appear in the sidebar automatically.",
+  "sidebar_pages_footer": "All sidebar pages (built-in and extension) start hidden by default. Choose Sidebar, More, or Hidden for each page. Drag or use arrows to reorder visible pages, or move them between groups. Hidden pages stay reachable from Quick Search and direct links. Once shown, up to {cap} grouped extension pages stay in the sidebar automatically.",
   "sidebar_pages_reset": "Reset",
   "sidebar_pages_reset_done": "Sidebar pages restored to defaults",
   "sidebar_pages_drag": "Drag to reorder",

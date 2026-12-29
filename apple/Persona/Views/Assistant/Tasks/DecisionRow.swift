@@ -725,7 +725,7 @@ struct DecisionRow: View {
                 } else if let open {
                     open()
                 } else {
-                    TasksStore.shared.detailTask = todo.id
+                    TaskNavigationRouter.shared.openTask(todo.id)
                 }
             } label: {
                 Text("Other…").lineLimit(1).buttonLabelHeight()

@@ -121,7 +121,7 @@ func (s *Service) hasPendingCardOn(machines map[string]bool) bool {
 	if len(machines) == 0 {
 		return false
 	}
-	return slices.ContainsFunc(s.fleet.activeCardViews(), func(v fleetstate.ActiveCardView) bool {
+	return slices.ContainsFunc(s.fleet.cards.Views(), func(v fleetstate.ActiveCardView) bool {
 		return !v.Claimed() && machines[v.MachineID()]
 	})
 }

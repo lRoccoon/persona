@@ -32,13 +32,15 @@ import (
 // so end-to-end direction handoff integration tests run both with and without Postgres.
 type memTodoStore struct {
 	g.CompositeStore
-	tmu       sync.Mutex
-	todos     map[string]db.TodoRow
-	agents    []db.TodoAgentRow
-	sups      map[string]db.TodoSupervisionRow
-	feeds     []db.FeedRow
-	afterEdit func(id string, e db.TodoEdit)
-	onSetting func(key string) error
+	tmu             sync.Mutex
+	todos           map[string]db.TodoRow
+	agents          []db.TodoAgentRow
+	sups            map[string]db.TodoSupervisionRow
+	feeds           []db.FeedRow
+	afterEdit       func(id string, e db.TodoEdit)
+	beforeCreate    func(t db.TodoRow)
+	afterPutSetting func(key string)
+	onSetting       func(key string) error
 }
 
 func newMemTodoStore() *memTodoStore {
@@ -60,10 +62,30 @@ func (m *memTodoStore) Setting(ctx context.Context, key string, out any) (bool, 
 	return m.CompositeStore.Setting(ctx, key, out)
 }
 func (m *memTodoStore) PutSetting(ctx context.Context, key string, v any) error {
-	return m.CompositeStore.PutSetting(ctx, key, v)
+	if err := m.CompositeStore.PutSetting(ctx, key, v); err != nil {
+		return err
+	}
+	m.tmu.Lock()
+	hook := m.afterPutSetting
+	m.tmu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
+	return nil
 }
 func (m *memTodoStore) PutSettings(ctx context.Context, values map[string]any) error {
-	return m.CompositeStore.PutSettings(ctx, values)
+	if err := m.CompositeStore.PutSettings(ctx, values); err != nil {
+		return err
+	}
+	m.tmu.Lock()
+	hook := m.afterPutSetting
+	m.tmu.Unlock()
+	if hook != nil {
+		for k := range values {
+			hook(k)
+		}
+	}
+	return nil
 }
 func (m *memTodoStore) SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error) {
 	return m.CompositeStore.SettingWithRevision(ctx, key, out)
@@ -144,6 +166,12 @@ func (m *memTodoStore) ListTodoSources(context.Context) (map[string]db.TodoSourc
 	return map[string]db.TodoSource{}, nil
 }
 func (m *memTodoStore) CreateTodo(_ context.Context, t db.TodoRow) error {
+	m.tmu.Lock()
+	hook := m.beforeCreate
+	m.tmu.Unlock()
+	if hook != nil {
+		hook(t)
+	}
 	m.tmu.Lock()
 	defer m.tmu.Unlock()
 	m.todos[t.ID] = t
@@ -1251,4 +1279,51 @@ func TestDirectionHandoffPostgresAtomicity(t *testing.T) {
 	if supMap["todo_pg_open"] != "dir-b" || supMap["todo_pg_closed"] != "dir-a" {
 		t.Fatalf("postgres supervision mismatch: %+v", supMap)
 	}
+}
+
+// A handoff commits one of the three places the records are kept in. What the others hold is still there after it, and
+// after the save that follows it.
+func TestDirectionHandoffKeepsTheOtherRecords(t *testing.T) {
+	store, _, _ := postgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	seedProfileRaw(t, store, "main-0001", []string{"dir-a", "dir_out"})
+	const conversations = "assistant.conversation_directions"
+	g.Put(t, store, conversations, map[string]any{
+		"side-0001": map[string]any{"machine_id": "mac", "by": "user", "at": now, "notes": "Side rules.", "conversation_only": true},
+	})
+	if err := store.CreateOutsideDirection(t.Context(), "dir_out", db.OutsideDirection{MachineID: "mac", SessionID: "agent-1"}, map[string]any{
+		settings.DirectionsKey: map[string]any{
+			"dir-a":   map[string]any{"machine_id": "mac", "project": "persona", "by": "assistant", "at": now, "name": "Release Ops", "name_by": "user"},
+			"dir_out": map[string]any{"by": "user", "at": now, "name": "Outside", "name_by": "user"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	svc, _ := newHandoffService(t, store, idleAssistant("main-0001"), idleAssistant("dir-a"), idleAssistant("dir-b"), idleAssistant("side-0001"))
+	getLeadersView(t, svc) // the records are read before the handoff
+	check := func(when, name string) {
+		t.Helper()
+		found := map[string]map[string]any{}
+		for _, l := range getLeadersView(t, svc) {
+			found[l["id"].(string)] = l
+		}
+		if got := found["dir-b"]; got["name"] != name || got["by"] != "assistant" {
+			t.Fatalf("%s: the new conversation's direction: %+v", when, got)
+		}
+		if got := found["dir_out"]; got["external"] != true || got["session_id"] != "agent-1" {
+			t.Fatalf("%s: the outside direction lost its Agent: %+v", when, got)
+		}
+		rows := g.Read[map[string]map[string]any](t, store, conversations)
+		if rows["side-0001"]["notes"] != "Side rules." {
+			t.Fatalf("%s: the side conversation's notes: %+v", when, rows)
+		}
+	}
+	postHandoff(t, svc, "dir-a", w.DirectionHandoffRequest{TargetConversationID: "dir-b"}, http.StatusOK)
+	check("after the handoff", "Release Ops")
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/assistant/directions/dir-b/name", strings.NewReader(`{"name":"Releases"}`))
+	req.Header.Set(w.RoleHeader, "full")
+	rec := httptest.NewRecorder()
+	if svc.ServeHTTP(rec, req); rec.Code != http.StatusOK {
+		t.Fatalf("rename: %d %s", rec.Code, rec.Body)
+	}
+	check("after the next save", "Releases")
 }

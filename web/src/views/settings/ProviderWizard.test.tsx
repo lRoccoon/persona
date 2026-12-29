@@ -134,6 +134,12 @@ describe("ProviderWizard from presets", () => {
     expect(rows[2]).toContain("示例 Responses");
     expect(rows[3]).toContain("自定义兼容网关");
     expect(text()).not.toContain("Anthropic 官方");
+    // Built-in preset renders its brand mark; extension presets and custom gateway keep generic icons.
+    const items = [...document.body.querySelectorAll("ul li")];
+    expect(items[0]!.querySelector('[data-provider-brand="zhipu"]')).not.toBeNull();
+    expect(items[1]!.querySelector("[data-provider-brand]")).toBeNull();
+    expect(items[2]!.querySelector("[data-provider-brand]")).toBeNull();
+    expect(items[3]!.querySelector("[data-provider-brand]")).toBeNull();
   });
 
   it("shows grouped presets as one provider row, then its variants", async () => {
@@ -150,6 +156,7 @@ describe("ProviderWizard from presets", () => {
     await open();
     expect([...document.body.querySelectorAll("ul li")].map((li) => li.textContent ?? "")).toHaveLength(2);
     const group = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.includes("火山方舟"))!;
+    expect(group.querySelector('[data-provider-brand="volcengine"]')).not.toBeNull();
     expect(group.getAttribute("aria-expanded")).toBe("false");
     expect(document.body.querySelectorAll("ul ul li")).toHaveLength(0);
 
@@ -164,6 +171,7 @@ describe("ProviderWizard from presets", () => {
     act(() => [...document.body.querySelectorAll<HTMLButtonElement>("ul ul button")][1]!.click());
     await flush();
     expect(text()).toContain("火山方舟 Coding Plan");
+    expect(document.body.querySelector('[data-provider-brand="volcengine"]')).not.toBeNull();
     type(keyInput(), "sk-test-123456");
     await waitAutoTest();
     expect(keyTests()[0]!.body).toMatchObject({ preset: "builtin/volcengine-coding" });

@@ -460,6 +460,8 @@ export function useAssistantTurnFix(session: Session | undefined, on: boolean): 
 export const AssistantModelPill = memo(function AssistantModelPill({
   session,
   mainStart = false,
+  setupBlocked = false,
+  onInstallClaude,
   machineId,
   defaultDispatch,
   fixedMachine = false,
@@ -468,6 +470,11 @@ export const AssistantModelPill = memo(function AssistantModelPill({
 }: {
   session?: Session;
   mainStart?: boolean;
+  /** The main conversation's cold-start setup gate is active: hide the pill and skip probing the uninstalled default
+   *  CLI when no usable launcher is available on the computer, while keeping switching available once one is. */
+  setupBlocked?: boolean;
+  /** Opens Claude Code installation guidance from the model panel's missing-CLI empty state. */
+  onInstallClaude?: () => void;
   /** Fixed machine for a new space conversation (e.g. Health on the default manager). */
   machineId?: string;
   /** Optional space-level default dispatch for a new conversation. */
@@ -564,9 +571,22 @@ export const AssistantModelPill = memo(function AssistantModelPill({
   useEffect(() => {
     if (request && request.source !== source) setRequest(undefined);
   }, [request, source]);
-  const catalogLauncher = findAssistantLauncher(info, setup.provider)?.name ?? canonicalLauncher(setup.provider);
+  const listedLauncher = findAssistantLauncher(info, setup.provider);
+  const catalogLauncher = listedLauncher?.name ?? canonicalLauncher(setup.provider);
   const realCatalogLauncher = Boolean(catalogLauncher) && !isExecutionProviderId(catalogLauncher);
   const modelHost = realCatalogLauncher ? assistantModelHost(session, catalogLauncher) : undefined;
+  const hasUsableLauncher = Boolean(info?.launchers.length);
+  // During cold-start setup blocking, do not probe an uninstalled/missing launcher or show a red failure pill next to
+  // the primary setup CTA when the computer has no usable launcher to switch to. On an unstarted main chat, also wait
+  // for the assistant launcher catalog before probing an unconfirmed launcher so a fresh setup page never fires a
+  // failing /launchers/claude/models request before readiness settles.
+  const hideForSetup = Boolean(setupBlocked && !session && !hasUsableLauncher);
+  const skipProbeForSetup = Boolean(
+    !session && (
+      (setupBlocked && (!listedLauncher || !hasUsableLauncher)) ||
+      (mainStart && !listedLauncher)
+    ),
+  );
   // A hub or native catalog that can't honor the speed disarms the draft even while the lazy panel is closed. A manager
   // change disarms it in the store, before this pill or its destination catalog answers.
   useEffect(() => {
@@ -581,11 +601,11 @@ export const AssistantModelPill = memo(function AssistantModelPill({
     if (!startSpeedTier(currentModelRow(list.models, setup.model), speedId(tier))) pickServiceTier(undefined);
   }, [key, mid, session, catalogLauncher, realCatalogLauncher, modelHost, setup.model, tier, startServiceTier, version, useDefaultManager]);
   useEffect(() => {
-    if (!mid || !scope || !realCatalogLauncher) return;
+    if (!mid || !scope || !realCatalogLauncher || skipProbeForSetup) return;
     return whenFirstMessages(() => {
       void readModels(mid, catalogLauncher, { purpose: "assistant", first: true, host: modelHost, ...(useDefaultManager ? { defaultManagerOnly: true } : {}) });
     });
-  }, [mid, scope, catalogLauncher, realCatalogLauncher, modelHost, useDefaultManager]);
+  }, [mid, scope, catalogLauncher, realCatalogLauncher, modelHost, useDefaultManager, skipProbeForSetup]);
   const { anchor, effortOnly, toggle, setAnchor } = usePillPanel();
   const [intent, setIntent] = useState<ModelPickerIntent>();
   const button = useRef<HTMLButtonElement>(null);
@@ -601,7 +621,7 @@ export const AssistantModelPill = memo(function AssistantModelPill({
   // every list again behind the one shown, once per opening
   useEffect(() => {
     if (!shown || !scope) return;
-    if (realCatalogLauncher) void readModels(mid, catalogLauncher, { purpose: "assistant", again: true, first: true, host: modelHost, ...(useDefaultManager ? { defaultManagerOnly: true } : {}) });
+    if (realCatalogLauncher && !skipProbeForSetup) void readModels(mid, catalogLauncher, { purpose: "assistant", again: true, first: true, host: modelHost, ...(useDefaultManager ? { defaultManagerOnly: true } : {}) });
     if (isMain) void readMainDefault(mid, { again: true });
     if (supervisor) void readSuperviseDefault(mid, { again: true });
     void readAssistantLaunchers(mid, useDefaultManager ? { again: true, defaultManagerOnly: true } : { again: true }).then(() => {
@@ -621,6 +641,7 @@ export const AssistantModelPill = memo(function AssistantModelPill({
     }
   }, [mid]);
   if (!mid) return null;
+  if (hideForSetup) return null;
   const view = assistantPillView(chat, setup, info, realCatalogLauncher ? (useDefaultManager ? modelList(mid, catalogLauncher, "assistant", modelHost, true) : modelList(mid, catalogLauncher, "assistant", modelHost)) : {});
   const split = session && ["claude", "codex"].includes(view.engine);
   const actual = split && session.model_pick && (session.requested_model || session.model) ? pillView(session, modelList(mid, sessionLauncher(session), "assistant", modelHost)) : undefined;
@@ -645,6 +666,7 @@ export const AssistantModelPill = memo(function AssistantModelPill({
           fixedMachine={fixedMachine}
           useDefaultManager={useDefaultManager}
           excludeExternal={excludeExternal}
+          onInstallClaude={onInstallClaude}
           anchor={anchor}
           onClose={close}
         />

@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -303,19 +303,14 @@ func TestTimelineHighlightsBusOverlayDurableAndOldNodeCompat(t *testing.T) {
 	}
 
 	// Live pending interaction on turn 4 (supervision ask_user) + a folded child card that must be ignored!
-	s.fleet.mu.Lock()
-	if s.fleet.interactions == nil {
-		s.fleet.interactions = map[string]*pending{}
-	}
-	s.fleet.interactions["ix_live_sup"] = &pending{ix: proto.Interaction{
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
 		ID: "ix_live_sup", MachineID: "server", SessionID: "main-chat", Kind: proto.IxQuestion,
 		ToolName: "ask_user", ToolUseID: "call_sup_live", CreatedAt: t0.Add(31 * time.Minute),
-	}}
-	s.fleet.interactions["ix_folded_child"] = &pending{ix: proto.Interaction{
+	}})
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
 		ID: "ix_folded_child", MachineID: "server", SessionID: "child-sub", Kind: proto.IxPermission,
 		FoldedUnder: "main-chat", CreatedAt: t0.Add(time.Minute),
-	}}
-	s.fleet.mu.Unlock()
+	}})
 
 	b := NewBusHub(BusOptions{Hub: "http://127.0.0.1:1", Token: "test-only", Devices: &fakeDevices{}})
 	b.helloOnce.Do(func() { close(b.helloed) })
@@ -783,45 +778,41 @@ func TestTimelineHighlightsStrictDecisionAndNeedsYouRules(t *testing.T) {
 	// - Turn 21: claimed=true (resolution already in flight) -> must NOT mark needs_you.
 	// - Turn 25: MirrorOf != "" (display copy of another conversation's card) -> must NOT mark needs_you.
 	// - Turn 26: route != nil (still climbing supervisor ladder) -> must NOT mark needs_you.
-	s.fleet.mu.Lock()
-	s.fleet.interactions = map[string]*pending{
-		"ix_owner_live": {ix: proto.Interaction{
-			ID: "ix_owner_live", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
-			ToolName: "ask_user", ToolUseID: "call_live_owner",
-			ToolInput: json.RawMessage(`{"why_owner":"priority"}`),
-			CreatedAt: t0.Add(180*time.Minute + 5*time.Second),
-		}},
-		"ix_delegating": {ix: proto.Interaction{
-			ID: "ix_delegating", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
-			ToolName: "ask_user", ToolUseID: "call_delegating", Delegating: true,
-			CreatedAt: t0.Add(190*time.Minute + 5*time.Second),
-		}},
-		"ix_internal": {ix: proto.Interaction{
-			ID: "ix_internal", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
-			ToolName: "ask_user", ToolUseID: "call_internal",
-			ToolInput: json.RawMessage(`{"decision_scope":"internal"}`),
-			CreatedAt: t0.Add(200*time.Minute + 5*time.Second),
-		}},
-		"ix_claimed": {
-			claimed: true,
-			ix: proto.Interaction{
-				ID: "ix_claimed", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
-				ToolName: "ask_user", CreatedAt: t0.Add(210*time.Minute + 5*time.Second),
-			},
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
+		ID: "ix_owner_live", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
+		ToolName: "ask_user", ToolUseID: "call_live_owner",
+		ToolInput: json.RawMessage(`{"why_owner":"priority"}`),
+		CreatedAt: t0.Add(180*time.Minute + 5*time.Second),
+	}})
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
+		ID: "ix_delegating", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
+		ToolName: "ask_user", ToolUseID: "call_delegating", Delegating: true,
+		CreatedAt: t0.Add(190*time.Minute + 5*time.Second),
+	}})
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
+		ID: "ix_internal", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
+		ToolName: "ask_user", ToolUseID: "call_internal",
+		ToolInput: json.RawMessage(`{"decision_scope":"internal"}`),
+		CreatedAt: t0.Add(200*time.Minute + 5*time.Second),
+	}})
+	pendCard(s, cardbooktest.Card{
+		Claimed: true,
+		Ix: proto.Interaction{
+			ID: "ix_claimed", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
+			ToolName: "ask_user", CreatedAt: t0.Add(210*time.Minute + 5*time.Second),
 		},
-		"ix_mirror": {ix: proto.Interaction{
-			ID: "ix_mirror", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
-			MirrorOf: "ix_child_orig", CreatedAt: t0.Add(250*time.Minute + 5*time.Second),
-		}},
-		"ix_routed": {
-			route: cardroute.Ask("", "", nil, nil, time.Time{}),
-			ix: proto.Interaction{
-				ID: "ix_routed", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
-				ToolName: "ask_user", CreatedAt: t0.Add(260*time.Minute + 5*time.Second),
-			},
+	})
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
+		ID: "ix_mirror", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
+		MirrorOf: "ix_child_orig", CreatedAt: t0.Add(250*time.Minute + 5*time.Second),
+	}})
+	pendCard(s, cardbooktest.Card{
+		Route: cardbooktest.HeldBy("", "", nil, nil, time.Time{}),
+		Ix: proto.Interaction{
+			ID: "ix_routed", MachineID: "server", SessionID: "main-sup", Kind: proto.IxQuestion,
+			ToolName: "ask_user", CreatedAt: t0.Add(260*time.Minute + 5*time.Second),
 		},
-	}
-	s.fleet.mu.Unlock()
+	})
 
 	b := NewBusHub(BusOptions{Hub: "http://127.0.0.1:1", Token: "test-only", Devices: &fakeDevices{}})
 	b.helloOnce.Do(func() { close(b.helloed) })
@@ -989,19 +980,15 @@ func TestTimelineHighlightsDensityCap120TurnSupervisorFixture(t *testing.T) {
 		CreatedAt: t0.Add(118*5*time.Minute + 15*time.Second),
 		Tasks:     marshalPlanTasks([]PlanTask{{Title: "Publish release", OwnerStep: "outward", ConfirmOutbound: &noOutbound}}),
 	})
-	s.fleet.mu.Lock()
-	s.fleet.interactions = map[string]*pending{
-		"ix_del_119": {ix: proto.Interaction{
-			ID: "ix_del_119", MachineID: "server", SessionID: "sup-120", Kind: proto.IxQuestion,
-			ToolName: "ask_user", Delegating: true, CreatedAt: t0.Add(119*5*time.Minute + 15*time.Second),
-		}},
-		"ix_live_120": {ix: proto.Interaction{
-			ID: "ix_live_120", MachineID: "server", SessionID: "sup-120", Kind: proto.IxQuestion,
-			ToolName: "ask_user", ToolInput: json.RawMessage(`{"why_owner":"priority"}`),
-			CreatedAt: t0.Add(120*5*time.Minute + 15*time.Second),
-		}},
-	}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
+		ID: "ix_del_119", MachineID: "server", SessionID: "sup-120", Kind: proto.IxQuestion,
+		ToolName: "ask_user", Delegating: true, CreatedAt: t0.Add(119*5*time.Minute + 15*time.Second),
+	}})
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
+		ID: "ix_live_120", MachineID: "server", SessionID: "sup-120", Kind: proto.IxQuestion,
+		ToolName: "ask_user", ToolInput: json.RawMessage(`{"why_owner":"priority"}`),
+		CreatedAt: t0.Add(120*5*time.Minute + 15*time.Second),
+	}})
 
 	// Add 8 supervisor pending_review to-dos: none may mark needs_you.
 	s.todos.mu.Lock()

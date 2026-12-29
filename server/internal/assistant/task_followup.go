@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/records"
 )
 
@@ -56,8 +57,9 @@ func (s *Service) isSupervisorDirectiveSender(ctx context.Context, self string, 
 	return s.effectiveSupervisor(ctx, cfg, t) == self || cfg.Main == "" && t.Origin == self
 }
 
-// noteSupervisorDirective records the directive timestamp for a confirmed supervisor agent_send
-// and retracts any pending/queued sigIdle or sigReport signals belonging to the prior/same turn.
+// noteSupervisorDirective records the directive timestamp for a confirmed supervisor agent_send to agent mid/sid
+// and retracts that agent's pending/queued sigIdle or sigReport signals belonging to the prior/same turn. Another
+// agent of the task keeps what it said (#48903); a task's only agent stands for the whole task.
 func (s *Service) noteSupervisorDirective(ctx context.Context, self, mid, sid string, sentAt time.Time) {
 	t, ok := s.taskOf(ctx, mid, sid)
 	if !ok || !s.isSupervisorDirectiveSender(ctx, self, t) {
@@ -65,8 +67,9 @@ func (s *Service) noteSupervisorDirective(ctx context.Context, self, mid, sid st
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	s.recordTurnDirective(ctx, t.ID, sentAt)
-	if !s.retractSupervisedTurnSignals(ctx, t.ID, sentAt, true) {
+	agent := supervisequeue.ScopedTurnAgent(len(t.Agents), s.canonical(mid), sid)
+	s.recordTurnDirective(ctx, t.ID, agent, sentAt)
+	if !s.retractSupervisedTurnSignals(ctx, t.ID, supervisequeue.DirectiveRetraction(agent, sentAt)) {
 		s.logf("task %s: could not retire turn signals before supervisor directive; durable forms stay for retry", t.ID)
 	}
 }

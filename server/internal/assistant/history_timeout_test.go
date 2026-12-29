@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -160,7 +161,7 @@ func TestWriteEndedStuckDatabase(t *testing.T) {
 
 	start := time.Now()
 	w := httptest.NewRecorder()
-	s.writeEnded(context.Background(), w, "ix_gone", proto.Resolution{}, errNotPending, false)
+	s.writeEnded(context.Background(), w, "ix_gone", proto.Resolution{}, cardanswer.ErrNotPending, false)
 	if w.Code != http.StatusGone || time.Since(start) > 2*time.Second {
 		t.Fatalf("status %d after %v", w.Code, time.Since(start))
 	}
@@ -169,7 +170,7 @@ func TestWriteEndedStuckDatabase(t *testing.T) {
 	cancel()
 	start = time.Now()
 	w = httptest.NewRecorder()
-	s.writeEnded(ctx, w, "ix_gone", proto.Resolution{}, errNotPending, false)
+	s.writeEnded(ctx, w, "ix_gone", proto.Resolution{}, cardanswer.ErrNotPending, false)
 	if w.Code != http.StatusGone || time.Since(start) >= historyTimeout {
 		t.Fatalf("status %d after %v with the request gone", w.Code, time.Since(start))
 	}

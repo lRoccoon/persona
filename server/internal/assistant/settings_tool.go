@@ -16,6 +16,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
@@ -908,7 +909,7 @@ func (s *Service) labsOwnSettings() []ownSetting {
 		},
 		func(k string, v *Settings) *string {
 			return map[string]*string{"visual_answers_density": &v.VisualAnswersDensity, "feature_channel": &v.FeatureChannel, "timezone": &v.Timezone}[k]
-		},
+		}, func(v *Settings) *[]string { return &v.OwnerAliases },
 		func(k string, v *Settings) **int {
 			return map[string]**int{"stale_todo_unstarted_after_minutes": &v.StaleTodoUnstartedAfterMinutes, "approval_inline_preview_max_chars": &v.ApprovalInlinePreviewMaxChars}[k]
 		},
@@ -997,7 +998,7 @@ func (s *Service) checkPersonaSettingLocation(ctx context.Context, call ToolCall
 	cfg := s.settings(ctx)
 	return settings.CheckSettingLocation(a.Action, a.Key, call.MachineID, call.SessionID, cfg.Main, cfg.mainRouteMachine(), s.sameMachine, func(id string) bool {
 		seat, ok := s.activeSupervisor(ctx, id)
-		d, host := s.directionOf(id), s.directionMachine(ctx, cfg, id)
+		d, host := s.directions().Of(id), s.directionMachine(ctx, cfg, id)
 		if call.SessionID != id || !ok || !seat.IsDirection() || d == nil || d.EndedAt != nil || d.Outside != nil ||
 			host != "" && !s.sameMachine(call.MachineID, host) {
 			return false
@@ -1019,7 +1020,7 @@ func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 	return settings.NewBatchHooks(
 		func(ctx context.Context, req settings.BatchRequest) (context.Context, error) {
 			ctx, err := settings.BeginBatch[Settings, storedSettings](models.WithOwnerProfilePlan(ctx), req, s.store(),
-				models.BatchRows(req), s.layoutSetting().StorageKey, new(map[string]*direction), s.guardBatchWrite)
+				models.BatchRows(req), s.layoutSetting().StorageKey, directionowner.NewBatchRow(), s.guardBatchWrite)
 			if err != nil {
 				return nil, err
 			}
@@ -1062,18 +1063,7 @@ func (s *Service) guardBatchWrite(values map[string]any, write func() error) err
 		s.tasks.trustMu.Lock()
 		defer s.tasks.trustMu.Unlock()
 	}
-	if values[directionsKey] != nil {
-		s.directions.mu.Lock()
-		defer s.directions.mu.Unlock()
-	}
-	if err := write(); err != nil {
-		return err
-	}
-	if values[directionsKey] != nil {
-		s.directions.loaded = false
-		s.directions.seats.Invalidate()
-	}
-	return nil
+	return s.directions().GuardBatchWrite(values, write)
 }
 
 func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key string, value json.RawMessage, l i18n.Lang) (settings.PreparedSetting, error) {
@@ -1082,7 +1072,7 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 		return settings.PreparedSetting{}, err
 	}
 	if !found {
-		if err := settings.MissingManagedSettingError(s.moduleKernel(ctx), key, uiplacementshttp.ErrUnavailable, errNoDirection); err != nil {
+		if err := settings.MissingManagedSettingError(s.moduleKernel(ctx), key, uiplacementshttp.ErrUnavailable, directionowner.ErrNoDirection); err != nil {
 			return settings.PreparedSetting{}, err
 		}
 		return settings.PreparedSetting{}, errors.New("not a managed built-in setting; use a single persona_settings call")
@@ -1181,7 +1171,7 @@ func (s *Service) managedSettingTool(ctx context.Context, call ToolCall, a perso
 	if execution != nil {
 		return fail(fmt.Errorf("%s is no longer a managed built-in setting", a.Key))
 	}
-	if err := settings.MissingManagedSettingError(s.moduleKernel(ctx), a.Key, uiplacementshttp.ErrUnavailable, errNoDirection); err != nil {
+	if err := settings.MissingManagedSettingError(s.moduleKernel(ctx), a.Key, uiplacementshttp.ErrUnavailable, directionowner.ErrNoDirection); err != nil {
 		return proto.TextResult(err.Error(), true), true
 	}
 	return proto.ToolResult{}, false
@@ -2923,7 +2913,7 @@ func (s *Service) rulebookOwnerReader(ctx context.Context, machine string, sessi
 }
 
 func (s *Service) rulebookDirectionProject(ctx context.Context, id string) (string, bool) {
-	if d, ok, _ := s.directionSnapshot(ctx, id); ok {
+	if d, ok, _ := s.directions().Snapshot(ctx, id); ok {
 		return d.Project, d.EndedAt == nil
 	}
 	return "", false

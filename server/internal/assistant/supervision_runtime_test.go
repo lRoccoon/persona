@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
+	"github.com/nwverse/persona/server/internal/assistant/supervisionrole/supervisionroleadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -463,7 +464,7 @@ func TestCapableRuntimeLeaderAndBackgroundSupervisor(t *testing.T) {
 		main.SessionID: supervisionrole.RoleMain(), bg.SessionID: supervisionrole.RoleBackground(), lead.SessionID: supervisionrole.RoleLeader(),
 	} {
 		if got := dispatchedPolicy(t, s, id); got != mustSupervisionRole(t, role) {
-			t.Fatalf("%s did not receive its %s supervision policy", id, supervisionRoleWord(role))
+			t.Fatalf("%s did not receive its %s supervision policy", id, supervisionroleadapt.Store(role).Role)
 		}
 	}
 	// Leader task stays with the capable leader; background supervisor does not usurp it.

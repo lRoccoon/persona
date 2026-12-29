@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -528,9 +529,9 @@ func TestAdmissionDirectionCapResolution(t *testing.T) {
 	// A direction name entry resolves through the displayed name of a current leader.
 	s.prefs.profile.Replace(new(storedSettings{}.With(Settings{Main: "main-conv", Leaders: []string{"dir-4"}})), time.Now())
 	s.currentLeaders(ctx, s.settings(ctx))
-	s.directions.mu.Lock()
-	s.directions.m["dir-4"] = &direction{By: directionByUser, Name: "Infra", At: time.Now()}
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["dir-4"] = &directionowner.Direction{By: directionowner.ByUser, Name: "Infra", At: time.Now()}
+	})
 	if got := s.directionCap(ctx, "dir-4", "", cfg); got != 3 {
 		t.Fatalf("direction name override must resolve, got %d", got)
 	}

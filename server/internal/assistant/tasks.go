@@ -551,6 +551,7 @@ type tasksState struct {
 	// retrySendsOut is writing them again. sendsRetryAfter: retrySendsOut's first wait (sendsRetryEvery as the
 	// service was made: a retry still running from an earlier service never reads what a test sets).
 	sendsOut                               map[[2]string]*sendsOut
+	sendsTaken                             taskapp.TakenSends // when the node took each noted send that is out (agentSendNote.sent)
 	sendsSaving                            sync.Mutex
 	sendsLoaded, sendsDirty, sendsRetrying bool
 	sendsRetryAfter                        time.Duration

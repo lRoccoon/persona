@@ -330,7 +330,7 @@ enum InboxHistoryOpen {
             let key = SessionKey(group: group.isEmpty ? defaultGroup : group, machineID: machineID, sessionID: sessionID)
             model.openInPage(key, push: conversationAgentPush(pushChat))
         case .todo(let todoID):
-            TasksStore.shared.detailTask = todoID
+            TaskNavigationRouter.shared.openTask(todoID)
         case .url(let url):
             openLink?(url)
         }

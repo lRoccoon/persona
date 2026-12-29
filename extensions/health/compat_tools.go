@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -222,15 +223,8 @@ func (svc *service) compatIntakeLog(ctx context.Context, w http.ResponseWriter, 
 		compatWriteError(w, http.StatusServiceUnavailable, "internal", compatMessage(lang, "compat.error.unavailable"))
 		return
 	}
-	enabled := false
-	for _, id := range items.Items {
-		if id == intake.ItemID(kind) {
-			enabled = true
-			break
-		}
-	}
-	if !enabled {
-		writeCompatToolOK(w, fmt.Sprintf("%s is not added to Health. Ask the user whether to add it before logging.", kind))
+	if !slices.Contains(items.Items, intake.ItemID(kind)) {
+		writeCompatToolOK(w, disabledHealthItemGuidance(string(kind), intake.ItemID(kind)))
 		return
 	}
 	settings, err := in.Settings(ctx)
@@ -347,12 +341,14 @@ func (svc *service) compatIntakeList(ctx context.Context, w http.ResponseWriter,
 			Water   float64 `json:"water"`
 			Protein float64 `json:"protein"`
 		} `json:"goals"`
-		Zone string `json:"zone"`
+		Zone     string `json:"zone"`
+		Guidance string `json:"guidance,omitempty"`
 	}{Entries: entryRows, Days: daysOut, Zone: dashboard.Zone}
 	payload.Today.Water = dashboard.Water.Today.Float64()
 	payload.Today.Protein = dashboard.Protein.Today.Float64()
 	payload.Goals.Water = float64(dashboard.Water.Goal)
 	payload.Goals.Protein = float64(dashboard.Protein.Goal)
+	payload.Guidance = intakeListGuidance(ctx, in)
 	b, _ := json.Marshal(payload)
 	writeCompatToolOK(w, string(b))
 }
@@ -382,15 +378,18 @@ func (svc *service) compatIntakeDelete(ctx context.Context, w http.ResponseWrite
 	writeCompatToolOK(w, message+svc.intakeTodaySuffix(ctx, in))
 }
 
-var compatStrengthAllowedFields = map[string]string{
-	"find":    "q",
-	"create":  "name aliases primary secondary equipment weight_rule setting",
-	"update":  "id name aliases primary secondary equipment weight_rule setting",
-	"log":     "sets",
-	"draft":   "sets plan",
-	"undo":    "id",
-	"history": "id days",
-	"show":    "id",
+var compatStrengthActions = map[string]struct {
+	fields string
+	writes bool
+}{
+	"find":    {fields: "q"},
+	"create":  {fields: "name aliases primary secondary equipment weight_rule setting", writes: true},
+	"update":  {fields: "id name aliases primary secondary equipment weight_rule setting", writes: true},
+	"log":     {fields: "sets", writes: true},
+	"draft":   {fields: "sets plan", writes: true},
+	"undo":    {fields: "id", writes: true},
+	"history": {fields: "id days"},
+	"show":    {fields: "id"},
 }
 
 func (svc *service) compatToolsStrength(w http.ResponseWriter, r *http.Request) {
@@ -409,7 +408,7 @@ func (svc *service) compatToolsStrength(w http.ResponseWriter, r *http.Request) 
 		_ = json.Unmarshal(req.Args, &probe)
 		action = strings.TrimSpace(probe.Action)
 	}
-	allowed, known := compatStrengthAllowedFields[action]
+	spec, known := compatStrengthActions[action]
 	if !known {
 		compatWriteError(w, http.StatusBadRequest, "unknown_action", "unknown strength action")
 		return
@@ -421,7 +420,7 @@ func (svc *service) compatToolsStrength(w http.ResponseWriter, r *http.Request) 
 	var args strength.ToolRequest
 	argsReq := r.Clone(r.Context())
 	argsReq.Body = io.NopCloser(strings.NewReader(string(req.Args)))
-	if !decodeCompatArgs(argsReq, w, lang, action, allowed, &args) {
+	if !decodeCompatArgs(argsReq, w, lang, action, spec.fields, &args) {
 		return
 	}
 	args.Action = action
@@ -433,16 +432,26 @@ func (svc *service) compatToolsStrength(w http.ResponseWriter, r *http.Request) 
 	}
 	// Legacy gate: only find/history work before the strength item is added.
 	if action != "find" && action != "history" {
-		if !svc.strengthItemEnabled(r.Context()) {
-			writeCompatToolOK(w, "Strength training is not added. Ask the owner once with ask_user; after consent use health_intake add_item item=strength, then retry.")
+		if guidance := svc.strengthItemGuidance(r.Context()); guidance != "" {
+			writeCompatToolOK(w, guidance)
 			return
 		}
 	}
 
-	outcome, err := st.ToolAction(r.Context(), args, req.ConversationID, lang)
+	var outcome strength.ToolOutcome
+	var err error
+	changed := spec.writes
+	if action == "undo" {
+		outcome, changed, err = st.UndoToolSet(r.Context(), args.ID)
+	} else {
+		outcome, err = st.ToolAction(r.Context(), args, req.ConversationID, lang)
+	}
 	if err != nil {
 		svc.writeStrengthToolError(w, lang, err)
 		return
+	}
+	if changed {
+		svc.invalidateHome()
 	}
 	result, err := json.Marshal(outcome.Data)
 	if err != nil {
@@ -452,23 +461,6 @@ func (svc *service) compatToolsStrength(w http.ResponseWriter, r *http.Request) 
 	compatWriteJSON(w, http.StatusOK, compatToolResponse{
 		OK: true, Result: string(result), Draft: outcome.Draft,
 	})
-}
-
-func (svc *service) strengthItemEnabled(ctx context.Context) bool {
-	in := svc.currentIntake()
-	if in == nil {
-		return false
-	}
-	items, err := in.Items(ctx)
-	if err != nil {
-		return false
-	}
-	for _, id := range items.Items {
-		if id == intake.ItemStrength {
-			return true
-		}
-	}
-	return false
 }
 
 func (svc *service) writeStrengthToolError(w http.ResponseWriter, lang string, err error) {

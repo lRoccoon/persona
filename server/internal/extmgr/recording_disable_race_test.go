@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 )
@@ -59,7 +60,7 @@ func TestDisableRevokesCredentialMintedAfterGenerationRead(t *testing.T) {
 	res := &c2cResolver{}
 	svc := recordinghost.New(id, h.cfg.dir,
 		recordinghost.WithRelay(h),
-		recordinghost.WithInstances(testRuntimeInstances{h: h}),
+		recordinghost.WithInstances(h), recordinghost.WithWriter(meetingbook.NewRecordingRuntime(true, meetingbook.WriterCandidate, nil)),
 		recordinghost.WithProvider(func() recordinghost.HostPorts {
 			return c2cHostPorts{target: res.resolve}
 		}))
@@ -81,7 +82,7 @@ func TestDisableRevokesCredentialMintedAfterGenerationRead(t *testing.T) {
 	if err := hp.proc.Wait(ctx); err != nil {
 		t.Fatalf("RPC extension not ready: %v", err)
 	}
-	gen := h.InstanceGeneration(id)
+	gen := h.Instance(id).Program().Generation()
 	t.Logf("precondition generation=%d", gen)
 	if gen == 0 {
 		t.Fatal("RPC extension never got a process generation")

@@ -690,6 +690,24 @@ public enum UIPlacementsReleasedGen {
                 ]
             ),
         ],
+        "core/settings.assistant-migration": [
+            "ios:compact": UIPlacementReleasedRegion(
+                regionId: "core/settings.assistant-migration",
+                scope: "ios:compact",
+                countRule: .none,
+                entries: [
+                    UIPlacementReleasedEntry(id: "core/assistant-migration", visibility: .hidden),
+                ]
+            ),
+            "ios:regular": UIPlacementReleasedRegion(
+                regionId: "core/settings.assistant-migration",
+                scope: "ios:regular",
+                countRule: .none,
+                entries: [
+                    UIPlacementReleasedEntry(id: "core/assistant-migration", visibility: .hidden),
+                ]
+            ),
+        ],
         "core/web-and-document-preview.toolbar": [
             "ios:compact": UIPlacementReleasedRegion(
                 regionId: "core/web-and-document-preview.toolbar",

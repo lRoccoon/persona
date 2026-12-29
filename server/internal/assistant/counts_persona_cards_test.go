@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -35,8 +36,8 @@ func TestPersonaCardsLiveRoundIsolatesQuietAgents(t *testing.T) {
 	askedAt := at
 	add := func(id, session, kind string, delegating bool) {
 		askedAt = askedAt.Add(time.Minute)
-		putPending(s, &pending{ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: session,
-			Kind: kind, Delegating: delegating, CreatedAt: askedAt}, told: true})
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: session,
+			Kind: kind, Delegating: delegating, CreatedAt: askedAt}, Told: true})
 	}
 	add("ix-persona", "persona", proto.IxPermission, false)
 	add("ix-worker", "worker", proto.IxPermission, false)
@@ -93,8 +94,6 @@ func TestPersonaCardsLiveRoundIsolatesQuietAgents(t *testing.T) {
 		t.Fatalf("quiet sessions sent another Live Activity state: %s", raw)
 	}
 
-	s.fleet.mu.Lock()
-	delete(s.fleet.interactions, "ix-quiet")
-	s.fleet.mu.Unlock()
+	s.fleet.cards.TakeID("ix-quiet")
 	next(3, "ix-persona", "ix-sessionless")
 }

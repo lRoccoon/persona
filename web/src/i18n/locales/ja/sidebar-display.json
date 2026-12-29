@@ -2,7 +2,7 @@
   "row_header": "会話行に表示する項目",
   "todo_tag": "行 To-Do タグ",
   "direction_badge": "行方向バッジ",
-  "directions_order": "方向の並び順",
+  "directions_order": "ピン留めの並び順",
   "time_sort": "時間順の安定化",
   "unlimited": "無制限",
   "save_failed": "表示設定を保存できませんでした。もう一度お試しください。",

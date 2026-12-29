@@ -9,10 +9,8 @@ import (
 // ladder), the rung it waits at (step), the computer that rung runs on (machines, parallel to ladder, with machine as
 // the fallback), and the timing that identifies one appearance of the card.
 //
-// A Route is state under the assistant fleet book's lock. It declares no lock of its own: every operation assumes the
-// caller holds that lock and never does IO. The root package owns the card table, the pending type and the lock, reads
-// the external facts (a rung's busy/needs-you state, whether a conversation takes messages) and calls these operations.
-// Fields are unexported so the root and other packages can only change a route through the named operations.
+// A Route is part of a card, under cardbook's lock. It declares no lock of its own: every operation assumes the caller
+// holds that lock and never does IO.
 type Route struct {
 	todo     string
 	machine  string   // where its initial rung is (fallback when machines is empty)

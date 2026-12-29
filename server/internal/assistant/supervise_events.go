@@ -350,12 +350,12 @@ func (s *Service) noteOwnerWait(ctx context.Context, t Todo, work time.Time, rea
 	if len(runs) > 0 {
 		run = runs[0]
 	}
-	if directiveAt := s.turnDirectiveAt(ctx, t.ID); !directiveAt.IsZero() && !work.After(directiveAt) {
+	g := superviseSignal{Todo: t.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano), Detail: ownerWaitDetail(reason)}
+	if directiveAt := s.turnDirectiveAt(ctx, g); !directiveAt.IsZero() && !work.After(directiveAt) {
 		return true
 	}
 	e, ok := s.turnOf(ctx, t.ID)
 	closed, keepAutoHold, untold := false, false, false
-	g := superviseSignal{Todo: t.ID, Kind: sigIdle, Key: work.UTC().Format(time.RFC3339Nano), Detail: ownerWaitDetail(reason)}
 	_, changed, err := s.updateSupervisionGuarded(ctx, t.ID, func(current Todo) bool {
 		// task_review writes its terminal ledger before closing the todo. Check both at this single write boundary:
 		// otherwise a late judgment can recreate Waits after acceptance and then be closed with that wait still live.
@@ -476,7 +476,7 @@ func (s *Service) supervisedWorking(ctx context.Context, t Todo) {
 	s.autoReviewWorking(ctx, t)
 	// Retire the previous stop before any early return or outbox deletion. Exact-key retraction owns every idle form;
 	// a later signal-id sweep could erase a newer idle admitted while the old one's final write was in flight.
-	if !s.retractSupervisedIdle(ctx, t.ID) {
+	if !s.retractSupervisedIdle(ctx, t) {
 		s.logf("task %s: could not retire the previous stretch's idle; its durable forms stay for retry", t.ID)
 	}
 	b := &s.supervise

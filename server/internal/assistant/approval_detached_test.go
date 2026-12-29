@@ -18,6 +18,8 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -297,14 +299,9 @@ func TestDetachedGrantConsumptionFailureDoesNotAllow(t *testing.T) {
 			pending <- detachedTestResult{res, err}
 		}()
 		waitFor(t, "the restarted manager's fresh pending card", func() bool {
-			restarted.fleet.mu.Lock()
-			defer restarted.fleet.mu.Unlock()
-			return len(restarted.fleet.interactions) == 1
+			return len(restarted.fleet.cards.Views()) == 1
 		})
-		restarted.fleet.mu.Lock()
-		p := restarted.fleet.interactions["ix_after_restart"]
-		restarted.fleet.mu.Unlock()
-		resolveFlow.EndPreparedIfBy(resolvePortFor(restarted), p, "cancelled", "", "test cleanup", nil, "")
+		cancelPrepared(restarted, "ix_after_restart")
 		awaitDetachedTest(t, pending)
 	})
 }
@@ -358,7 +355,7 @@ func TestDetachedTerminalPollKeepsResultForReleasedHooks(t *testing.T) {
 						t.Fatal(err)
 					}
 				case "cancelled":
-					if !resolveFlow.EndPreparedByID(resolvePortFor(ft.s), ix.ID, tc.status, "The request was cancelled.", "") {
+					if !resolveFlow.End(resolvePortFor(ft.s), cardbooktest.Pending(t, &ft.s.fleet.cards, ix.ID), cardbook.NewEnding(tc.status, "", "The request was cancelled.")) {
 						t.Fatal("the approval was not cancelled")
 					}
 				case "expired":
@@ -558,10 +555,7 @@ func TestDetachedWaitingRestartFinishesTheRestoredCard(t *testing.T) {
 					t.Fatalf("initial result = %+v, %v", got.res, got.err)
 				}
 
-				// Stop the previous manager's clock when simulating its process exit.
-				ft.s.fleet.mu.Lock()
-				ft.s.fleet.interactions[ix.ID].prepared.DecisionTimer.Stop()
-				ft.s.fleet.mu.Unlock()
+				ft.s.fleet.cards.TakeID(ix.ID)
 
 				st := &restoreMem{fleetMem: ft.st}
 				restarted := newRestartedService(t, Options{Hub: ft.f, Store: func() Store { return st }, Logf: testLogf(t), Devices: ft.d})
@@ -1001,9 +995,8 @@ func TestRecoveryDoesNotFinalizeOverAnOwnerClaimInFlight(t *testing.T) {
 	ft.s.record(ix)
 	restarted := newRestartedService(t, Options{Hub: ft.f, Store: func() Store { return &restoreMem{fleetMem: ft.st} }, Logf: testLogf(t), Devices: ft.d})
 	allow := true
-	restarted.fleet.mu.Lock()
-	restarted.fleet.interactions = map[string]*pending{ix.ID: {ix: ix, claimed: true, resolution: &proto.Resolution{Allow: &allow}}}
-	restarted.fleet.mu.Unlock()
+	pendCard(restarted, cardbooktest.Card{Ix: ix})
+	claimAnswer(t, restarted, ix.ID, proto.Resolution{Allow: &allow}, false)
 	if err := restarted.approvals.FinishRecoveredEntry(resolvePortFor(restarted), entry); err == nil {
 		t.Fatal("recovery finalized its stale cancellation while the owner claim was still executing")
 	}
@@ -1397,33 +1390,29 @@ func TestDetachedWaitingWinsAnInFlightTerminalReconcile(t *testing.T) {
 	})
 	ix := detachedTestCard("ix_detached_reconcile_race")
 	ix.ToolUseID, ix.CreatedAt, ix.ExpiresAt = "bash-call", at, at.Add(time.Hour)
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: &approvaldurable.Prepared{}}
-	putPending(ft.s, p)
+	p := pendCard(ft.s, cardbooktest.Card{Ix: ix, Prepared: cardbook.NewPrepared(context.Background(), approvalops.Operation{}, false)})
+	clarifyFlow.StartWait(resolvePortFor(ft.s), p)
 	done := make(chan struct{})
 	go func() {
 		ft.s.checkPlanInteraction("mac", p)
 		close(done)
 	}()
 	<-started
-	ft.s.fleet.mu.Lock()
-	p.prepared.Clarified, p.prepared.Waiting = true, true
-	ft.s.fleet.mu.Unlock()
+	first, _ := ft.s.fleet.cards.View(ix.ID)
+	if !clarifyFlow.KeepForOwner(resolvePortFor(ft.s), p, first.PreparedGen(), false) {
+		t.Fatal("the card was not kept for the owner")
+	}
 	close(release)
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("terminal reconciliation did not finish")
 	}
-	ft.s.fleet.mu.Lock()
-	kept := ft.s.fleet.interactions[ix.ID] == p
-	ft.s.fleet.mu.Unlock()
-	if !kept {
+	if !ft.s.fleet.cards.IsCurrent(p) {
 		t.Fatal("a reconciliation begun before the waiting state withdrew the retained card")
 	}
-	select {
-	case r := <-p.done:
+	if r, heard := cardbooktest.Heard(t, &ft.s.fleet.cards, p); heard {
 		t.Fatalf("waiting card received a terminal dismissal: %+v", r)
-	default:
 	}
 }
 
@@ -1864,7 +1853,7 @@ func TestDetachedCommandClarifyPreservesDecisionDeadlineAfterAnswer(t *testing.T
 				done := startDetachedTest(t, ft, ix)
 				elapse(10 * time.Millisecond)
 
-				if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), ix.ID, "Why run this command?", "owner-q-"+tc.name, nil, nil); err != nil {
+				if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), ix.ID, "Why run this command?", "owner-q-"+tc.name, nil, nil); err != nil {
 					t.Fatalf("clarify: %v", err)
 				}
 				first := awaitDetachedTest(t, done)
@@ -1874,8 +1863,8 @@ func TestDetachedCommandClarifyPreservesDecisionDeadlineAfterAnswer(t *testing.T
 
 				elapse(200 * time.Millisecond)
 				ref := SessionRef{MachineID: "mac", SessionID: "s1"}
-				clarifyFlow.TurnStarted(clarifyPortFor(ft.s), ref.MachineID, ref.SessionID)
-				clarifyFlow.TurnEnded(clarifyPortFor(ft.s), ref.MachineID, ref.SessionID)
+				ft.s.fleet.cards.TurnStarted(ref.MachineID, ref.SessionID)
+				clarifyFlow.TurnEnded(resolvePortFor(ft.s), ref.MachineID, ref.SessionID)
 
 				// Remaining decision time must be preserved after the answer (minutes/hour, never 0ms).
 				elapse(time.Minute)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -111,11 +112,8 @@ func TestPlanningLeadReceivesItsCardsWithoutMain(t *testing.T) {
 			if len(f.noticesTo("conv1")) != 0 {
 				t.Fatal("main received its lead's card")
 			}
-			s.fleet.mu.Lock()
-			p := s.fleet.interactions[ix.ID]
-			ok := p != nil && p.route != nil && p.route.IsRung("lead1") && p.route.Len() == 1
-			s.fleet.mu.Unlock()
-			if !ok {
+			// Were main on the card's ladder, above its lead, it could answer the card already.
+			if _, main := s.fleet.cards.AnswersFrom(ix.ID, "conv1", false); main || cardbooktest.RungOf(&s.fleet.cards, ix.ID) != "lead1" {
 				t.Fatal("the card can silently hand worker supervision to main")
 			}
 			s.signalAsk(task.ID, "lead1", ix, 0)

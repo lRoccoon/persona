@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -525,9 +526,7 @@ func TestAgentModesTargetAndSafetyRefusals(t *testing.T) {
 			ID: "ix_wait", MachineID: "mac", SessionID: "s1abcdef01", Kind: proto.IxPermission,
 			ToolName: "Bash", CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour),
 		}
-		ft.s.fleet.mu.Lock()
-		ft.s.ixMapLocked()["ix_wait"] = &pending{ix: waitIx, done: make(chan proto.Resolution, 1)}
-		ft.s.fleet.mu.Unlock()
+		pendCard(ft.s, cardbooktest.Card{Ix: waitIx})
 
 		_, err := runAgentModes(t, ft, "conv1", map[string]any{
 			"machine": "mac", "session_id": "s1abcdef", "permission_mode": proto.ModeBypass,

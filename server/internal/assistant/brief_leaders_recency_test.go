@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -49,7 +50,7 @@ func TestBriefLeadersEveningSummaryNextMorning(t *testing.T) {
 	written := now.Add(-13*time.Hour - 40*time.Minute) // 19:20 read at 09:00 the next day
 
 	if _, err := e.s.leaderProgressReport(ctx, "conv_lead_a",
-		leaderProgress{Reached: "侧栏分组上线并实测", At: written}); err != nil {
+		assistantwire.LeaderProgressSnapshot{Reached: "侧栏分组上线并实测", At: written}); err != nil {
 		t.Fatal(err)
 	}
 	got := e.s.briefLeaders(ctx, now)
@@ -71,7 +72,7 @@ func TestBriefLeadersStaleSummary(t *testing.T) {
 	written := now.Add(-25 * time.Hour)
 
 	if _, err := e.s.leaderProgressReport(ctx, "conv_lead_a",
-		leaderProgress{Reached: "old reached", Doing: "old doing", At: written}); err != nil {
+		assistantwire.LeaderProgressSnapshot{Reached: "old reached", Doing: "old doing", At: written}); err != nil {
 		t.Fatal(err)
 	}
 	got := e.s.briefLeaders(ctx, now)
@@ -116,14 +117,8 @@ func TestBriefLeadersLongParkedAndStuckWait(t *testing.T) {
 	st.Supervision.UpdatedAt = stuckMove
 	e.s.todos.mu.Unlock()
 
-	e.worked(stuckID) // started, so it is a real stuck task; look == nil skips agent sessions for the duration clock
-	lb := &e.s.lreports
-	lb.mu.Lock()
-	if !e.s.leaderReportsLocked(ctx) {
-		t.Fatal("reports book")
-	}
-	lb.told.Stuck[stuckID] = now.Add(-time.Hour) // reported within the day: counted exactly as before
-	lb.mu.Unlock()
+	e.worked(stuckID)                               // started, so it is a real stuck task; look == nil skips agent sessions for the duration clock
+	tellStuck(t, e.s, now.Add(-time.Hour), stuckID) // reported within the day: counted exactly as before
 
 	got := e.s.briefLeaders(ctx, now)
 	if len(got) != 1 {

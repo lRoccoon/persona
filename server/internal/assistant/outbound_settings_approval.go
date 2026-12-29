@@ -13,6 +13,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/appointments"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/tonecards"
@@ -31,7 +33,6 @@ const outboundSettingsCardTTL = 24 * time.Hour
 
 var errOutboundSettingsChanged = i18n.Err("assistant-outbound.settings_changed")
 var errOwnerCardsBusy = errors.New("too many pending outward-message approvals")
-var errOutboundOwnerAnswer = i18n.Err("assistant-standing_authorizations.full_access")
 
 type outboundSettingsProposal struct {
 	AgentCommunication *bool                 `json:"agent_communication,omitempty"`
@@ -65,14 +66,14 @@ func (p outboundSettingsProposal) standingChange(before StandingAuthorizations, 
 func (s *Service) outboundMessageRoutes() {
 	s.handle("GET /api/v1/style/resolve", func(w http.ResponseWriter, r *http.Request) { // tone cards (tonecards)
 		if !todoWriter(r) { // a full device, or an extension token the hub let through with style.read
-			apierr.Write(w, http.StatusForbidden, errOutboundOwnerAnswer)
+			apierr.Write(w, http.StatusForbidden, cardbook.ErrOwnerOutbound)
 			return
 		}
 		s.tonecards().ServeResolve(w, r)
 	})
 	s.handle("GET /api/v1/assistant/outbound-messages", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errOutboundOwnerAnswer)
+			apierr.Write(w, http.StatusForbidden, cardbook.ErrOwnerOutbound)
 			return
 		}
 		if id := r.URL.Query().Get("approval"); id != "" {
@@ -94,7 +95,7 @@ func (s *Service) outboundMessageRoutes() {
 			result["privacy"] = privacy
 		}
 		var latest proto.Interaction
-		for _, ix := range fleetstate.UnclaimedRawCards(s.fleet.activeCardViews()) {
+		for _, ix := range fleetstate.UnclaimedRawCards(s.fleet.cards.Views()) {
 			if outboundSettingsCard(ix) && strings.HasPrefix(ix.ID, outboundSettingsCardPrefix) && time.Now().Before(ix.ExpiresAt) && ix.CreatedAt.After(latest.CreatedAt) {
 				latest = ix
 			}
@@ -106,7 +107,7 @@ func (s *Service) outboundMessageRoutes() {
 	})
 	s.handle("POST /api/v1/assistant/outbound-messages", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errOutboundOwnerAnswer)
+			apierr.Write(w, http.StatusForbidden, cardbook.ErrOwnerOutbound)
 			return
 		}
 		// Before is captured by the manager; it is never supplied by the client.
@@ -211,7 +212,7 @@ func (s *Service) ownerSettingsCard(ctx context.Context, prefix, summary string,
 		return ix, errors.New("outward-message approvals need persistent settings")
 	}
 	active := 0
-	for _, v := range s.fleet.activeCardViews() {
+	for _, v := range s.fleet.cards.Views() {
 		if open := v.Ix(); outboundSettingsCard(open) && strings.HasPrefix(open.ID, prefix) && now.Before(open.ExpiresAt) { // each kind its own budget
 			active++
 			if !v.Claimed() && bytes.Equal(open.ToolInput, raw) {
@@ -231,23 +232,19 @@ func (s *Service) ownerSettingsCard(ctx context.Context, prefix, summary string,
 	if err := st.InsertInteraction(ctx, ix); err != nil {
 		return proto.Interaction{}, err
 	}
-	s.fleet.mu.Lock()
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	s.ixMapLocked()[ix.ID] = p
-	s.orphanLocked(p) // a settings card has no hook; its own deadline governs recovery
-	s.fleet.mu.Unlock()
+	s.fleet.cards.RegisterOutlasting(cardbook.NewDraft(ix, time.Time{}), s.cardGraceOf(ix))
 	return ix, nil
 }
 
 func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r proto.Resolution) error {
 	if !devicewire.IsOwnerAnswer(ctx) {
-		return errOutboundOwnerAnswer
+		return cardbook.ErrOwnerOutbound
 	}
 	if r.SelectedSender != "" {
-		return errInvalidSenderSelection
+		return cardanswer.ErrInvalidSenderSelection
 	}
 	if r.Always || r.EditedText != "" || !(r.UserAllowed() || r.UserDenied() || r.Dismiss && r.Allow == nil) {
-		return errInvalidEditedAnswer
+		return cardanswer.ErrInvalidEditedAnswer
 	}
 	// The click may finish even if this client disconnects while the database commits.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyTimeout)
@@ -256,7 +253,7 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 	defer s.standingMu.Unlock()
 	ix, ok := s.pendingIx(id)
 	if !ok || !outboundSettingsCard(ix) || !time.Now().Before(ix.ExpiresAt) {
-		return errNotPending
+		return cardanswer.ErrNotPending
 	}
 	st, ok := s.store().(outboundSettingsStore)
 	if !ok {
@@ -278,12 +275,12 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 			change = &db.ApprovedSetting{Key: agentCommunicationKey, BeforeBoolean: &before, Value: *proposal.AgentCommunication}
 		} else if proposal.Privacy != "" {
 			if !validOutboundPrivacyMode(proposal.Privacy) || !validOutboundPrivacyMode(proposal.Before) {
-				return errOutboundOwnerAnswer
+				return cardbook.ErrOwnerOutbound
 			}
 			change = &db.ApprovedSetting{Key: outboundPrivacyKey, Before: proposal.Before, Default: privacyCombined, Value: proposal.Privacy}
 		} else if proposal.Scope == nil {
 			if !validMessageIdentity(proposal.Identity) || !validMessageIdentity(proposal.Before) {
-				return errOutboundOwnerAnswer
+				return cardbook.ErrOwnerOutbound
 			}
 			change = &db.ApprovedSetting{Key: outboundIdentityKey, Before: proposal.Before, Default: "bot", Value: proposal.Identity}
 		} else {
@@ -306,7 +303,7 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 		return err
 	}
 	if outcome == "" {
-		return errNotPending
+		return cardanswer.ErrNotPending
 	}
 	s.finishInteraction(id)
 	if outcome == "failed" {
@@ -318,7 +315,7 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 func (s *Service) outboundApprovalStatus(w http.ResponseWriter, r *http.Request, id string) {
 	st := s.fleetStore()
 	if !strings.HasPrefix(id, outboundSettingsCardPrefix) || st == nil {
-		apierr.Write(w, http.StatusNotFound, errNotPending)
+		apierr.Write(w, http.StatusNotFound, cardanswer.ErrNotPending)
 		return
 	}
 	status, answer, err := st.InteractionOutcome(r.Context(), id)
@@ -335,7 +332,7 @@ func (s *Service) outboundApprovalStatus(w http.ResponseWriter, r *http.Request,
 	case "pending", "failed":
 		// Both statuses are directly visible to the settings page.
 	case "":
-		apierr.Write(w, http.StatusNotFound, errNotPending)
+		apierr.Write(w, http.StatusNotFound, cardanswer.ErrNotPending)
 		return
 	default:
 		status = "declined"

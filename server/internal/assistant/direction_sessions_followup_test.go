@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -716,7 +717,6 @@ func TestDirectionReadAndWriteRefusalCodes(t *testing.T) {
 // filed or placed.
 func TestDirectionLeaderRecordedUnderAnAbsorbedComputerIDStaysSpecial(t *testing.T) {
 	ft := directionFilingFleetEnv(t, newFleetMem())
-	ctx := context.Background()
 	convs := []proto.Session{{MachineID: "mac", SessionID: "conv_old_lead", Cwd: "/home/u/.persona/assistant", Assistant: true,
 		Status: proto.StatusIdle, Title: "An ended direction"}}
 	ft.d.mu.Lock()
@@ -725,14 +725,9 @@ func TestDirectionLeaderRecordedUnderAnAbsorbedComputerIDStaysSpecial(t *testing
 	ft.sessions("mac", convs...)
 	directionQueueDone(t, ft.s)
 	ended := time.Now().Add(-time.Hour).UTC()
-	b := &ft.s.directions
-	b.mu.Lock()
-	if !ft.s.directionsLocked(ctx) {
-		b.mu.Unlock()
-		t.Fatal("directions unavailable")
-	}
-	b.m["conv_old_lead"] = &direction{MachineID: "a-mac", By: "user", At: ended.Add(-time.Hour), EndedAt: &ended}
-	b.mu.Unlock()
+	editDirections(t, ft.s, func(m map[string]*directionowner.Direction) {
+		m["conv_old_lead"] = &directionowner.Direction{MachineID: "a-mac", By: "user", At: ended.Add(-time.Hour), EndedAt: &ended}
+	})
 	if out := directionFilingPut(ft.s, roleFull, "", "mac", "conv_old_lead", "conv_lead_a"); out.Status != http.StatusConflict || out.Code != "direction_leader_conversation" {
 		t.Fatalf("filing an ended direction's leader conversation: %d %s", out.Status, out.Raw)
 	}

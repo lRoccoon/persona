@@ -1989,7 +1989,14 @@ class RealBackend:
         scope = "owner_dm" if (type(kind) is int and kind == 1) or kind == "P2P" else "unknown"
         if (type(kind) is int and kind in (2, 3)) or kind in ("GROUP", "TOPIC_GROUP"):
             scope = "group"
-        return {"scope": scope, "name": info.get("name") or ""}
+        proof = {"scope": scope, "name": info.get("name") or ""}
+        # Only a regular group or a direct chat can receive a plain cross-connector post.
+        if scope != "unknown" and info.get("openChatId"):
+            from .feed import classify_chat
+            chat_kind, _, topic = classify_chat(info)
+            if chat_kind in ("dm", "group") and not topic and info.get("chatMode") in (None, 0, 1, "0", "1", "DEFAULT"):
+                proof["open_chat_id"] = info["openChatId"]
+        return proof
 
     def outbound_user_dm(self, user):
         """Read-only lookup of the existing P2P chat for an exact user id.

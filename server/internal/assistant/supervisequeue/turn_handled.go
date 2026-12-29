@@ -9,13 +9,16 @@ import (
 
 // TurnHandledMark is what the turn ledger keeps, by task, of the turn-scoped report and stop that were delivered or
 // retracted last, so that a late sibling signal for the same turn cannot wake the supervisor again.
-// The zero mark keeps nothing. It is stored as the ledger always stored it (turnHandledStored).
+// The zero mark keeps nothing. It is stored as the ledger always stored it (turnHandledStored), with the agent whose
+// turn it is about when a handled signal named one: a mark from before it was kept (#48903) names nobody, and is any
+// agent's sibling as it was.
 type TurnHandledMark struct {
 	reportKey string
 	reportAt  time.Time
 	idleKey   string
 	idleAt    time.Time
 	handledAt time.Time
+	agent     TurnAgent
 }
 
 // turnHandledStored is a TurnHandledMark as the turn ledger's stored document spells it.
@@ -25,11 +28,13 @@ type turnHandledStored struct {
 	IdleKey   string    `json:"idle_key,omitempty"`
 	IdleAt    time.Time `json:"idle_at,omitzero"`
 	HandledAt time.Time `json:"handled_at,omitzero"`
+	Machine   string    `json:"machine,omitempty"`
+	Session   string    `json:"session,omitempty"`
 }
 
 // MarshalJSON writes the mark as the ledger stores it.
 func (m TurnHandledMark) MarshalJSON() ([]byte, error) {
-	return json.Marshal(turnHandledStored{m.reportKey, m.reportAt, m.idleKey, m.idleAt, m.handledAt})
+	return json.Marshal(turnHandledStored{m.reportKey, m.reportAt, m.idleKey, m.idleAt, m.handledAt, m.agent.machine, m.agent.session})
 }
 
 // UnmarshalJSON reads a mark the ledger stored.
@@ -38,23 +43,31 @@ func (m *TurnHandledMark) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &w); err != nil {
 		return err
 	}
-	*m = TurnHandledMark{w.ReportKey, w.ReportAt, w.IdleKey, w.IdleAt, w.HandledAt}
+	*m = TurnHandledMark{w.ReportKey, w.ReportAt, w.IdleKey, w.IdleAt, w.HandledAt, NewTurnAgent(w.Machine, w.Session)}
 	return nil
 }
 
 // TurnScoped is a supervision signal as the handled marks read it: its task and key, whether it is a turn-scoped
 // report or a turn-scoped stop (neither: the marks leave it alone), the time of the turn it speaks of (turnAt,
-// SignalTurnTime) and its own time.
+// SignalTurnTime), its own time, and the agent it is of (Of; nobody until then).
 type TurnScoped struct {
 	todo, key    string
 	report, idle bool
 	turnAt, at   time.Time
+	agent        TurnAgent
+	cutoff       time.Time // the directive cutoff of agent, as the ledger keeps it (Under); zero: none, or not read
 }
 
 // NewTurnScoped is the signal of task todo with key, a turn-scoped report or a turn-scoped stop (idle) or neither,
 // that speaks of the turn at turnAt and is itself of at.
 func NewTurnScoped(todo, key string, report, idle bool, turnAt, at time.Time) TurnScoped {
 	return TurnScoped{todo: todo, key: key, report: report, idle: idle, turnAt: turnAt, at: at}
+}
+
+// Of is g as a signal of agent: the one it names, or the one whose turn the ledger keeps it under.
+func (g TurnScoped) Of(agent TurnAgent) TurnScoped {
+	g.agent = agent
+	return g
 }
 
 // Scoped reports whether g is a turn-scoped report or stop of a task: only those do the handled marks read.
@@ -110,8 +123,8 @@ func RecordTurnHandled[G any](handled *map[string]TurnHandledMark, list []G, sco
 	signals := make([]TurnScoped, 0, len(list))
 	for _, raw := range list {
 		g := scoped(raw)
-		if !g.Scoped() {
-			continue
+		if !g.Scoped() || g.agent.nobody {
+			continue // nobody's signal is no agent's sibling: no mark is made of it, so none can suppress another's
 		}
 		k := inBatch[g.todo]
 		if g.report {
@@ -138,6 +151,18 @@ func RecordTurnHandled[G any](handled *map[string]TurnHandledMark, list []G, sco
 			had[g.todo] = ok
 		}
 		next := cur
+		if g.agent.Known() {
+			if next.agent.Known() && next.agent != g.agent {
+				next = TurnHandledMark{} // another agent's turn: what was handled of the one before is no sibling of this one's
+			}
+			next.agent = g.agent
+		}
+		// What a directive dealt with was handled when the directive was given, not when its bookkeeping got here: a
+		// report the agent's next turn made in between is no late sibling of it.
+		at := now
+		if g.dealt() {
+			at = g.cutoff
+		}
 		if g.report {
 			repAt := g.turnAt
 			if repAt.IsZero() {
@@ -148,14 +173,17 @@ func RecordTurnHandled[G any](handled *map[string]TurnHandledMark, list []G, sco
 			}
 			next.reportKey = g.key
 			next.reportAt = laterOf(next.reportAt, repAt)
-			next.handledAt = laterOf(next.handledAt, now)
+			next.handledAt = laterOf(next.handledAt, at)
 		} else {
 			if !inBatch[g.todo].report && next.reportKey != "" && g.turnAt.After(next.reportAt) {
 				next.reportKey, next.reportAt = "", time.Time{}
 			}
 			next.idleKey = g.key
 			next.idleAt = laterOf(next.idleAt, g.turnAt)
-			next.handledAt = laterOf(next.handledAt, laterOf(g.at, now))
+			if !g.dealt() {
+				at = laterOf(g.at, now)
+			}
+			next.handledAt = laterOf(next.handledAt, at)
 		}
 		if next != cur {
 			(*handled)[g.todo] = next
@@ -204,9 +232,11 @@ func ForgetTurnHandled[G any](handled map[string]TurnHandledMark, list []G, scop
 }
 
 // Suppresses reports whether the mark makes g a late sibling of what was handled already: a stop of a turn whose
-// report was handled no earlier, or a report of a turn whose stop was. A signal with no turn time is never one.
+// report was handled no earlier, or a report of a turn whose stop was. A signal with no turn time is never one, and
+// neither is nobody's signal, nor any signal when the mark is about the turn of an agent that is not its own. A mark
+// that names no agent (one kept before marks named any, or of a task with one agent) is read as before.
 func (m TurnHandledMark) Suppresses(g TurnScoped) bool {
-	if g.turnAt.IsZero() {
+	if g.turnAt.IsZero() || g.agent.nobody || m.agent.Known() && g.agent != m.agent {
 		return false
 	}
 	if g.idle {

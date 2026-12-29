@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,10 +52,9 @@ func TestAssistantAskUserCancelReturnsNoAnswer(t *testing.T) {
 }
 
 func TestQuestionCancelReleasesWaiterAndReplaysWithoutAnswer(t *testing.T) {
-	ft, ix, done := answerFleet(t)
-	ft.s.fleet.mu.Lock()
-	ft.s.fleet.interactions[ix.ID].ix.CanCancel = true
-	ft.s.fleet.mu.Unlock()
+	ft, ix, _ := answerFleet(t)
+	ix.CanCancel = true
+	card := pendCard(ft.s, cardbooktest.Card{Ix: ix})
 	h := ft.s.fleetHandler(http.NotFoundHandler())
 	for attempt := 0; attempt < 2; attempt++ {
 		w := httptest.NewRecorder()
@@ -63,18 +63,13 @@ func TestQuestionCancelReleasesWaiterAndReplaysWithoutAnswer(t *testing.T) {
 			t.Fatalf("attempt %d: %d %s", attempt, w.Code, w.Body.String())
 		}
 	}
-	select {
-	case r := <-done:
-		if !r.IsQuestionCancel() {
-			t.Fatalf("runtime received an answer: %+v", r)
-		}
-	default:
+	if r, heard := cardbooktest.Heard(t, &ft.s.fleet.cards, card); !heard {
 		t.Fatal("runtime waiter was not released")
+	} else if !r.IsQuestionCancel() {
+		t.Fatalf("runtime received an answer: %+v", r)
 	}
-	select {
-	case r := <-done:
+	if r, heard := cardbooktest.Heard(t, &ft.s.fleet.cards, card); heard {
 		t.Fatalf("duplicate runtime resolution: %+v", r)
-	default:
 	}
 	if _, pending := ft.s.pendingIx(ix.ID); pending {
 		t.Fatal("cancelled question remains pending")
@@ -105,11 +100,9 @@ func TestQuestionCancelRejectsUnsupportedAndMixedActions(t *testing.T) {
 		{"keys", proto.IxQuestion, `{"cancel":true,"keys":["esc"]}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ft, ix, done := answerFleet(t)
-			ft.s.fleet.mu.Lock()
-			p := ft.s.fleet.interactions[ix.ID]
-			p.ix.Kind, p.ix.CanCancel = tc.kind, tc.supported
-			ft.s.fleet.mu.Unlock()
+			ft, ix, _ := answerFleet(t)
+			ix.Kind, ix.CanCancel = tc.kind, tc.supported
+			card := pendCard(ft.s, cardbooktest.Card{Ix: ix})
 			w := httptest.NewRecorder()
 			ft.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+ix.ID+"/resolve", strings.NewReader(tc.body)))
 			if w.Code != http.StatusBadRequest {
@@ -118,10 +111,8 @@ func TestQuestionCancelRejectsUnsupportedAndMixedActions(t *testing.T) {
 			if _, pending := ft.s.pendingIx(ix.ID); !pending {
 				t.Fatal("rejection consumed interaction")
 			}
-			select {
-			case r := <-done:
+			if r, heard := cardbooktest.Heard(t, &ft.s.fleet.cards, card); heard {
 				t.Fatalf("rejection reached runtime: %+v", r)
-			default:
 			}
 		})
 	}
@@ -135,10 +126,7 @@ func TestClaimedQuestionCancellationSurvivesDisconnectAndExpiry(t *testing.T) {
 	ix.Kind, ix.CanCancel = proto.IxQuestion, true
 	ix.ExpiresAt = time.Now().Add(100 * time.Millisecond)
 	s.record(ix)
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[ix.ID] = p
-	s.fleet.mu.Unlock()
+	p := pendCard(s, cardbooktest.Card{Ix: ix})
 	result := make(chan error, 1)
 	go func() { result <- s.resolve(ix.ID, proto.Resolution{Cancel: true}) }()
 	<-st.entered // resolve claimed the card, but its outcome has not been persisted

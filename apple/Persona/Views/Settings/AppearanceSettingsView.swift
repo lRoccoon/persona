@@ -80,30 +80,14 @@ struct AppearanceSection: View {
                 }
                 .settingsListRow(SettingsPage.colorScheme)
                 .accessibilityIdentifier("settings-scheme")
-                if AppStyle.current.usesBeautifulUI {
-                    BUIListRow(String(localized: "Agent Icon Backdrop")) {
-                        IconTile(Theme.Icon.agents, tint: Theme.Hue.teal)
-                    } trailing: {
-                        BUISegmented(AgentIconPrefs.Backdrop.allCases.map { .init($0, $0.title) }, selection: agentBackdropBinding)
-                            .fixedSize()
-                    }
-                    .accessibilityIdentifier("settings-agent-icon-backdrop")
-                } else {
-                    LabeledContent {
-                        Picker(String(localized: "Agent Icon Backdrop"), selection: agentBackdropBinding) {
-                            ForEach(AgentIconPrefs.Backdrop.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .fixedSize()
-                    } label: {
-                        Label {
-                            Text(String(localized: "Agent Icon Backdrop"))
-                        } icon: {
-                            ThemedIcon(Theme.Icon.agents)
-                        }
-                    }
-                    .accessibilityIdentifier("settings-agent-icon-backdrop")
-                }
+                SettingsSegmentedRow(
+                    String(localized: "Agent Icon Backdrop"),
+                    symbol: Theme.Icon.agents,
+                    tint: Theme.Hue.teal,
+                    options: AgentIconPrefs.Backdrop.allCases.map { ($0, $0.title) },
+                    selection: agentBackdropBinding
+                )
+                .accessibilityIdentifier("settings-agent-icon-backdrop")
                 SettingsSwitchRow(title: String(localized: "Hosting Engine Corner Badge"),
                                   detail: String(localized: "Show the hosting runtime icon (Orca, herdr, Paseo, T3 Code) in the bottom corner of Agent icons"),
                                   symbol: Theme.Icon.byApp, tint: Theme.Hue.blue,
@@ -269,25 +253,14 @@ struct StyleSettingsPage: View {
                 Text("Changes how sheets, cards, buttons, fonts and chat components look across the whole app, including Lark pages in the Inbox.")
             }
             Section {
-                Group {
-                    if AppStyle.current.usesBeautifulUI {
-                        BUIListRow(String(localized: "Text Size")) {
-                            IconTile(Theme.Icon.textSize, tint: Theme.Hue.gray)
-                        } trailing: {
-                            BUISegmented(TextSize.allCases.map { .init($0, $0.title) },
-                                         selection: Binding(get: { model.textSize }, set: { model.textSize = $0 }))
-                                .fixedSize()
-                        }
-                    } else {
-                        LabeledContent("Text Size") {
-                            Picker("Text Size", selection: Binding(get: { model.textSize }, set: { model.textSize = $0 })) {
-                                ForEach(TextSize.allCases) { Text($0.title).tag($0) }
-                            }
-                            .pickerStyle(.segmented)
-                            .fixedSize()
-                        }
-                    }
-                }
+                SettingsSegmentedRow(
+                    String(localized: "Text Size"),
+                    symbol: Theme.Icon.textSize,
+                    tint: Theme.Hue.gray,
+                    showsPlainIcon: false,
+                    options: TextSize.allCases.map { ($0, $0.title) },
+                    selection: Binding(get: { model.textSize }, set: { model.textSize = $0 })
+                )
                 .accessibilityIdentifier("text-size")
             } footer: {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {

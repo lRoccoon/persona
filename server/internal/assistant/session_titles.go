@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
@@ -241,30 +242,20 @@ func (s *Service) cachedDirectionTitle(cfg Settings, sid string, stored titleboo
 	if sid == "" || sid == cfg.Main || !slices.Contains(cfg.Leaders, sid) {
 		return "", "", false
 	}
-	b := &s.directions
-	b.mu.Lock()
-	if !b.loaded {
-		b.mu.Unlock()
+	d, known, loaded := s.directions().Cached(sid)
+	if !loaded || d.Outside != nil {
 		return "", "", false
 	}
-	d := b.m[sid]
-	if d != nil && d.Outside != nil {
-		b.mu.Unlock()
-		return "", "", false
+	if known {
+		machine = d.MachineID
 	}
-	var copyDir direction
-	if d != nil {
-		copyDir = *d
-		machine = copyDir.MachineID
-	}
-	b.mu.Unlock()
 	if machine == "" && hasStored {
 		machine = stored.MachineID()
 	}
 	if machine == "" {
 		machine = cfg.MachineID
 	}
-	name = nameOf(&copyDir, stored.Title(), nil, false)
+	name = d.ShownName(stored.Title(), nil, false)
 	return name, machine, name != ""
 }
 
@@ -463,7 +454,7 @@ func (s *Service) resolveInteractionSessionTitleCore(ctx context.Context, ix pro
 		if len(cfg.Leaders) > 0 {
 			if names := s.directionSessionNames(ctx, cfg, loadTitles()); names != nil {
 				if name := names[ix.SessionID]; name != "" {
-					if d := s.directionOf(ix.SessionID); (d == nil || d.Outside == nil) &&
+					if d := s.directions().Of(ix.SessionID); (d == nil || d.Outside == nil) &&
 						s.interactionSameMachine(ix.MachineID, s.directionMachine(ctx, cfg, ix.SessionID), cfg.MachineID) {
 						if cand := transcript.Title(name); !isGenericInteractionTitle(cand) {
 							return ix.WithOwnTitle(cand), false
@@ -532,7 +523,7 @@ func (s *Service) feishuDirection(ctx context.Context, t Todo, names map[string]
 		if strings.TrimSpace(name) == "" {
 			name = supervisor
 		}
-		return "[" + clip(oneLine(name), directionNameMost) + "] "
+		return "[" + directionowner.CleanName(name) + "] "
 	}
 	return "[Persona] "
 }

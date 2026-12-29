@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/kbtools/kbtoolstest"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
@@ -481,9 +482,7 @@ func TestContextTurnDedupAndLeaderFallback(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.Main = "qa-main"; v.Leaders = []string{"qa-lead"} })
 	s.noteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: "qa-machine", SessionID: "qa-lead", Space: ""}})
 	_ = st.AddInfoCategories(ctx, db.InfoCategoryConversation, "qa-lead", []string{infoNoneTagged}, infoTaggedByModel, "")
-	s.directions.mu.Lock()
-	s.directions.loaded, s.directions.m = true, map[string]*direction{"qa-lead": {Project: "proj-alpha"}}
-	s.directions.mu.Unlock()
+	setDirections(t, s, map[string]*directionowner.Direction{"qa-lead": {Project: "proj-alpha"}})
 	page, portrait := kbtoolstest.DirectionPage()
 	s.memoryExtension = &memExtensionSource{batch: memoryExtensionTestBatch([]wire.MemoryEntriesResult{page})}
 	queryIDs := func(session, args string) []string {
@@ -565,9 +564,9 @@ func TestLeaderRulebooksKeyTheTurnAsTheMemorySections(t *testing.T) {
 		endedAt        *time.Time
 		personal, proj bool
 	}{{"qa-machine", nil, true, true}, {"other-box", nil, false, true}, {"qa-machine", &ended, true, false}} {
-		s.directions.mu.Lock()
-		s.directions.m["qa-lead"].Project, s.directions.m["qa-lead"].EndedAt = "proj-alpha", c.endedAt
-		s.directions.mu.Unlock()
+		editDirections(t, s, func(m map[string]*directionowner.Direction) {
+			m["qa-lead"].Project, m["qa-lead"].EndedAt = "proj-alpha", c.endedAt
+		})
 		dedup := memrecall.NewTurnDedup()
 		text := s.rulebooks().LeaderSection(ctx, c.machine, "qa-lead", dedup, s.ownersPersonal, normalizeMemoryLine)
 		for key, want := range map[[2]string]bool{{"qa-review", ""}: true, {"", normalizeMemoryLine(review.Text)}: true, {"", normalizeMemoryLine(review.Rule.CompactText)}: true,

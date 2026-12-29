@@ -41,6 +41,9 @@ data class DispatchedTask(
     /** Hub to-do write water mark from the plan task or live task item. */
     val todoWriteSeq: Long? = null,
     val prerequisiteWait: PrerequisiteWait? = null,
+    /** When this card's plan ran the to-do, for one that several plans ran, and who carried it on since ([PlanRun]). */
+    val tenure: PlanTenure? = null,
+    val successor: PlanSuccessor? = null,
 )
 
 /** The hand-off cards under a reply that dispatched work: the tasks, in plan order. Each card opens its Agent. */
@@ -225,30 +228,33 @@ object AssistantTaskCards {
         earliest: Instant? = null,
         zone: ZoneId = ZoneId.systemDefault(),
     ): List<ChatLine> {
+        // Plans that ran the same to-do one after another each keep their own place and Agents (#11854).
+        val shared = sharedPlanLines(feed, plans, todos)
+        val sharedTodos = shared.values.flatMapTo(HashSet()) { line -> line.runs.mapNotNull { it?.todoId } }
         val cards = merge(feed, plans, todos, projected)
+            .filterNot { it.identity.planId in shared || it.identity.todoId in sharedTodos }
         val dispatched = cards.groupBy { it.identity.planId ?: it.identity.id }.filterValues { group ->
             group.any { it.todo != null || it.plan?.state == "started" || it.records.any { record -> record.kind == "task" } }
         }
+        val todoById = todos.associateBy { it.id }
+        val sharedPayloads = shared.mapValues { (_, line) ->
+            DispatchHint(line.plan.tasks.mapIndexedNotNull { index, task ->
+                val run = line.runs[index]
+                val todo = run?.todoId?.let(todoById::get)
+                val started = todo?.agents.orEmpty().filter { it.isPriorAgentRound(null) }
+                // An earlier plan with no Agent of its own: the later plan's card in this conversation stands for the task.
+                if (run?.successor == PlanSuccessor.Here && ownAgents(started, run.tenure, run.successor).isEmpty()) null
+                else dispatchedTask("plan:${line.plan.id}:$index", run?.todoId, todo, task, null, run)
+            })
+        }.filterValues { it.tasks.isNotEmpty() }
         val payloads = dispatched.mapValues { (_, group) ->
             DispatchHint(group.sortedBy { it.identity.index ?: Int.MAX_VALUE }.map { card ->
                 val planned = card.identity.index?.let { card.plan?.tasks?.getOrNull(it) }
                 val standalone = if (card.identity.index == null) card.records.lastOrNull { it.kind == "task" } else null
-                // The to-do's current title, the plan's until the to-do arrives.
-                DispatchedTask(
-                    todoId = card.todo?.id ?: card.identity.todoId,
-                    title = card.todo?.title ?: planned?.title.orEmpty(),
-                    error = planned?.error,
-                    // A plan's tasks are New. A standalone task item's wake is the badge (#5110).
-                    wake = standalone?.field("wake"),
-                    key = card.identity.id,
-                    placementWait = planned?.placementWait,
-                    binding = planned?.handoffBinding() ?: standalone?.handoffBinding(),
-                    todoWriteSeq = planned?.todoWriteSeq ?: standalone?.todoWriteSeq,
-                    prerequisiteWait = planned?.prerequisites?.prerequisiteWait(),
-                )
+                dispatchedTask(card.identity.id, card.identity.todoId, card.todo, planned, standalone)
             })
-        }
-        val drawn = if (inline) drawnPlans(feed, plans, dispatched.keys) else emptySet()
+        } + sharedPayloads
+        val drawn = if (inline) drawnPlans(feed, plans, dispatched.keys + shared.keys) else emptySet()
         val visible = drawnFeed(feed)
         val combined = visible.filterNot { isBackgroundEvent(it, inline) && it.id !in drawn } + dispatched.map { (id, group) ->
             val at = group.firstNotNullOfOrNull { card ->
@@ -256,13 +262,36 @@ object AssistantTaskCards {
                     .firstOrNull { AssistantLines.time(it) != null }
             } ?: group.first().identity.at
             FeedItem(id, at = at, kind = "unknown")
-        }
+        } + sharedPayloads.keys.map { id -> FeedItem(id, at = shared.getValue(id).at, kind = "unknown") }
         return AssistantLines.lines(lines, combined.sortedWith(compareBy({ AssistantLines.time(it.at) }, { it.id })),
             zone = zone, earliest = earliest).map { line ->
             val id = ((line as? ChatLine.Extra)?.payload as? AssistantExtra.Feed)?.item?.id
             payloads[id]?.let { ChatLine.Extra("dispatch-$id", it) } ?: line
         }
     }
+
+    private fun dispatchedTask(
+        key: String,
+        todoId: String?,
+        todo: Todo?,
+        planned: PlanTask?,
+        standalone: FeedItem?,
+        run: PlanRun? = null,
+    ) = DispatchedTask(
+        todoId = todo?.id ?: todoId,
+        // The to-do's current title, the plan's until the to-do arrives.
+        title = todo?.title ?: planned?.title.orEmpty(),
+        error = planned?.error,
+        // A plan's tasks are New. A standalone task item's wake is the badge (#5110).
+        wake = standalone?.field("wake"),
+        key = key,
+        placementWait = planned?.placementWait,
+        binding = planned?.handoffBinding() ?: standalone?.handoffBinding(),
+        todoWriteSeq = planned?.todoWriteSeq ?: standalone?.todoWriteSeq,
+        prerequisiteWait = planned?.prerequisites?.prerequisiteWait(),
+        tenure = run?.tenure,
+        successor = run?.successor,
+    )
 }
 
 private fun PlanTask.handoffBinding(): HandoffBinding? {

@@ -3,9 +3,10 @@ package proto
 import "github.com/nwverse/persona/server/internal/wireids"
 
 // Live-rate telemetry (#36157): a node keeps a bounded 5-second sliding
-// window of output TPS, approximate RPM and active sessions and sends compact
-// bucket updates to the hub; the hub aggregates every machine in memory and
-// serves GET /api/v1/machines/live-rate. Nothing here is persisted.
+// window of output TPS, 60-second rolling total/non-cache TPM, approximate RPM
+// and active sessions and sends compact bucket updates to the hub; the hub
+// aggregates every machine in memory and serves GET /api/v1/machines/live-rate.
+// Nothing here is persisted.
 
 // EventLiveRate is the node -> hub notification carrying a LiveRateFrame.
 const EventLiveRate = "live_rate"
@@ -44,20 +45,26 @@ const LiveRateBasisOutput LiveRateBasis = "output"
 // the joint key lets the hub filter by model and launcher together exactly, as
 // the minute usage buckets do; marginal model/launcher breakdowns sum these.
 type LiveRateScope struct {
-	Model    string `json:"model"`
-	Launcher string `json:"launcher"` // "-" when the record does not name one
-	Out      int64  `json:"out"`
-	Req      int    `json:"req"`
+	Model      string `json:"model"`
+	Launcher   string `json:"launcher"` // "-" when the record does not name one
+	In         int64  `json:"in,omitempty"`
+	CacheWrite int64  `json:"cache_write,omitempty"`
+	CacheRead  int64  `json:"cache_read,omitempty"`
+	Out        int64  `json:"out"`
+	Req        int    `json:"req"`
 }
 
 // LiveRateBucket is one aligned five-second bucket on a node. Its totals are the
 // bucket's whole current values, so a later frame replaces this bucket by Start.
 type LiveRateBucket struct {
-	Start    int64           `json:"start"` // Unix seconds of the bucket's start, aligned to 5
-	Out      int64           `json:"out"`   // output tokens (reasoning included)
-	Req      int             `json:"req"`   // deduplicated model requests (More chunks excluded)
-	Sessions int             `json:"sessions"`
-	Scopes   []LiveRateScope `json:"scopes,omitempty"`
+	Start      int64           `json:"start"` // Unix seconds of the bucket's start, aligned to 5
+	In         int64           `json:"in,omitempty"`
+	CacheWrite int64           `json:"cache_write,omitempty"`
+	CacheRead  int64           `json:"cache_read,omitempty"`
+	Out        int64           `json:"out"` // output tokens (reasoning included)
+	Req        int             `json:"req"` // deduplicated model requests (More chunks excluded)
+	Sessions   int             `json:"sessions"`
+	Scopes     []LiveRateScope `json:"scopes,omitempty"`
 }
 
 // LiveRateFrame is a node's compact live-rate update. The meter is created per
@@ -65,58 +72,80 @@ type LiveRateBucket struct {
 // retained ring reconstructed from the recent transcript tail; later frames
 // carry only the buckets that changed since the last frame.
 type LiveRateFrame struct {
-	At      int64            `json:"at"` // Unix seconds the frame was produced
-	Full    bool             `json:"full,omitempty"`
-	Buckets []LiveRateBucket `json:"buckets"`
+	At          int64            `json:"at"` // Unix seconds the frame was produced
+	Full        bool             `json:"full,omitempty"`
+	TotalTokens bool             `json:"total_tokens,omitempty"` // true when buckets include input and cache token counts
+	Buckets     []LiveRateBucket `json:"buckets"`
 }
 
 // LiveRateMachine is one machine's share of a live-rate report.
 type LiveRateMachine struct {
-	MachineID      wireids.MachineID `json:"machine"`
-	Name           string            `json:"name,omitempty"`
-	Online         bool              `json:"online"`
-	Supported      bool              `json:"supported"` // its node has sent a live-rate frame
-	State          LiveRateState     `json:"state"`     // live | idle
-	LatestTPS      float64           `json:"latest_tps"`
-	AvgTPS         float64           `json:"avg_tps"`
-	TPM            float64           `json:"tpm"`
-	LatestRPM      float64           `json:"latest_rpm"`
-	AvgRPM         float64           `json:"avg_rpm"`
-	ActiveSessions int               `json:"active_sessions"`
-	Output         int64             `json:"output"`
-	Requests       int               `json:"requests"`
-	LastSeenAt     int64             `json:"last_seen_at,omitempty"`
+	MachineID            wireids.MachineID `json:"machine"`
+	Name                 string            `json:"name,omitempty"`
+	Online               bool              `json:"online"`
+	Supported            bool              `json:"supported"`                        // its node has sent a live-rate frame
+	TotalTokensSupported bool              `json:"total_tokens_supported,omitempty"` // its node reports full token counts (in/cache/out)
+	State                LiveRateState     `json:"state"`                            // live | idle
+	LatestTPS            float64           `json:"latest_tps"`
+	AvgTPS               float64           `json:"avg_tps"`
+	TPM                  float64           `json:"tpm"`                            // legacy output tokens per minute over the query window
+	LatestTotalTPM       float64           `json:"latest_total_tpm,omitempty"`     // trailing 60s rolling total TPM (in+cache_write+cache_read+out)
+	AvgTotalTPM          float64           `json:"avg_total_tpm,omitempty"`        // window average total TPM
+	LatestNonCacheTPM    float64           `json:"latest_non_cache_tpm,omitempty"` // trailing 60s rolling non-cache TPM (in+cache_write+out)
+	AvgNonCacheTPM       float64           `json:"avg_non_cache_tpm,omitempty"`    // window average non-cache TPM
+	LatestRPM            float64           `json:"latest_rpm"`
+	AvgRPM               float64           `json:"avg_rpm"`
+	ActiveSessions       int               `json:"active_sessions"`
+	Output               int64             `json:"output"`
+	TotalTokens          int64             `json:"total_tokens,omitempty"`
+	NonCacheTokens       int64             `json:"non_cache_tokens,omitempty"`
+	Requests             int               `json:"requests"`
+	LastSeenAt           int64             `json:"last_seen_at,omitempty"`
 }
 
 // LiveRateBreakdown is one model's or launcher's totals over the query window.
 type LiveRateBreakdown struct {
-	Name     string  `json:"name"`
-	Output   int64   `json:"output"`
-	Requests int     `json:"requests"`
-	TPS      float64 `json:"tps"`
-	RPM      float64 `json:"rpm"`
+	Name                 string  `json:"name"`
+	Output               int64   `json:"output"`
+	TotalTokensSupported bool    `json:"total_tokens_supported,omitempty"` // at least one full-token node contributed to this row
+	TotalTokens          int64   `json:"total_tokens,omitempty"`
+	NonCacheTokens       int64   `json:"non_cache_tokens,omitempty"`
+	Requests             int     `json:"requests"`
+	TPS                  float64 `json:"tps"`
+	RPM                  float64 `json:"rpm"`
+	TotalTPM             float64 `json:"total_tpm,omitempty"`     // window average total TPM (in+cache_write+cache_read+out)
+	NonCacheTPM          float64 `json:"non_cache_tpm,omitempty"` // window average non-cache TPM (in+cache_write+out)
 }
 
 // LiveRateReport is GET /api/v1/machines/live-rate's body: fleet totals plus the
 // aligned five-second series and per-machine / per-model / per-launcher splits.
 type LiveRateReport struct {
-	WindowSeconds   int                 `json:"window_seconds"`
-	BucketSeconds   int                 `json:"bucket_seconds"`
-	SeriesStartedAt int64               `json:"series_started_at"`
-	SeriesEndedAt   int64               `json:"series_ended_at"`
-	GeneratedAt     int64               `json:"generated_at"`
-	State           LiveRateState       `json:"state"` // live | idle
-	Basis           LiveRateBasis       `json:"basis"` // output
-	LatestTPS       float64             `json:"latest_tps"`
-	AvgTPS          float64             `json:"avg_tps"`
-	TPM             float64             `json:"tpm"`
-	LatestRPM       float64             `json:"latest_rpm"`
-	AvgRPM          float64             `json:"avg_rpm"`
-	ActiveSessions  int                 `json:"active_sessions"`
-	Points          []float64           `json:"points"`
-	RPMPoints       []float64           `json:"rpm_points"`
-	Sessions        []int               `json:"sessions"`
-	Machines        []LiveRateMachine   `json:"machines"`
-	Models          []LiveRateBreakdown `json:"models"`
-	Launchers       []LiveRateBreakdown `json:"launchers"`
+	WindowSeconds        int                 `json:"window_seconds"`
+	BucketSeconds        int                 `json:"bucket_seconds"`
+	SeriesStartedAt      int64               `json:"series_started_at"`
+	SeriesEndedAt        int64               `json:"series_ended_at"`
+	GeneratedAt          int64               `json:"generated_at"`
+	State                LiveRateState       `json:"state"` // live | idle
+	Basis                LiveRateBasis       `json:"basis"` // output
+	TotalTokensSupported bool                `json:"total_tokens_supported,omitempty"`
+	LatestTPS            float64             `json:"latest_tps"`
+	AvgTPS               float64             `json:"avg_tps"`
+	TPM                  float64             `json:"tpm"` // legacy output tokens per minute over the query window
+	LatestTotalTPM       float64             `json:"latest_total_tpm,omitempty"`
+	AvgTotalTPM          float64             `json:"avg_total_tpm,omitempty"`
+	LatestNonCacheTPM    float64             `json:"latest_non_cache_tpm,omitempty"`
+	AvgNonCacheTPM       float64             `json:"avg_non_cache_tpm,omitempty"`
+	LatestCacheHitRate   *float64            `json:"latest_cache_hit_rate,omitempty"` // trailing 60s cache_read / (in+cache_write+cache_read)
+	LatestRPM            float64             `json:"latest_rpm"`
+	AvgRPM               float64             `json:"avg_rpm"`
+	ActiveSessions       int                 `json:"active_sessions"`
+	Points               []float64           `json:"points"`
+	RPMPoints            []float64           `json:"rpm_points"`
+	TotalTPMPoints       []float64           `json:"total_tpm_points,omitempty"`
+	NonCacheTPMPoints    []float64           `json:"non_cache_tpm_points,omitempty"`
+	CacheHitPoints       []*float64          `json:"cache_hit_points,omitempty"`
+	Sessions             []int               `json:"sessions"`
+	Machines             []LiveRateMachine   `json:"machines"`
+	Models               []LiveRateBreakdown `json:"models"`
+	Launchers            []LiveRateBreakdown `json:"launchers"`
 }

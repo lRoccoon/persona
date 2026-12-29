@@ -1,9 +1,37 @@
 package watchstall
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
+
+func settingsFromPointers(maxWait, stallAfter, escalate *int) Settings {
+	return Settings{stored{
+		WatchMaxWaitMinutes:       maxWait,
+		WatchStallAfterMinutes:    stallAfter,
+		WatchStallEscalateMinutes: escalate,
+	}}
+}
+
+type testFataler interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
+func requirePanicContains(t testFataler, want string, fn func()) {
+	t.Helper()
+	defer func() {
+		got := recover()
+		if got == nil {
+			t.Fatalf("expected panic containing %q, got none", want)
+		}
+		if msg, ok := got.(string); !ok || !strings.Contains(msg, want) {
+			t.Fatalf("panic = %v, want containing %q", got, want)
+		}
+	}()
+	fn()
+}
 
 func TestSettingsAccessorBoundaries(t *testing.T) {
 	for _, tc := range []struct {
@@ -20,7 +48,7 @@ func TestSettingsAccessorBoundaries(t *testing.T) {
 		{"negative many", intPtr(-1440), 240},
 	} {
 		t.Run("max_wait_"+tc.name, func(t *testing.T) {
-			if got := MaxWaitMinutes(Settings{WatchMaxWaitMinutes: tc.raw}); got != tc.want {
+			if got := MaxWaitMinutes(Settings{stored{WatchMaxWaitMinutes: tc.raw}}); got != tc.want {
 				t.Fatalf("MaxWaitMinutes = %d, want %d", got, tc.want)
 			}
 		})
@@ -38,7 +66,7 @@ func TestSettingsAccessorBoundaries(t *testing.T) {
 		{"negative one", intPtr(-1), 90},
 	} {
 		t.Run("stall_after_"+tc.name, func(t *testing.T) {
-			if got := StallAfterMinutes(Settings{WatchStallAfterMinutes: tc.raw}); got != tc.want {
+			if got := StallAfterMinutes(Settings{stored{WatchStallAfterMinutes: tc.raw}}); got != tc.want {
 				t.Fatalf("StallAfterMinutes = %d, want %d", got, tc.want)
 			}
 		})
@@ -56,7 +84,7 @@ func TestSettingsAccessorBoundaries(t *testing.T) {
 		{"negative", intPtr(-1), 30 * time.Minute},
 	} {
 		t.Run("escalate_"+tc.name, func(t *testing.T) {
-			cfg := Settings{WatchStallEscalateMinutes: tc.raw}
+			cfg := Settings{stored{WatchStallEscalateMinutes: tc.raw}}
 			if got := EscalateDuration(cfg); got != tc.want {
 				t.Fatalf("EscalateDuration = %s, want %s", got, tc.want)
 			}
@@ -66,16 +94,11 @@ func TestSettingsAccessorBoundaries(t *testing.T) {
 		})
 	}
 
-	cfg := Settings{
-		WatchMaxWaitMinutes:       intPtr(120),
-		WatchStallAfterMinutes:    intPtr(30),
-		WatchStallEscalateMinutes: intPtr(15),
-	}
+	cfg := settingsFromPointers(intPtr(120), intPtr(30), intPtr(15))
 	for name, want := range map[string]int{
 		"watch_max_wait_minutes":       120,
 		"watch_stall_after_minutes":    30,
 		"watch_stall_escalate_minutes": 15,
-		"unknown_setting":              15,
 	} {
 		if got := IntValue(cfg, name); got != want {
 			t.Fatalf("IntValue(%q) = %d, want %d", name, got, want)
@@ -85,17 +108,20 @@ func TestSettingsAccessorBoundaries(t *testing.T) {
 		"watch_max_wait_minutes":       {0, MaxWaitMaxMinutes},
 		"watch_stall_after_minutes":    {0, StallAfterMaxMinutes},
 		"watch_stall_escalate_minutes": {EscalateMinMinutes, EscalateMaxMinutes},
-		"unknown_setting":              {EscalateMinMinutes, EscalateMaxMinutes},
 	} {
 		lo, hi := IntRange(name)
 		if lo != want[0] || hi != want[1] {
 			t.Fatalf("IntRange(%q) = (%d,%d), want %v", name, lo, hi, want)
 		}
 	}
+	for _, name := range []string{"unknown_setting", "", "watch_max_wait"} {
+		requirePanicContains(t, "no watch-stall number "+name, func() { IntValue(cfg, name) })
+		requirePanicContains(t, "no watch-stall number "+name, func() { IntRange(name) })
+	}
 }
 
 func TestValidateWriteBoundariesAndOrder(t *testing.T) {
-	if msg := ValidateWrite(nil, nil, nil); msg != "" {
+	if msg := settingsFromPointers(nil, nil, nil).Invalid(); msg != "" {
 		t.Fatalf("nil fields must validate, got %q", msg)
 	}
 	valid := []struct {
@@ -110,7 +136,7 @@ func TestValidateWriteBoundariesAndOrder(t *testing.T) {
 		{intPtr(240), intPtr(90), intPtr(30)},
 	}
 	for i, tc := range valid {
-		if msg := ValidateWrite(tc.max, tc.stall, tc.esc); msg != "" {
+		if msg := settingsFromPointers(tc.max, tc.stall, tc.esc).Invalid(); msg != "" {
 			t.Fatalf("valid case %d rejected: %q", i, msg)
 		}
 	}
@@ -136,8 +162,8 @@ func TestValidateWriteBoundariesAndOrder(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ValidateWrite(tc.max, tc.stall, tc.esc); got != tc.want {
-				t.Fatalf("ValidateWrite = %q, want %q", got, tc.want)
+			if got := settingsFromPointers(tc.max, tc.stall, tc.esc).Invalid(); got != tc.want {
+				t.Fatalf("Invalid = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -145,43 +171,43 @@ func TestValidateWriteBoundariesAndOrder(t *testing.T) {
 
 func TestApplyPatchContract(t *testing.T) {
 	on := true
-	dst := Settings{
+	dst := Settings{stored{
 		WatchStallGuard:           &on,
 		WatchMaxWaitMinutes:       intPtr(60),
 		WatchStallEscalateMinutes: intPtr(5),
-	}
+	}}
 	ApplyPatch(&dst, nil)
-	if dst.WatchStallGuard == nil || !*dst.WatchStallGuard || *dst.WatchMaxWaitMinutes != 60 ||
-		dst.WatchStallAfterMinutes != nil || *dst.WatchStallEscalateMinutes != 5 {
+	if dst.v.WatchStallGuard == nil || !*dst.v.WatchStallGuard || *dst.v.WatchMaxWaitMinutes != 60 ||
+		dst.v.WatchStallAfterMinutes != nil || *dst.v.WatchStallEscalateMinutes != 5 {
 		t.Fatalf("nil patch changed destination: %+v", dst)
 	}
 
 	emptyPatch := Settings{}
 	ApplyPatch(&dst, &emptyPatch)
-	if dst.WatchStallGuard == nil || !*dst.WatchStallGuard || *dst.WatchMaxWaitMinutes != 60 ||
-		dst.WatchStallAfterMinutes != nil || *dst.WatchStallEscalateMinutes != 5 {
+	if dst.v.WatchStallGuard == nil || !*dst.v.WatchStallGuard || *dst.v.WatchMaxWaitMinutes != 60 ||
+		dst.v.WatchStallAfterMinutes != nil || *dst.v.WatchStallEscalateMinutes != 5 {
 		t.Fatalf("empty patch changed destination: %+v", dst)
 	}
 
-	partial := Settings{WatchStallAfterMinutes: intPtr(30)}
+	partial := Settings{stored{WatchStallAfterMinutes: intPtr(30)}}
 	ApplyPatch(&dst, &partial)
-	if dst.WatchStallAfterMinutes == nil || *dst.WatchStallAfterMinutes != 30 {
+	if dst.v.WatchStallAfterMinutes == nil || *dst.v.WatchStallAfterMinutes != 30 {
 		t.Fatalf("partial patch did not set stall_after: %+v", dst)
 	}
-	if dst.WatchStallGuard == nil || !*dst.WatchStallGuard || *dst.WatchMaxWaitMinutes != 60 || *dst.WatchStallEscalateMinutes != 5 {
+	if dst.v.WatchStallGuard == nil || !*dst.v.WatchStallGuard || *dst.v.WatchMaxWaitMinutes != 60 || *dst.v.WatchStallEscalateMinutes != 5 {
 		t.Fatalf("partial patch disturbed other fields: %+v", dst)
 	}
-	if partial.WatchStallGuard != nil || partial.WatchMaxWaitMinutes != nil || partial.WatchStallEscalateMinutes != nil {
+	if partial.v.WatchStallGuard != nil || partial.v.WatchMaxWaitMinutes != nil || partial.v.WatchStallEscalateMinutes != nil {
 		t.Fatalf("ApplyPatch mutated the patch: %+v", partial)
 	}
 
 	off := false
-	full := Settings{
+	full := Settings{stored{
 		WatchStallGuard:           &off,
 		WatchMaxWaitMinutes:       intPtr(0),
 		WatchStallAfterMinutes:    intPtr(0),
 		WatchStallEscalateMinutes: intPtr(120),
-	}
+	}}
 	ApplyPatch(&dst, &full)
 	want := View{WatchStallGuard: false, WatchMaxWaitMinutes: 0, WatchStallAfterMinutes: 0, WatchStallEscalateMinute: 120}
 	if got := Projection(dst); got != want {

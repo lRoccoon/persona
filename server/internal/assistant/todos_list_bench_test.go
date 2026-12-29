@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -256,7 +257,7 @@ func holdCardsForBench(s *Service, n int) {
 			ix := proto.Interaction{ID: "ix_" + sid, MachineID: "box", SessionID: sid, Kind: proto.IxQuestion,
 				CreatedAt: at, ExpiresAt: at.Add(time.Hour), Questions: []proto.Question{{Question: "Which test first?",
 					Options: []proto.QuestionOption{{Label: "The landscape test"}, {Label: "The rotation test"}}}}}
-			s.ixMapLocked()[ix.ID] = &pending{ix: ix}
+			pendCard(s, cardbooktest.Card{Ix: ix})
 		}
 	}
 }

@@ -132,7 +132,7 @@ func stopTasks(s *Service) {
 // audit's retry, and the drain of the work under way.
 func shutdown(s *Service, budget time.Duration) {
 	s.viewBook.Stop()
-	s.directionsStop()
+	s.directions().Stop()
 	s.directionTreeStop()
 	s.stopIdleArchiveAuditRetry()
 	ctx, cancel := context.WithTimeout(context.Background(), budget)

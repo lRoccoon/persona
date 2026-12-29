@@ -135,7 +135,7 @@ func (s *Service) toolVisibilityRole(ctx context.Context, machine, session strin
 			}
 			return assistantwire.ToolRoleOrdinary, true
 		}
-		direction, _, loaded := s.directionSnapshot(ctx, session)
+		direction, _, loaded := s.directions().Snapshot(ctx, session)
 		if !loaded {
 			return "", false
 		}

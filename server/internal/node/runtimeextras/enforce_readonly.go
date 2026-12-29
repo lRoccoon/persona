@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/secgate/taskboundary"
@@ -539,18 +540,13 @@ func AgyPlanModeTransition(dispatchReadonly, enforcedRuntime bool, currentMode s
 	return mode, degraded, true, false
 }
 
-// DirectModesReadonlyReplyAction decides post-RPC handling for a non-guest direct session.modes reply when the
-// session is read-only (either enforced at entry or protected on return): any non-empty non-default reply mode
-// must be refused, while a default/empty reply on an effort/model-only call clears any stale mode/ack without
-// echoing a writable mode.
-func DirectModesReadonlyReplyAction(enforceRO, protectedNow bool, requestedMode, replyMode string) (refuse, clearMode bool) {
+// DirectModesReadonlyReplyAction clears stale acknowledgements for protected
+// sessions, including sessions that became protected during the RPC.
+func DirectModesReadonlyReplyAction(enforceRO, protectedNow bool, requestedMode, replyMode, enforcedMode string) (refuse, clearMode bool) {
 	if !enforceRO && !protectedNow {
 		return false, false
 	}
-	if requestedMode != "" || (replyMode != "" && replyMode != proto.ModeDefault) {
-		return true, true
-	}
-	return false, true
+	return !modelpool.ReadonlyModesReplyAllowed(requestedMode, replyMode, enforcedMode), true
 }
 
 // DirectModesReadonlyPrecheckBlocked reports whether a non-guest session.modes call or retry must be refused

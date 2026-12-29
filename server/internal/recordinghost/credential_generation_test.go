@@ -7,28 +7,10 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/host"
 )
 
-// credInstances is a controllable InstanceReader for credential generation
-// binding tests.
-type credInstances struct {
-	mu  sync.Mutex
-	gen uint64
-}
-
-func (c *credInstances) setGeneration(g uint64) {
-	c.mu.Lock()
-	c.gen = g
-	c.mu.Unlock()
-}
-
-func (c *credInstances) InstanceGeneration(string) uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.gen
-}
-
-func (c *credInstances) InstanceStorageKey(id string) string { return id }
-func (c *credInstances) InstanceScopeGranted(string, string) bool {
-	return false
+func (h *fakeHost) setGeneration(generation uint64) {
+	h.program.mu.Lock()
+	h.program.generation = generation
+	h.program.mu.Unlock()
 }
 
 // mintCredential runs the same BindRun -> StartEnv path the manager uses when a
@@ -48,7 +30,7 @@ func mintCredential(t *testing.T, svc *Service, id string) string {
 	return token
 }
 
-func newCredentialService(t *testing.T, instances *credInstances) *Service {
+func newCredentialService(t *testing.T, instances *fakeHost) *Service {
 	t.Helper()
 	svc := New(moduleID, shortTempDir(t), WithInstances(instances), WithLogf(t.Logf))
 	t.Cleanup(svc.Close)
@@ -59,17 +41,17 @@ func newCredentialService(t *testing.T, instances *credInstances) *Service {
 // minted for generation N is served only to a live generation-N read, and a new
 // run replaces the credential so the old generation can no longer read it.
 func TestRunCredentialBoundToGeneration(t *testing.T) {
-	instances := &credInstances{gen: 1}
+	instances := runningHost()
 	svc := newCredentialService(t, instances)
 
 	firstToken := mintCredential(t, svc, moduleID)
-	if runID, token, ok := svc.RunCredential(moduleID, 1); !ok || token != firstToken || runID == "" {
+	if runID, token, ok := svc.runCredential(moduleID, 1); !ok || token != firstToken || runID == "" {
 		t.Fatalf("generation 1 credential = run=%q token=%q ok=%v", runID, token, ok)
 	}
-	if _, _, ok := svc.RunCredential(moduleID, 2); ok {
+	if _, _, ok := svc.runCredential(moduleID, 2); ok {
 		t.Fatal("generation 2 read a generation-1 credential")
 	}
-	if _, _, ok := svc.RunCredential(moduleID, 0); ok {
+	if _, _, ok := svc.runCredential(moduleID, 0); ok {
 		t.Fatal("generation 0 must never authorize a credential read")
 	}
 
@@ -79,10 +61,10 @@ func TestRunCredentialBoundToGeneration(t *testing.T) {
 	if secondToken == firstToken {
 		t.Fatal("new run reused the previous generation token")
 	}
-	if _, _, ok := svc.RunCredential(moduleID, 1); ok {
+	if _, _, ok := svc.runCredential(moduleID, 1); ok {
 		t.Fatal("old generation 1 read the new generation credential")
 	}
-	if runID, token, ok := svc.RunCredential(moduleID, 2); !ok || token != secondToken || runID == "" {
+	if runID, token, ok := svc.runCredential(moduleID, 2); !ok || token != secondToken || runID == "" {
 		t.Fatalf("generation 2 credential = run=%q token=%q ok=%v", runID, token, ok)
 	}
 }
@@ -91,7 +73,7 @@ func TestRunCredentialBoundToGeneration(t *testing.T) {
 // not erase the current generation's credential, while the current generation's
 // own stop and the generation-0 (uninstall/disable/shutdown) revoke do.
 func TestRevokeRunGenerationScoped(t *testing.T) {
-	instances := &credInstances{gen: 1}
+	instances := runningHost()
 	svc := newCredentialService(t, instances)
 	mintCredential(t, svc, moduleID)
 
@@ -100,19 +82,19 @@ func TestRevokeRunGenerationScoped(t *testing.T) {
 
 	// A delayed generation-1 stop must leave generation 2 live.
 	svc.RevokeRun(moduleID, 1)
-	if _, token, ok := svc.RunCredential(moduleID, 2); !ok || token != currentToken {
+	if _, token, ok := svc.runCredential(moduleID, 2); !ok || token != currentToken {
 		t.Fatal("late generation-1 stop cleared the generation-2 credential")
 	}
 
 	// An unrelated stale generation cannot clear it either.
 	svc.RevokeRun(moduleID, 99)
-	if _, _, ok := svc.RunCredential(moduleID, 2); !ok {
+	if _, _, ok := svc.runCredential(moduleID, 2); !ok {
 		t.Fatal("stale generation 99 stop cleared the current credential")
 	}
 
 	// The current run's own stop clears it.
 	svc.RevokeRun(moduleID, 2)
-	if _, _, ok := svc.RunCredential(moduleID, 2); ok {
+	if _, _, ok := svc.runCredential(moduleID, 2); ok {
 		t.Fatal("current generation credential survived its stop")
 	}
 
@@ -120,7 +102,7 @@ func TestRevokeRunGenerationScoped(t *testing.T) {
 	instances.setGeneration(3)
 	mintCredential(t, svc, moduleID)
 	svc.RevokeRun(moduleID, 0)
-	if _, _, ok := svc.RunCredential(moduleID, 3); ok {
+	if _, _, ok := svc.runCredential(moduleID, 3); ok {
 		t.Fatal("generation-0 revoke left a credential")
 	}
 }
@@ -128,12 +110,13 @@ func TestRevokeRunGenerationScoped(t *testing.T) {
 // TestRunCredentialDeniedAfterStop proves the stopped run cannot retrieve its
 // token through the candidate/admission path.
 func TestRunCredentialDeniedAfterStop(t *testing.T) {
-	instances := &credInstances{gen: 7}
+	instances := runningHost()
+	instances.setGeneration(7)
 	svc := newCredentialService(t, instances)
 	token := mintCredential(t, svc, moduleID)
 
 	svc.RevokeRun(moduleID, 7)
-	if _, got, ok := svc.RunCredential(moduleID, 7); ok {
+	if _, got, ok := svc.runCredential(moduleID, 7); ok {
 		t.Fatalf("stopped run retrieved token %q", got)
 	}
 	// The bridge grant for that token is also gone: the credential map and the
@@ -147,7 +130,7 @@ func TestRunCredentialDeniedAfterStop(t *testing.T) {
 // TestCredentialGenerationConcurrent exercises the credential map under
 // concurrent reads, stores and generation-scoped revokes (run with -race).
 func TestCredentialGenerationConcurrent(t *testing.T) {
-	instances := &credInstances{gen: 1}
+	instances := runningHost()
 	svc := newCredentialService(t, instances)
 
 	var wg sync.WaitGroup
@@ -157,7 +140,7 @@ func TestCredentialGenerationConcurrent(t *testing.T) {
 			defer wg.Done()
 			for n := uint64(1); n <= 200; n++ {
 				svc.storeCredential(moduleID, "run", "token")
-				_, _, _ = svc.RunCredential(moduleID, n)
+				_, _, _ = svc.runCredential(moduleID, n)
 				svc.RevokeRun(moduleID, n)
 			}
 		}()

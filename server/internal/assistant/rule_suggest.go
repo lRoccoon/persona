@@ -741,11 +741,7 @@ func (s *Service) suggestOnCard(ix proto.Interaction) proto.Interaction {
 	if sg == nil {
 		return ix
 	}
-	s.fleet.mu.Lock()
-	if p := s.fleet.interactions[ix.ID]; p != nil {
-		p.ix.Suggestion = sg
-	}
-	s.fleet.mu.Unlock()
+	s.fleet.cards.Suggest(ix, sg)
 	ix.Suggestion = sg
 	return ix
 }
@@ -755,7 +751,7 @@ func (s *Service) suggestOnCard(ix proto.Interaction) proto.Interaction {
 // a plan or a to-do's decision, which are worded each time they are read.
 func (s *Service) ruleCardsChanged(ctx context.Context) {
 	var cards []proto.Interaction
-	for _, v := range s.fleet.activeCardViews() {
+	for _, v := range s.fleet.cards.Views() {
 		if ix := v.Ix(); ix.Suggestion != nil {
 			cards = append(cards, ix)
 		}
@@ -766,15 +762,11 @@ func (s *Service) ruleCardsChanged(ctx context.Context) {
 		if sg != nil && sg.ID == ix.Suggestion.ID {
 			continue
 		}
-		s.fleet.mu.Lock()
-		p := s.fleet.interactions[ix.ID]
-		if p == nil || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
-			s.fleet.mu.Unlock()
+		shown, ok := s.fleet.cards.ChangeSuggestion(ix, sg)
+		if !ok {
 			continue // answered meanwhile
 		}
-		p.ix.Suggestion = sg
-		ix = p.ix
-		s.fleet.mu.Unlock()
+		ix = shown
 		s.show(ix)
 	}
 }

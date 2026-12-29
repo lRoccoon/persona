@@ -2,10 +2,21 @@
 // wake, install, sign in or add a computer, what Persona does, how to connect a model. A chunk of its own, loaded the
 // first time help is opened or ahead of it (views/assistant/Readiness.tsx HelpDialog), and with the provider wizard
 // (InstallClaudeHelp): none of it is drawn on a first screen.
-import { actionLabel, knownAction, sendLabel, stepActions, type HelpTopic, type ReadinessStep } from "../../lib/readiness";
+import { useEffect, useRef, useState } from "react";
+import {
+  agentCLIErrorText,
+  classifyAgentCLIUnavailable,
+  fetchAgentCLIInstallStatus,
+  startAgentCLIInstall,
+  type AgentCLIInstallState,
+} from "../../lib/agent-cli-install";
+import { actionLabel, knownAction, refreshReadiness, sendLabel, stepActions, type HelpTopic, type ReadinessStep } from "../../lib/readiness";
 import { ADMIN_MACHINES } from "../../lib/readiness-claude";
 import { Button, copyText, Dialog, IconButton } from "../../ui/atoms";
+import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
+
+const HELP_INSTALL_POLL_MS = 2_000;
 
 /** A command to copy in the help (what to type on that computer). */
 function Command({ text }: { text: string }) {
@@ -21,14 +32,168 @@ function P({ children }: { children: React.ReactNode }) {
   return <p className="text-meta leading-relaxed text-ink-2">{children}</p>;
 }
 
-/** How to install Claude Code on that computer: the line to paste in its terminal (the help dialog, the provider wizard). */
-export function InstallClaudeHelp({ machine }: { machine: string }) {
+/** How to install Claude Code on that computer: one-click recovery install when machineId is known, with manual command fallback. */
+export function InstallClaudeHelp({ machine, machineId, onInstalled }: { machine: string; machineId?: string; onInstalled?: () => void }) {
+  const where = machine || t("assistant-readiness.that_computer");
+  const [state, setState] = useState<AgentCLIInstallState | null>(null);
+  const [error, setError] = useState("");
+  const [unsupported, setUnsupported] = useState(false);
+  const [showManual, setShowManual] = useState(!machineId);
+  const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) clearTimeout(pollRef.current);
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const stopPoll = () => {
+    if (pollRef.current) {
+      clearTimeout(pollRef.current);
+      pollRef.current = null;
+    }
+    abortRef.current?.abort();
+    abortRef.current = null;
+  };
+
+  const pollStatus = (mid: string) => {
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const tick = async () => {
+      try {
+        const rep = await fetchAgentCLIInstallStatus(mid, { cli: "claude", invalidateIfInstalled: true, signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
+        const cl = rep.clis.find((c) => c.cli === "claude");
+        if (!cl) return;
+        setState(cl);
+        if (cl.state === "installing") {
+          pollRef.current = setTimeout(() => void tick(), HELP_INSTALL_POLL_MS);
+          return;
+        }
+        if (cl.state === "installed") {
+          setError("");
+          void refreshReadiness({ changed: true });
+          onInstalled?.();
+          return;
+        }
+        if (cl.state === "failed") {
+          setError(cl.error || "");
+          setShowManual(true);
+        }
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        const unavail = classifyAgentCLIUnavailable(err);
+        if (unavail === "old_node" || unavail === "old_hub") {
+          setUnsupported(true);
+          setState(null);
+          setShowManual(true);
+          return;
+        }
+        setState({ cli: "claude", state: "failed" });
+        setError(agentCLIErrorText(err));
+        setShowManual(true);
+      }
+    };
+    pollRef.current = setTimeout(() => void tick(), HELP_INSTALL_POLL_MS);
+  };
+
+  const onRecover = () => {
+    if (!machineId || state?.state === "installing") return;
+    stopPoll();
+    setError("");
+    setUnsupported(false);
+    setState({ cli: "claude", state: "installing", step: "starting" });
+    void startAgentCLIInstall(machineId, "claude").then(
+      (st) => {
+        setState(st);
+        if (st.state === "installed") {
+          void refreshReadiness({ changed: true });
+          onInstalled?.();
+        } else if (st.state === "failed") {
+          setError(st.error || "");
+          setShowManual(true);
+        } else {
+          pollStatus(machineId);
+        }
+      },
+      (err) => {
+        const unavail = classifyAgentCLIUnavailable(err);
+        if (unavail === "old_node" || unavail === "old_hub") {
+          setUnsupported(true);
+          setState(null);
+          setShowManual(true);
+          return;
+        }
+        setState({ cli: "claude", state: "failed" });
+        setError(agentCLIErrorText(err));
+        setShowManual(true);
+      },
+    );
+  };
+
+  const toggleExpanded = () => setShowManual((v) => !v);
+  const installing = state?.state === "installing";
+  const installed = state?.state === "installed";
+
   return (
-    <div>
-      <P>{t("assistant-readiness.help_install_body", { machine: machine || t("assistant-readiness.that_computer") })}</P>
-      {/* i18n-ignore: Claude Code's own installer, typed as it is */}
-      <Command text="curl -fsSL https://claude.ai/install.sh | bash" />
-      <p className="mt-2 text-label leading-relaxed text-ink-3">{t("assistant-readiness.help_install_after")}</p>
+    <div className="flex flex-col gap-2">
+      {machineId && !unsupported && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              testId="help-auto-install-claude"
+              tone="primary"
+              busy={installing}
+              disabled={installed}
+              onClick={onRecover}
+            >
+              {installing
+                ? t("assistant-readiness.auto_installing_claude")
+                : state?.state === "failed"
+                  ? t("assistant-readiness.auto_install_claude_retry")
+                  : t("assistant-readiness.auto_install_claude")}
+            </Button>
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              className="inline-flex items-center gap-1 text-label text-ink-2 transition-colors hover:text-ink"
+            >
+              <Icon name={showManual ? "chevron" : "chevronRight"} size={12} />
+              <span>{showManual ? t("assistant-readiness.manual_install_hide") : t("assistant-readiness.manual_install_toggle")}</span>
+            </button>
+          </div>
+          {installing && (
+            <p className="text-label leading-relaxed text-ink-2" role="status">
+              {state?.step
+                ? t("assistant-readiness.auto_installing_claude_step", { step: state.step })
+                : t("assistant-readiness.auto_installing_claude")}
+            </p>
+          )}
+          {installed && (
+            <p className="text-label leading-relaxed text-green" role="status">
+              {state?.version
+                ? t("assistant-readiness.auto_install_claude_done", { version: state.version })
+                : t("assistant-readiness.auto_install_claude_done_no_ver")}
+            </p>
+          )}
+          {error && !installing && (
+            <p className="text-label leading-relaxed text-red" role="alert">
+              {t("assistant-readiness.auto_install_claude_failed", { error })}
+            </p>
+          )}
+        </div>
+      )}
+      {unsupported && <P>{t("assistant-readiness.auto_install_claude_unsupported")}</P>}
+      {(showManual || !machineId || unsupported) && (
+        <div>
+          <P>{t("assistant-readiness.help_install_body", { machine: where })}</P>
+          {/* i18n-ignore: Claude Code's own installer, typed as it is */}
+          <Command text="curl -fsSL https://claude.ai/install.sh | bash" />
+          <p className="mt-2 text-label leading-relaxed text-ink-3">{t("assistant-readiness.help_install_after")}</p>
+        </div>
+      )}
     </div>
   );
 }
@@ -36,8 +201,9 @@ export function InstallClaudeHelp({ machine }: { machine: string }) {
 /** The help a card's button or a local example question opens (wake, install, sign in, add a computer, what Persona
  *  does, how to connect a model): local words, nothing sent to the model. */
 /** Without `onAction` the help is only words (no "Use an API key instead"). */
-export function HelpDialog({ topic, machine, step, onClose, onAction }: { topic: HelpTopic; machine: string; step: ReadinessStep | null; onClose: () => void; onAction?: (id: string) => void }) {
+export function HelpDialog({ topic, machine, machineId, step, onClose, onAction }: { topic: HelpTopic; machine: string; machineId?: string; step: ReadinessStep | null; onClose: () => void; onAction?: (id: string) => void }) {
   const where = machine || t("assistant-readiness.that_computer");
+  const resolvedMachineId = machineId || step?.machine || undefined;
   const then = (id: string) => {
     onClose();
     onAction?.(id);
@@ -74,7 +240,7 @@ export function HelpDialog({ topic, machine, step, onClose, onAction }: { topic:
     case "install_claude":
       return (
         <Dialog open onClose={onClose} title={t("assistant-readiness.help_install_title")} footer={footer(useKey)}>
-          <InstallClaudeHelp machine={machine} />
+          <InstallClaudeHelp machine={machine} machineId={resolvedMachineId} onInstalled={onClose} />
         </Dialog>
       );
     case "login_claude":

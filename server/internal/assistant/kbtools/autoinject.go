@@ -16,12 +16,12 @@ import (
 // entry content or internal source ids. Logs stay free of user content.
 const (
 	// Query and scene preflight.
-	injectQueryFiltered     = "query_filtered"
-	injectCallerDenied      = "caller_denied"
-	injectRecentUnavailable = "recent_subject_unavailable"
-	injectScreenDenied      = "info_screen_denied"
-	injectKnowledgeDown     = "knowledge_unavailable"
-	injectProjectHidden     = "project_hidden"
+	injectSystemMessage = "system_message"
+	injectQueryFiltered = "query_filtered"
+	injectCallerDenied  = "caller_denied"
+	injectScreenDenied  = "info_screen_denied"
+	injectKnowledgeDown = "knowledge_unavailable"
+	injectProjectHidden = "project_hidden"
 
 	// Provider read.
 	injectTimeout           = "timeout"
@@ -63,6 +63,7 @@ type injectTrace struct {
 
 	mu       sync.Mutex
 	reason   string
+	recent   string    // optional history outcome, independent of the final reason
 	branches time.Time // zero until both reads start
 	local    injectBranch
 	semantic injectBranch
@@ -205,6 +206,16 @@ func NoteEmpty(ctx context.Context, reason string, entries []memoryapp.Entry) []
 	return entries
 }
 
+// AutoInjectQuery keeps machine-generated turns out of both entity and main
+// fact retrieval. Older nodes omit the kind and keep their existing behavior.
+func AutoInjectQuery(query, kind string, logf func(string, ...any)) string {
+	if query != "" && (kind == proto.SourceSupervision || kind == proto.SourceNotice) {
+		emitAutoInject(logf, injectSystemMessage, 0)
+		return ""
+	}
+	return query
+}
+
 // AutoInjectExhausted reports and logs a turn whose earlier context sections
 // left no time for recall. Otherwise that turn would be missing from the logs.
 func AutoInjectExhausted(ctx context.Context, logf func(string, ...any)) bool {
@@ -243,16 +254,20 @@ func (tr *injectTrace) finish(logf func(string, ...any), entries int) {
 	} else if reason == "" {
 		reason = injectEmpty
 	}
+	recent := ""
+	if tr.recent != "" {
+		recent = " recent=" + tr.recent
+	}
 	if tr.branches.IsZero() {
-		logf("memory auto_inject entries=%d reason=%s elapsed_ms=%d", entries, reason, elapsed.Milliseconds())
+		logf("memory auto_inject entries=%d reason=%s elapsed_ms=%d%s", entries, reason, elapsed.Milliseconds(), recent)
 		return
 	}
 	reads := max(tr.local.took, tr.semantic.took)
 	prep := tr.branches.Sub(tr.start)
-	logf("memory auto_inject entries=%d reason=%s elapsed_ms=%d budget_ms=%d prep_ms=%d local_ms=%d semantic_ms=%d finish_ms=%d semantic=%s local_rows=%d semantic_rows=%d query_bytes=%d searched_bytes=%d",
+	logf("memory auto_inject entries=%d reason=%s elapsed_ms=%d budget_ms=%d prep_ms=%d local_ms=%d semantic_ms=%d finish_ms=%d semantic=%s local_rows=%d semantic_rows=%d query_bytes=%d searched_bytes=%d%s",
 		entries, reason, elapsed.Milliseconds(), tr.budget.Milliseconds(), prep.Milliseconds(),
 		tr.local.ms(), tr.semantic.ms(), (elapsed - prep - reads).Milliseconds(), cmp.Or(tr.state, semanticUnavailable),
-		tr.local.rows, tr.semantic.rows, tr.asked, tr.searched)
+		tr.local.rows, tr.semantic.rows, tr.asked, tr.searched, recent)
 }
 
 // ms is -1 for a read that never finished or was not started.

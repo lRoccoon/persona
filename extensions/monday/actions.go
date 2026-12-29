@@ -57,6 +57,10 @@ func (in statusArgs) validate() error {
 }
 
 func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
+	return describeActionWithToken(name, raw, "")
+}
+
+func describeActionWithToken(name string, raw json.RawMessage, token string) (map[string]any, error) {
 	var summary string
 	switch name {
 	case "monday_create_item":
@@ -67,7 +71,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
-		summary = fmt.Sprintf("Create monday item in board %d\nTitle: %s", in.BoardID, in.Name)
+		summary = fmt.Sprintf("Create monday item in board %d\nTitle: %s", in.BoardID, redactedInline(in.Name, token))
 	case "monday_update_status":
 		var in statusArgs
 		if err := decode(raw, &in); err != nil {
@@ -76,7 +80,7 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
-		summary = fmt.Sprintf("Update monday item %d on board %d\nColumn %s → %s", in.ItemID, in.BoardID, in.ColumnID, in.Label)
+		summary = fmt.Sprintf("Update monday item %d on board %d\nColumn %s → %s", in.ItemID, in.BoardID, redactedInline(in.ColumnID, token), redactedInline(in.Label, token))
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
@@ -115,7 +119,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if err != nil {
 				return "", err
 			}
-			return fmt.Sprintf("Created monday item #%d: %s", item.ID, item.Name), nil
+			return fmt.Sprintf("Created monday item #%d: %s", item.ID, redactedInline(item.Name, c.token)), nil
 		}
 	case "monday_update_status":
 		var in statusArgs
@@ -146,7 +150,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 			if err != nil {
 				return "", err
 			}
-			return fmt.Sprintf("Updated monday item #%d to %s", in.ItemID, in.Label), nil
+			return fmt.Sprintf("Updated monday item #%d to %s", in.ItemID, redactedInline(in.Label, c.token)), nil
 		}
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)

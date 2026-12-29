@@ -111,5 +111,11 @@
   "restore_all_launchers": "Show all hidden",
   "direct_api": "Direct API",
   "direct_api_badge": "API",
-  "not_logged_in": "Not signed in"
+  "not_logged_in": "Not signed in",
+  "empty_claude_missing_title": "Claude Code isn't installed here",
+  "empty_claude_missing_body": "Connect a model provider with an API key, or install Claude Code on this computer to get started.",
+  "empty_no_channel_title": "No models configured yet",
+  "empty_no_channel_body": "Add a model provider with an API key to choose and switch models here.",
+  "configure_api_key": "Configure model (API key)",
+  "install_claude_hint": "To use local Claude Code instead, run curl -fsSL https://claude.ai/install.sh | bash in your terminal."
 }

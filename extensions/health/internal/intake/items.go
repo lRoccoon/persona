@@ -45,9 +45,10 @@ func normalizeLoadedItems(state ItemState, defaults []ItemID) (ItemState, error)
 		}
 		return ItemState{Items: cloneIDs(defaults)}, nil
 	}
-	if state.Revision < 1 || state.Items == nil {
+	if state.Revision < 1 {
 		return ItemState{}, ErrInvalidItems
 	}
+	// The record JSON omits items when a saved list is empty.
 	seen := make(map[ItemID]bool, len(state.Items))
 	known := make([]ItemID, 0, len(state.Items))
 	for _, id := range state.Items {

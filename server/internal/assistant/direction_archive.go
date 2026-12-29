@@ -37,7 +37,7 @@ func (s *Service) inactiveLeaders(ctx context.Context, leaders []string, archive
 		if !archived.Has(id) && len(gone[id]) == 0 {
 			continue
 		}
-		d, _, loaded := s.directionSnapshot(ctx, id)
+		d, _, loaded := s.directions().Snapshot(ctx, id)
 		if !loaded {
 			return nil, errDirectionUnavailable
 		}

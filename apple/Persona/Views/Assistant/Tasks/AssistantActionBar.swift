@@ -20,7 +20,7 @@ nonisolated enum ActionTray: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
-/// A card's request to open a tray over a conversation's composer (`TasksStore.trayRequest`): the Today card's
+/// A card's request to open a tray over a conversation's composer (`TaskNavigationRouter.trayRequest`): the Today card's
 /// "N tasks in progress" opens In Progress, the one way to the list of running work (the card audit's S16).
 nonisolated struct TrayRequest: Equatable, Sendable {
     var conversation: String
@@ -879,7 +879,7 @@ struct AssistantActionBar: View {
                     onOpenTask: { id in
                         pipelineOpen = false
                         pipelineSelectedID = nil
-                        store.detailTask = id
+                        TaskNavigationRouter.shared.openTask(id)
                     },
                     onSwapRole: { todo, role in await swapPipelineRole(todo: todo, role: role) },
                     onRecover: { todo, action in await recoverPipeline(todo: todo, action: action) },
@@ -983,10 +983,9 @@ struct AssistantActionBar: View {
         .onChange(of: dockIDs, initial: true) { _, ids in dock?.syncCards(ids, conversation: conversation) }
         .onChange(of: inMain) { _, inMain in if !inMain { wrapUpOpen = false } }
         // A card asked for a tray of this conversation (the Today card's "N tasks in progress").
-        .onChange(of: store.trayRequest, initial: true) { _, request in
-            guard let request, request.conversation == conversation else { return }
-            store.trayRequest = nil
-            withAnimation(Theme.Motion.state) { open = request.tray } // as its capsule's tap
+        .onChange(of: TaskNavigationRouter.shared.trayRequest, initial: true) { _, _ in
+            guard let tray = TaskNavigationRouter.shared.takeTrayRequest(for: conversation) else { return }
+            withAnimation(Theme.Motion.state) { open = tray } // as its capsule's tap
         }
         #if DEBUG
         .onAppear {
@@ -1720,7 +1719,7 @@ private struct ActionTrayHeaderView: View {
         let finished = finishedLink
         let board = Button {
             open = nil
-            store.showBoard = true
+            TaskNavigationRouter.shared.showBoard = true
         } label: {
             HStack(spacing: Theme.Space.xxs) {
                 Text("All Tasks [Action Tray]").lineLimit(1)
@@ -2044,7 +2043,7 @@ private struct ActionTrayShelvedLineView: View {
     var body: some View {
         Button {
             open = nil
-            TasksStore.shared.showBoard = true
+            TaskNavigationRouter.shared.showBoard = true
         } label: {
             ActionTrayLineView(title: StateName.todoInactive, detail: "\(count)", trail: .none, mark: .shelved)
                 .foregroundStyle(.secondary)
@@ -2066,7 +2065,7 @@ private struct ActionTrayFinishedRowView: View {
         if case .task(let id, _, _) = item.row, let todo = store.todos[id] {
             Button {
                 open = nil
-                store.detailTask = id
+                TaskNavigationRouter.shared.detailTask = id
                 if item.fresh { ActionTrayFormatting.see(todo, store: store) }
             } label: {
                 ActionTrayLineView(
@@ -2286,7 +2285,7 @@ private struct ActionTrayCalmVerifyRowView: View {
             if drawn.contains(rowID) {
                 ToVerifyCardView(todo: todo, ask: ask, group: AppModel.shared.hub?.group ?? "", open: {
                     open = nil
-                    TasksStore.shared.detailTask = todo.id
+                    TaskNavigationRouter.shared.openTask(todo.id)
                 }, showsTitle: false)
                 .padding(.horizontal, Theme.Space.m)
                 .frame(height: isOpen ? nil : 0, alignment: .top)
@@ -2398,7 +2397,7 @@ private struct ActionTrayNeedsYouTaskRowView: View {
                     }
                     TrayOpenTaskButton {
                         open = nil
-                        store.detailTask = todo.id
+                        TaskNavigationRouter.shared.openTask(todo.id)
                     }
                 }
                 .frame(height: isOpen ? nil : 0, alignment: .top)
@@ -2466,10 +2465,10 @@ private struct ActionTrayInProgressTaskRowView: View {
                         ActionTrayActionsView(todo: todo, status: status, lead: lead, removing: $removing)
                         RowStepsView(steps: steps, onOpenTask: {
                             open = nil
-                            store.detailTask = todo.id
+                            TaskNavigationRouter.shared.openTask(todo.id)
                         }, onOpenSubtask: { sub in
                             open = nil
-                            store.detailTask = sub
+                            TaskNavigationRouter.shared.openTask(sub)
                         })
                     }
                     .padding(.bottom, Theme.Space.xs)
@@ -2486,7 +2485,7 @@ private struct ActionTrayInProgressTaskRowView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Button {
                     open = nil
-                    store.detailTask = todo.id
+                    TaskNavigationRouter.shared.detailTask = todo.id
                 } label: {
                     ActionTrayLineView(
                         title: todo.title,
@@ -2517,7 +2516,7 @@ private struct ActionTrayAgentRowView: View {
     var body: some View {
         Button {
             open = nil
-            TasksStore.shared.detailAgent = agent.key
+            TaskNavigationRouter.shared.detailAgent = agent.key
         } label: {
             ActionTrayLineView(
                 title: agent.title,

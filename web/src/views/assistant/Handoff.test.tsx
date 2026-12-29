@@ -22,6 +22,7 @@ import { closePanel, getPanel } from "../../lib/panel";
 import { stateCount, waitName } from "../../lib/state-labels";
 import { runtimeIdentity, SESSIONS_LOOKUP_FEATURE } from "../../lib/runtime-list";
 import { applyCompleteSessions, getState, patchAssistant, refreshAssistant, refreshTodos, reset } from "../../lib/store";
+import { resetTodoLookups } from "../../lib/todo-lookup";
 import { TODO_STATUS_INFO, type Todo, type TodoAgent } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import {
@@ -81,6 +82,7 @@ afterEach(() => {
   setAgentOpenMode("panel");
   closePanel();
   reset();
+  resetTodoLookups();
   history.replaceState(null, "", "/");
   for (const id of Object.keys(getFeedState().plans)) delete getFeedState().plans[id];
   vi.restoreAllMocks();
@@ -500,6 +502,99 @@ describe("hand-off cards", () => {
       act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
       // in the hub's order (formatTodo: the newest linked first)
       expect(ids()).toEqual([`example-computer/fourth-agent`, `example-computer/third-agent`]);
+    });
+
+    it("continued twice and then cancelled, the three lines show each Agent once and none is starting", async () => {
+      const { a, b, c } = plans();
+      const todo = { ...todoWith([row(third, hour(12, 1), hour(13)), row(second, hour(9, 1), hour(12)), row(first, hour(8, 1), hour(9))]), done_at: hour(13), cancelled_at: hour(13) };
+      await show(c, [todo], []); // the stopped Agents' sessions have left the list
+      act(() => root.render(<StrictMode><HandoffFeedRun items={[a, b, c]} /></StrictMode>));
+      await settle();
+      expect(host.querySelector('[data-handoff-summary-state="starting"]')).toBeNull();
+      act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+      expect(ids()).toEqual(["first-agent", "second-agent", "third-agent"].map((id) => `example-computer/${id}`));
+      expect(cards().map((x) => x.querySelector("[data-handoff-state]")?.getAttribute("data-handoff-state"))).toEqual(["done", "done", "done"]);
+    });
+
+    it("an earlier plan's card reports only its own Agent while the to-do runs on", async () => {
+      const { a, b } = plans();
+      const todo = todoWith([row(third, hour(12, 1)), row(second, hour(9, 1), hour(12)), row(first, hour(8, 1), hour(9))]);
+      // the first Agent's session has left the list; the second one's last turn was cut off
+      await show(a, [todo], [{ ...second, turn_error: "The model service did not answer" } as Session, third]);
+      const state = () => cards()[0]!.querySelector("[data-handoff-state]")?.getAttribute("data-handoff-state");
+      expect(ids()).toEqual([`example-computer/first-agent`]);
+      expect(state()).toBe("done");
+      act(() => root.render(<StrictMode><div data-chat-scroll><FeedLineView item={b} simplified /></div></StrictMode>));
+      await settle();
+      expect(ids()).toEqual([`example-computer/second-agent`]);
+      expect(cards()[0]!.querySelector("[data-handoff-interrupted]")).toBeNull();
+      expect(state()).toBe("done");
+    });
+
+    it("earlier plans that started no Agent leave the task to the newest plan's card", async () => {
+      const { a, b, c } = plans();
+      await show(c, [todoWith([])], []);
+      act(() => root.render(<StrictMode><HandoffFeedRun items={[a, b, c]} /></StrictMode>));
+      await settle();
+      expect(ids()).toEqual(["todo:continued-task"]);
+      expect(cards()[0]!.textContent).toContain(t("assistant-tasks.starting_agent"));
+    });
+
+    describe("taken over from another conversation, whose plan this feed never gets", () => {
+      // as the hub leaves the plan (tasks_start.go): the mark written with the link stays, the link is cleared
+      const taken = (task: Partial<PlanTask> = {}) => plan("plan-a", hour(8), { reserved_todo_id: "continued-task", todo_write_seq: 5, ...task });
+      const busy = (s: Session, state: "working" | "needs_you") => ({ ...s, state, status: state === "working" ? "working" : "blocked" }) as Session;
+      const state = () => cards()[0]!.querySelector("[data-handoff-state]")?.getAttribute("data-handoff-state");
+      const starting = () => host.textContent!.includes(t("assistant-tasks.starting_agent"));
+
+      it("from launch to cancelled and off the list, the card is starting only before its to-do is named", async () => {
+        // launching: the plan is started, its to-do not made yet, so no mark
+        await show(taken({ todo_write_seq: undefined }), [], []);
+        expect(starting()).toBe(true);
+        // running: the hub named the to-do
+        await show(taken({ todo_id: "continued-task" }), [todoWith([row(first, hour(8, 1))])], [busy(first, "working")]);
+        expect([ids(), state()]).toEqual([["example-computer/first-agent"], "working"]);
+        // a leader's plan took the to-do over; the first Agent already works on another task, so the hub only let it go
+        const agents = [row(third, hour(12, 1)), row(first, hour(8, 1), hour(12))];
+        for (const other of ["working", "needs_you"] as const) {
+          await show(taken(), [todoWith(agents)], [busy(first, other), third]);
+          expect([ids(), state()]).toEqual([["example-computer/first-agent"], "done"]);
+        }
+        // cancelled there
+        const cancelled = { ...todoWith([row(third, hour(12, 1), hour(13)), row(first, hour(8, 1), hour(12))]), done_at: hour(13), cancelled_at: hour(13) };
+        await show(taken(), [cancelled], [busy(first, "working")]);
+        expect([ids(), state()]).toEqual([["example-computer/first-agent"], "done"]);
+        // reopened after enough later tasks closed: the list lacks the row, whose own read still has it
+        act(() => root.render(null));
+        reset();
+        const hub = globalThis.fetch;
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => /\/api\/v1\/tasks\/continued-task(?:\?|$)/.test(String(url)) ? Response.json({ task: cancelled }) : hub(url)));
+        await show(taken(), [], []);
+        expect(starting()).toBe(false);
+        await settle();
+        expect([ids(), state(), starting()]).toEqual([["example-computer/first-agent"], "done", false]);
+      });
+
+      it("a deleted to-do says so instead of starting", async () => {
+        await show(taken(), [], []);
+        await settle();
+        expect(cards()[0]!.textContent).toContain(t("assistant-tasks.handoff_gone"));
+        expect(starting()).toBe(false);
+      });
+
+      it("the Agent the plan was placed on is done, whatever that Agent does now", async () => {
+        const placement = { session_id: "first-agent", choice: "example-computer" } as PlanTask["placement"];
+        await show(taken({ placement }), [], [busy(first, "working")]);
+        expect([ids(), state()]).toEqual([["example-computer/first-agent"], "done"]);
+      });
+
+      it("the group's count reads the same state as the card", async () => {
+        await show(taken(), [todoWith([row(second, hour(9, 1)), row(first, hour(8, 1), hour(9))])], [busy(first, "needs_you"), busy(second, "working")]);
+        const card = (sid: string) => ({ key: sid, title: "Continued task", wake: "created" as const, mid: "example-computer", sid, todo: "continued-task", superseded: true });
+        expect(handoffLiveBucket(card("first-agent"), getState())).toBe("done");
+        // the takeover has not let this one go yet
+        expect(handoffLiveBucket(card("second-agent"), getState())).toBe("working");
+      });
     });
 
     // continued in quick succession: the previous Agent was linked 10 seconds before the newest plan's line, within a

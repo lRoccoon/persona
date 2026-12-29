@@ -395,7 +395,7 @@ func (n *Node) assistantSendCursorACP(ctx context.Context, h *runtimeConn, id, c
 	}
 	live, commit := "", func() {}
 	if !execution.Public {
-		live, commit = n.turnContext(id, n.assistantContextForCwd(id, cwd, text))
+		live, commit = n.turnContext(id, n.assistantContextForCwd(ctx, id, cwd, text, ""))
 	}
 	remainder, err := nodeassistant.RuntimeContextFixed(false, false, effFixed, cwd, true)
 	if err != nil {

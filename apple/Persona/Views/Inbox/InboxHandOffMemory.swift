@@ -11,7 +11,7 @@ struct InboxHandOffMemory {
     /// Most specific first: an item from a repository goes by the repository, not by who wrote it.
     static let tags = ["repo", "chat", "sender"]
 
-    struct Entry: Codable, Equatable {
+    nonisolated struct Entry: Codable, Equatable, Sendable {
         var source: String
         /// `InboxHandOffModel.Target.stored`.
         var target: String
@@ -43,16 +43,29 @@ struct InboxHandOffMemory {
     #if os(iOS)
     /// A damaged memory cannot authorize a one-tap send to the default target.
     func readEntries() throws -> [Entry] {
-        guard defaults.object(forKey: name) != nil else { return [] }
-        guard let data = defaults.data(forKey: name) else { throw InboxHandOffRoute.unavailable }
-        return try JSON.decoder.decode([Entry].self, from: data)
+        do {
+            return try StateCacheMigration.loadOrMigrateThrowing(
+                cacheName: name,
+                as: [Entry].self,
+                legacyKeys: [name],
+                defaults: defaults,
+                legacyDecoder: JSON.decoder
+            ) ?? []
+        } catch {
+            throw InboxHandOffRoute.unavailable
+        }
     }
     #endif
 
     /// Latest first, one per source.
     var entries: [Entry] {
-        guard let data = defaults.data(forKey: name), let list = try? JSON.decoder.decode([Entry].self, from: data) else { return [] }
-        return list
+        StateCacheMigration.loadOrMigrate(
+            cacheName: name,
+            as: [Entry].self,
+            legacyKeys: [name],
+            defaults: defaults,
+            legacyDecoder: JSON.decoder
+        ) ?? []
     }
 
     func recall(_ key: String) -> String? { entries.first { $0.source == key }?.target }
@@ -60,8 +73,7 @@ struct InboxHandOffMemory {
     func remember(_ key: String, target: InboxHandOffModel.Target) {
         var list = entries.filter { $0.source != key }
         list.insert(Entry(source: key, target: target.stored), at: 0)
-        guard let data = try? JSON.encoder.encode(Array(list.prefix(Self.limit))) else { return }
-        defaults.set(data, forKey: name)
+        StateCacheMigration.save(Array(list.prefix(Self.limit)), cacheName: name, legacyKeys: [name], defaults: defaults)
     }
 
     /// The remembered target while it is still there. A remembered Agent no longer listed resolves to the main chat
@@ -90,6 +102,7 @@ struct InboxHandOffMemory {
 
     /// A group that is gone forgets where its items went.
     static func forget(group: String, defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: PinsStore.name(base, group))
+        let key = PinsStore.name(base, group)
+        StateCacheMigration.remove(cacheName: key, legacyKeys: [key], defaults: defaults)
     }
 }

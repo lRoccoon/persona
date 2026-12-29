@@ -42,6 +42,10 @@ Read this before changing a UI, interaction, setting or default. The product pri
 - **Read the spec first**: before adding or changing any UI or interaction (any client, watch and web included), read
   `docs/design/PRINCIPLES.md` and the sections of `docs/design/DESIGN_SYSTEM.md` your change touches. Follow them; they win over
   habits copied from other screens. Known gaps against Apple's guidelines are in `docs/design/HIG_AUDIT.md`; don't add new ones.
+- **Mobile clients follow iOS**: iOS, Android and HarmonyOS unify on iOS as the mobile reference for interactions, layouts, opt-in
+  experiments (such as Chats first) and visual feel (`docs/design/DESIGN_SYSTEM.md` §1). Android and HarmonyOS keep only
+  platform-mandated differences (such as system fonts, native navigation/sheet hosts, icon assets, IME, touch targets and fold
+  postures) and record the reason in their design docs and PRs.
 - **Structure rules** (`docs/design/DESIGN_SYSTEM.md` sections 3.4, 4.8 and 5.6): in every grouping a session that needs the user is
   visible without opening anything; each pending request has one home, and every place that collects requests shows the same
   number; primary screens use the session's title and plain state words, never raw model IDs, session IDs, paths or engine names;
@@ -90,5 +94,10 @@ The complete design-system contract is in `docs/design/DESIGN_SYSTEM.md`.
   after reducing them, delete `apple/PersonaTests/TokenBaseline.json` and rerun) and `StyleSpecTests` (contrast). Never add exemptions or raise a baseline.
 - **Logic layer**: load → show → edit → save pages use an `@Observable` `XxxModel` with dependencies from `Deps` and tests with `FakeHub`;
   pull pure computation out of busy pages first (`docs/apple/ios.md`, "Logic-layer choice").
-- **Android** has its own design system (`android/core/designsystem`, `docs/android/android-design.md`); `scripts/app/android_token_baseline.py`
-  keeps hard-coded values going down. Check UI changes with `scripts/app/android.sh shots` in all three styles, dark and light.
+- **Android** follows iOS on interactions, layouts, experiments and visual feel through its own Compose design system
+  (`android/core/designsystem`, `docs/android/android-design.md`); `scripts/app/android_token_baseline.py` keeps hard-coded values going
+  down. Check UI changes with `scripts/app/android.sh shots` in all three styles, dark and light.
+- **HarmonyOS** follows iOS on interactions, layouts, experiments and visual feel using native ArkUI controls and tokens
+  (`harmony/entry/src/main/ets/design/`, `docs/harmony/harmony.md`, `harmony/CLAUDE.md`), keeping only documented HarmonyOS platform
+  differences (ArkUI Navigation/sheets, fold postures, 48 vp targets, HarmonyOS Sans, 3.2x font scale). Check UI changes across phone
+  and foldable window classes in light and dark mode.

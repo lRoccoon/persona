@@ -1955,20 +1955,24 @@ struct SettingsRow: View {
                     PhoneSettingsTitle(title: title)
                 }
             }
-        } else if AppStyle.current.usesBeautifulUI {
-            BUIListRow(title, value: value.flatMap { $0.isEmpty ? nil : $0 }) {
-                if let iconURL, ExtensionImageCache.url(iconURL) != nil {
-                    ExtensionLogo(url: iconURL, side: Theme.Size.iconL)
-                } else if let brand { SettingsBrandMark(asset: brand) } else { IconTile(symbol, tint: tint) }
-            }
-        } else if let value {
-            LabeledContent {
-                valueText(value)
-            } label: {
-                Label(title, systemImage: symbol)
-            }
         } else {
-            Label(title, systemImage: symbol)
+            StyleAdaptiveView {
+                BUIListRow(title, value: value.flatMap { $0.isEmpty ? nil : $0 }) {
+                    if let iconURL, ExtensionImageCache.url(iconURL) != nil {
+                        ExtensionLogo(url: iconURL, side: Theme.Size.iconL)
+                    } else if let brand { SettingsBrandMark(asset: brand) } else { IconTile(symbol, tint: tint) }
+                }
+            } plain: {
+                if let value {
+                    LabeledContent {
+                        valueText(value)
+                    } label: {
+                        Label(title, systemImage: symbol)
+                    }
+                } else {
+                    Label(title, systemImage: symbol)
+                }
+            }
         }
     }
 
@@ -2004,48 +2008,56 @@ struct SettingsSwitchRow: View {
     @Binding var isOn: Bool
 
     var body: some View {
-        if !phoneSettings, AppStyle.current.usesBeautifulUI {
-            BUIListRow(title, detail: detail, detailLines: .max,
-                       marks: stage.map { [BUIPill($0.text, tone: $0.inDevelopment ? .orange : .accent)] } ?? [],
-                       markSymbol: ownChoiceLabel == nil ? nil : Theme.Icon.user, markLabel: ownChoiceLabel) {
-                IconTile(symbol, tint: tint)
-            } trailing: {
-                Toggle(title, isOn: $isOn).labelsHidden().accessibilityIdentifier(accessibilityID ?? "")
-            }
-            .accessibilityElement(children: .contain)
+        if phoneSettings {
+            plainToggle
         } else {
-            Toggle(isOn: $isOn) {
-                if phoneSettings {
-                    PhoneSettingsLabel(symbol: symbol) {
-                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                            PhoneSettingsTitle(title: title)
-                            if stage != nil || ownChoiceLabel != nil { marks }
-                            if let detail {
-                                Text(detail)
-                                    .font(Theme.Font.secondary)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                } else {
-                    Label {
+            StyleAdaptiveView {
+                BUIListRow(title, detail: detail, detailLines: .max,
+                           marks: stage.map { [BUIPill($0.text, tone: $0.inDevelopment ? .orange : .accent)] } ?? [],
+                           markSymbol: ownChoiceLabel == nil ? nil : Theme.Icon.user, markLabel: ownChoiceLabel) {
+                    IconTile(symbol, tint: tint)
+                } trailing: {
+                    Toggle(title, isOn: $isOn).labelsHidden().accessibilityIdentifier(accessibilityID ?? "")
+                }
+                .accessibilityElement(children: .contain)
+            } plain: {
+                plainToggle
+            }
+        }
+    }
+
+    private var plainToggle: some View {
+        Toggle(isOn: $isOn) {
+            if phoneSettings {
+                PhoneSettingsLabel(symbol: symbol) {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        PhoneSettingsTitle(title: title)
+                        if stage != nil || ownChoiceLabel != nil { marks }
                         if let detail {
-                            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                                Text(title).lineLimit(titleLines)
-                                if stage != nil || ownChoiceLabel != nil { marks }
-                                Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary)
-                            }
-                        } else {
-                            Text(title).lineLimit(titleLines)
+                            Text(detail)
+                                .font(Theme.Font.secondary)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                    } icon: {
-                        if let iconColor { ThemedIcon(symbol).foregroundStyle(iconColor) } else { ThemedIcon(symbol) }
                     }
                 }
+            } else {
+                Label {
+                    if let detail {
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Text(title).lineLimit(titleLines)
+                            if stage != nil || ownChoiceLabel != nil { marks }
+                            Text(detail).font(Theme.Font.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(title).lineLimit(titleLines)
+                    }
+                } icon: {
+                    if let iconColor { ThemedIcon(symbol).foregroundStyle(iconColor) } else { ThemedIcon(symbol) }
+                }
             }
-            .accessibilityIdentifier(accessibilityID ?? "")
         }
+        .accessibilityIdentifier(accessibilityID ?? "")
     }
 }
 
@@ -2078,7 +2090,7 @@ extension View {
     /// so the list adds no inset above and below it on top (77.7 pt rows instead of the 52.3 pt the other styles have).
     /// Apply it to the rows (a `Group` of them), not the `Section`: on the section it takes the header's padding too, and
     /// not on a row inside a `NavigationLink`'s label (it does not reach the list there). Other styles keep the list's insets.
-    func bareListRow() -> some View { listRowVerticalInsets(AppStyle.current.usesBeautifulUI ? 0 : nil) }
+    func bareListRow() -> some View { bareListRowInsets() }
 
     /// A row of Settings' list that opens `value`: on the Mac it stays selected while that page is open beside the list
     /// (`MacSettingsRowSelection`, #2318). Nothing elsewhere.
@@ -2158,10 +2170,8 @@ struct SettingsHeading: View {
                 .foregroundStyle(.secondary)
                 .textCase(nil)
                 .accessibilityAddTraits(.isHeader)
-        } else if AppStyle.current.usesBeautifulUI {
-            BUISectionHeading(text).textCase(nil)
         } else {
-            Text(text)
+            SettingsSectionTitle(text)
         }
     }
 }
@@ -2169,7 +2179,7 @@ struct SettingsHeading: View {
 /// Settings' buttons that are rows: the list's tinted button; in the BeautifulUI style a plain row (its tile carries the color).
 struct SettingsButtonLook: ViewModifier {
     func body(content: Content) -> some View {
-        if AppStyle.current.usesBeautifulUI { content.buttonStyle(.plain) } else { content }
+        content.plainButtonInBeautifulUI()
     }
 }
 

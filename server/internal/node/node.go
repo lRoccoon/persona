@@ -1379,8 +1379,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		})
 		return map[string]string{"status": status}, nil
 	}
-	if strings.HasPrefix(method, "plugin.node.") { // plugins' programs on this computer (plugins.go)
-		return n.handlePlugins(ctx, method, params)
+	if r, err, ok := n.methods().DispatchPrefix(ctx, method, params); ok {
+		return r, err
 	}
 	switch method { // the machine page's diagnosis and cache cleanup (machdiag/)
 	case proto.MethodMachineDiagnose:

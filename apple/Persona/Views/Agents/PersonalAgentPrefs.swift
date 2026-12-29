@@ -185,8 +185,11 @@ final class PersonalAgentPrefsStore {
     }
 
     private static let cachedOwnerKey = "persona.personalAgentPrefs.owner"
+    private static let cachedOwnerPref = PrefKey<String?>(cachedOwnerKey)
     private static let localPrefsByOwnerKey = "persona.personalAgentPrefs.localByOwner"
     private static let legacyMigrationKey = "persona.personalAgentPrefs.legacyMigration"
+    private static let localPrefsByOwnerCacheName = "personal-agent-prefs-local-by-owner"
+    private static let legacyMigrationCacheName = "personal-agent-prefs-legacy-migration"
 
     private(set) var prefs: PersonalAgentPrefs
     private let defaults: UserDefaults
@@ -214,23 +217,37 @@ final class PersonalAgentPrefsStore {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         _ = NativeStateMigration.defaults(defaults)
+        // Main cached prefs stay on NativeStateMigration's rolling-upgrade bridge (NativeStateMigrationTests).
         let saved = NativeStateMigration.readPrefs(PersonalAgentPrefs.self, defaults: defaults)
         let cached = saved ?? PersonalAgentPrefs()
         prefs = cached
         lastConfirmed = cached
-        cachedOwner = defaults.string(forKey: Self.cachedOwnerKey)
+        cachedOwner = defaults.pref(Self.cachedOwnerPref)
         hasUnownedCache = saved != nil && cachedOwner == nil
-        if let migrationData = defaults.data(forKey: Self.legacyMigrationKey),
-           let decoded = try? JSON.plainDecoder.decode(PersonalAgentPrefs.self, from: migrationData) {
+        if let decoded = StateCacheMigration.loadOrMigrate(
+            cacheName: Self.legacyMigrationCacheName,
+            as: PersonalAgentPrefs.self,
+            legacyKeys: [Self.legacyMigrationKey],
+            defaults: defaults,
+            legacyDecoder: JSON.plainDecoder
+        ) {
             legacyMigrationCache = decoded
         } else if hasUnownedCache, let saved {
             legacyMigrationCache = saved
-            if let data = try? JSON.plainEncoder.encode(saved) {
-                defaults.set(data, forKey: Self.legacyMigrationKey)
-            }
+            StateCacheMigration.save(
+                saved,
+                cacheName: Self.legacyMigrationCacheName,
+                legacyKeys: [Self.legacyMigrationKey],
+                defaults: defaults
+            )
         }
-        if let data = defaults.data(forKey: Self.localPrefsByOwnerKey),
-           let decoded = try? JSON.plainDecoder.decode([String: PersonalAgentPrefs].self, from: data) {
+        if let decoded = StateCacheMigration.loadOrMigrate(
+            cacheName: Self.localPrefsByOwnerCacheName,
+            as: [String: PersonalAgentPrefs].self,
+            legacyKeys: [Self.localPrefsByOwnerKey],
+            defaults: defaults,
+            legacyDecoder: JSON.plainDecoder
+        ) {
             localPrefsByOwner = decoded
         }
     }
@@ -242,15 +259,18 @@ final class PersonalAgentPrefsStore {
             let key = owner.ownerKey
             cachedOwner = key
             hasUnownedCache = false
-            defaults.set(key, forKey: Self.cachedOwnerKey)
+            defaults.setPref(key, for: Self.cachedOwnerPref)
         }
     }
 
     private func persistLocalPrefs(_ p: PersonalAgentPrefs, for hub: HubKey) {
         localPrefsByOwner[hub.ownerKey] = p
-        if let data = try? JSON.plainEncoder.encode(localPrefsByOwner) {
-            defaults.set(data, forKey: Self.localPrefsByOwnerKey)
-        }
+        StateCacheMigration.save(
+            localPrefsByOwner,
+            cacheName: Self.localPrefsByOwnerCacheName,
+            legacyKeys: [Self.localPrefsByOwnerKey],
+            defaults: defaults
+        )
     }
 
     func load(_ api: APIClient?) async {

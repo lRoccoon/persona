@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
-	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
@@ -289,10 +291,10 @@ func TestFleetLogicalIndexUnknownRead(t *testing.T) {
 					t.Fatalf("archivedInventory returned %v for an unknown list", err)
 				}
 				checkMarks("archivedInventory")
-				s.fleet.screen.MarkAnswered("screen", "mac", "idle", nil, time.Time{})
+				s.fleet.cards.Screens().MarkAnswered("screen", "mac", "idle", nil, time.Time{})
 				s.sessionsChanged("mac")
 				// The gate suppresses a card while the answer hold is present.
-				admit, _ := s.fleet.screen.ScreenCardGate("mac", proto.Session{SessionID: "idle"}, "", nil, "screen", time.Now())
+				admit, _ := s.fleet.cards.Screens().ScreenCardGate("mac", proto.Session{SessionID: "idle"}, "", nil, "screen", time.Now())
 				if admit {
 					t.Fatal("an unknown list cleared the screen answer guard")
 				}
@@ -701,17 +703,21 @@ func TestNodeEventProjectionKeepsTurnBoundary(t *testing.T) {
 func TestNodeEventProjectionKeepsApprovalTurnState(t *testing.T) {
 	ft, _ := newLogicalIndexFleet(t, false)
 	ix := permission("node-event-approval")
-	a := &approvaldurable.Prepared{Caller: t.Context(), Clarified: true, Paused: true, PauseStarted: time.Now(), Remaining: time.Hour, QuestionSeq: 1, AcceptedSeq: 1}
-	ft.s.fleet.interactions = map[string]*pending{ix.ID: {ix: ix, prepared: a}}
+	ix.CanClarify, ix.ExpiresAt = true, time.Now().Add(time.Hour)
+	pendCard(ft.s, cardbooktest.Card{Ix: ix, Prepared: cardbook.NewPrepared(t.Context(), approvalops.Operation{}, false)})
+	cardbooktest.Pause(t, &ft.s.fleet.cards, ix.ID, cardSessions{ft.s}, ft.s.approvalWindows())
+	if _, waits := ft.s.fleet.cards.NudgeBefore(ix); waits {
+		t.Fatal("the approval goes on while its question is unanswered")
+	}
 	row := proto.Session{SessionID: ix.SessionID, Assistant: true, Status: proto.StatusDone, Rev: 1}
 	ft.s.fleetKeepPrevious("mac", []proto.Session{row})
 	logicalhistorytest.NewEvents(ft.s.inOrder, ft.sessions).Turn(t, row, true)
-	deadline, ok := clarifyFlow.NudgeDeadline(clarifyPortFor(ft.s), ix)
-	ft.s.fleet.mu.Lock()
-	defer ft.s.fleet.mu.Unlock()
-	defer a.StopTimersLocked()
-	if a.Paused || a.AcceptedSeq != 1 || a.AnsweredSeq != 1 || !ok || deadline.IsZero() {
-		t.Fatalf("paused=%v accepted=%d answered=%d deadline=%v", a.Paused, a.AcceptedSeq, a.AnsweredSeq, deadline)
+	deadline, ok := ft.s.fleet.cards.NudgeBefore(ix)
+	if card, _ := ft.s.fleet.cards.PinNamed(ix.ID); card != nil {
+		defer resolveFlow.End(resolvePortFor(ft.s), card, cardbook.NewEnding("cancelled", "", "test cleanup"))
+	}
+	if left := time.Until(deadline); !ok || left <= 55*time.Minute || left > time.Hour { // the turn answered it: the hour goes on
+		t.Fatalf("waits=%v deadline=%v, want the hour the approval had left", ok, deadline)
 	}
 }
 func TestNodeEventOldConnectionListDoesNotStampNewConnection(t *testing.T) {

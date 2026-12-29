@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -671,8 +672,8 @@ func TestOutboundPendingCardRejectsChangedIdentity(t *testing.T) {
 			}
 			yes := true
 			if _, err := h.Service.Action(ctx, Action{Op: "answer", InteractionID: card.ID,
-				Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); !errors.Is(err, errNotPending) {
-				t.Fatalf("stale sender answer err = %v, want errNotPending", err)
+				Answer: standingJSON(t, proto.Resolution{Allow: &yes})}); !errors.Is(err, cardanswer.ErrNotPending) {
+				t.Fatalf("stale sender answer err = %v, want cardanswer.ErrNotPending", err)
 			}
 			select {
 			case err := <-done:

@@ -57,11 +57,7 @@ struct ShellLinkPill: View {
 /// The link pill's capsule: a material, or in the BeautifulUI style its raised capsule.
 struct ShellStatusSurface: ViewModifier {
     func body(content: Content) -> some View {
-        if AppStyle.current.usesBeautifulUI {
-            content.buiSurface(Capsule(), elevation: .button)
-        } else {
-            content.background(.regularMaterial, in: .capsule)
-        }
+        content.statusCapsuleSurface()
     }
 }
 

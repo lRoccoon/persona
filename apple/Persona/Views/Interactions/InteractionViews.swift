@@ -608,7 +608,7 @@ struct InteractionPanel: View {
         return switch interaction.kind {
         case .question, .plan: true
         case .permission: !interaction.requiresFieldInput && !interaction.isSecretHandoff
-        case .screen: interaction.heldMessage != nil || (!AppStyle.current.usesBeautifulUI && interaction.screenDialog != nil)
+        case .screen: interaction.heldMessage != nil || (StyleSpec.current.components != .beautiful && interaction.screenDialog != nil)
         case .elicitation: false
         }
     }
@@ -1038,7 +1038,9 @@ struct QuestionForm: View {
     private var skipInHeader: Bool { canSkip && headerTakesSkip }
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI { BUIQuestionForm(interaction: interaction) } else {
+        StyleAdaptiveView {
+            BUIQuestionForm(interaction: interaction)
+        } plain: {
             plainLayout
                 // Its page, picks and typed answers outlive the view (#12831): the assistant's pager draws one card at a
                 // time and none while collapsed, and a card paged back to or opened again starts where it was.
@@ -1555,7 +1557,7 @@ struct PlanForm: View {
     @State private var rejecting = false
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI { BUIPlanForm(interaction: interaction, showFull: $showFull) } else { plain }
+        StyleAdaptiveView { BUIPlanForm(interaction: interaction, showFull: $showFull) } plain: { plain }
     }
 
     /// The card's agent, its provider's name where the card names only the engine (#8144); nil: Claude Code.
@@ -1863,7 +1865,7 @@ struct PermissionForm: View {
         else if interaction.isSecretHandoff { SecretHandoffForm(interaction: interaction).id(interaction.id) }
         else if interaction.requiresFieldInput { PermissionInputForm(interaction: interaction) }
         else if interaction.usesOutboundPermissionForm { OutboundPermissionForm(interaction: interaction).id("\(interaction.uid)|\(interaction.createdAtWire ?? "")") }
-        else if AppStyle.current.usesBeautifulUI { BUIPermissionForm(interaction: interaction) } else { plain }
+        else { StyleAdaptiveView { BUIPermissionForm(interaction: interaction) } plain: { plain } }
     }
 
     /// What it asks in the card's scroll area, a long command folded (#6605); Deny / Allow under it, always in view.
@@ -1948,7 +1950,7 @@ struct AgentPermissionForm: View {
 
     var body: some View {
         if interaction.usesOutboundPermissionForm { OutboundPermissionForm(interaction: interaction).id("\(interaction.uid)|\(interaction.createdAtWire ?? "")") }
-        else if AppStyle.current.usesBeautifulUI { BUIPermissionForm(interaction: interaction) } else { plain }
+        else { StyleAdaptiveView { BUIPermissionForm(interaction: interaction) } plain: { plain } }
     }
 
     /// The tool, the agent's reason and the command (folded when long, #6605) in the card's scroll area; Deny / Approve,
@@ -2184,8 +2186,12 @@ struct ScreenForm: View {
     var body: some View {
         if let held = interaction.heldMessage {
             HeldMessageForm(interaction: interaction, held: held) // its own card, in both styles (#25971)
-        } else if AppStyle.current.usesBeautifulUI { BUIScreenForm(interaction: interaction) } else {
-            plain.terminalCover($showTerminal, for: interaction)
+        } else {
+            StyleAdaptiveView {
+                BUIScreenForm(interaction: interaction)
+            } plain: {
+                plain.terminalCover($showTerminal, for: interaction)
+            }
         }
     }
 

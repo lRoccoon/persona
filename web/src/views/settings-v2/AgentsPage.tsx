@@ -12,6 +12,7 @@ import { agentDefaultView } from "../../lib/agent-default-view";
 import { agentOpenMode } from "../../lib/agent-open";
 import { setAgentDetails, useAgentDetails } from "../../lib/context-usage";
 import { setSidebarTerminals, useSidebarTerminals } from "../../lib/sidebar-terminals";
+import { setAlwaysShowSidebarAgents, useAlwaysShowSidebarAgents } from "../../lib/sidebar-agents-visibility";
 import { setShellEntry, useHomeShells, useShellEntrySetting } from "../../lib/shell-entry";
 import { setPutInTerminal, usePutInTerminalSetting } from "../../lib/put-in-terminal-pref";
 import { useStore } from "../../lib/store";
@@ -64,6 +65,7 @@ export function AgentsPage({ section, manager }: AgentsPageProps) {
 
 function AgentPreferencesCard() {
   const workBrowserReady = useStore((s) => s.features.includes("sessions_dimensions"));
+  const alwaysShowSidebarAgents = useAlwaysShowSidebarAgents();
   const sidebarTerminals = useSidebarTerminals();
   const homeShells = useHomeShells();
   const shellEntry = useShellEntrySetting();
@@ -86,8 +88,9 @@ function AgentPreferencesCard() {
     opensAsPage ||
     defaultViewNonDefault ||
     terminalModeNonDefault ||
+    alwaysShowSidebarAgents ||
     (!workBrowserReady && sidebarTerminals) ||
-    (homeShells && shellEntry === false) ||
+    (homeShells && shellEntry === true) ||
     (homeShells && putInTerminal === false) ||
     agentDetails === true ||
     board.enabled === true ||
@@ -104,6 +107,9 @@ function AgentPreferencesCard() {
       <AgentDefaultViewRow />
       <TerminalModeRow />
       <CompactRowHints.Provider value={false}>
+        <Row label={t("settings-agents.sidebar_agents_always_show")} hint={t("settings-agents.sidebar_agents_always_show_hint")} wrapHint wrapLabel anchor="sidebar-agents-always-show">
+          <Switch on={alwaysShowSidebarAgents} onChange={setAlwaysShowSidebarAgents} label={t("settings-agents.sidebar_agents_always_show")} />
+        </Row>
         {!workBrowserReady && (
           <Row label={t("settings-agents.sidebar_terminals")} hint={<>{t("settings.sidebar_terminals_hint")}{" "}{t("settings-agents.sidebar_terminals_off")}</>} wrapHint wrapLabel>
             <Switch on={sidebarTerminals} onChange={setSidebarTerminals} label={t("settings-agents.sidebar_terminals")} />

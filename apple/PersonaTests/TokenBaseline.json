@@ -1,4 +1,7 @@
 {
+  "Modules\/ScreenShare\/VNCPiPCard.swift" : {
+    "rawSymbol" : 1
+  },
   "Persona\/App\/PerfSignpost.swift" : {
     "fixedFrame" : 1
   },
@@ -8,12 +11,6 @@
   "Persona\/DesignSystem\/ThemedIcon.swift" : {
     "rawSymbol" : 2
   },
-  "Modules\/ScreenShare\/VNCPiPCard.swift" : {
-    "rawSymbol" : 1
-  },
-  "Persona\/Views\/Assistant\/AssistantProfileView.swift" : {
-    "padding" : 1
-  },
   "Persona\/Views\/Assistant\/AssistantSidebar.swift" : {
     "padding" : 1,
     "rawSymbol" : 2
@@ -22,8 +19,7 @@
     "rawSymbol" : 4
   },
   "Persona\/Views\/Chat\/ChatView.swift" : {
-    "animation" : 7,
-    "hstackSpacing" : 2,
+    "animation" : 5,
     "padding" : 1
   },
   "Persona\/Views\/Chat\/RenderedMarkdown.swift" : {

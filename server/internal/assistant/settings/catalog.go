@@ -1201,6 +1201,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "IANA time zone name used for routines and time display (for example Asia/Shanghai or UTC). Empty string restores automatic device sync.",
 			Value: "IANA time zone string or empty string",
 		},
+		OwnerAliasesKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_owner_aliases"),
+			About: "Names people call the user besides their name in manager.json (assistant.owner). Inbox triage takes a group " +
+				"message that names one of them as addressed to the user, and one that names anybody else as not; kb.owner " +
+				"returns them to extensions allowed to read knowledge. Replaces the whole list. Every change requires the " +
+				"user's own approval. Applies from the next Inbox round",
+			Value: `a list of names, for example ["Alex"]; [] clears it. No addresses, @handles or phone numbers`,
+		},
 		NextSuggestionsKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_next_suggestions"),
 			About: "Show AI-generated next-step reply suggestions at the end of assistant turns (default false).",

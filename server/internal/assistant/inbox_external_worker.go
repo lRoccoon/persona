@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
@@ -92,10 +93,8 @@ func (s *Service) externalTargetBriefs(ctx context.Context, config w.ExternalRou
 	if !needDirections {
 		return out, nil
 	}
-	b := &s.directions
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.directionsLocked(ctx) {
+	records, loaded := s.directions().All(ctx)
+	if !loaded {
 		return nil, errors.New("could not read external routing directions")
 	}
 	for _, m := range config.Lookup.Matches {
@@ -103,8 +102,8 @@ func (s *Service) externalTargetBriefs(ctx context.Context, config w.ExternalRou
 			continue
 		}
 		key := externalTarget{ID: m.TargetID, Kind: m.TargetKind}
-		if d := b.m[string(m.TargetID)]; d != nil && d.EndedAt == nil {
-			title := directionName(d, "", d.Project)
+		if d, known := records[string(m.TargetID)]; known && d.EndedAt == nil {
+			title := convpins.DirectionName(d.Name, "", d.Project)
 			if title == "" && d.Told != nil {
 				title = d.Told.Title
 			}

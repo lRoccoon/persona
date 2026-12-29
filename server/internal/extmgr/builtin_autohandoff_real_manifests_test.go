@@ -5,10 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/moduleslot"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/recordinghost"
 )
 
 // autohandoffMarketIDs are the same 15 published standard extensions as in
@@ -28,7 +29,7 @@ var autohandoffMarketIDs = []string{
 	"openai-speech",
 	"outbound-style",
 	"proposal-brief",
-	recordingExtensionID,
+	"recording",
 	"second-opinion",
 	"volc",
 	"web-publishing",
@@ -58,9 +59,7 @@ func realAutoHandoffHub(t *testing.T, id string, optIn bool) (h *Manager, old *e
 	t.Helper()
 	h, _, _ = marketHub(t)
 	h.SyncModules(moduleswitch.Set{})
-	if id == recordingExtensionID {
-		h.opts.RecordingRuntime = meetingbook.NewRecordingRuntime(true, meetingbook.WriterCandidate, nil)
-	}
+	h.opts.PackageContracts = []moduleslot.Contract{recordinghost.PackageContract("recording")}
 	store := &marketTestStore{extensionStore: newExtensionStore()}
 	h.store = store
 	h.opts.Store = store

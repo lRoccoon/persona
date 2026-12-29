@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -191,7 +192,7 @@ func TestDirectionEndpoints(t *testing.T) {
 	if cfg := s.settings(context.Background()); !slices.Equal(cfg.Leaders, []string{"side1"}) {
 		t.Fatalf("leaders after start: %q", cfg.Leaders)
 	}
-	if d := s.directionOf("side1"); d == nil || d.By != directionByUser || d.EndedAt != nil {
+	if d := s.directions().Of("side1"); d == nil || d.By != directionowner.ByUser || d.EndedAt != nil {
 		t.Fatalf("record after start: %+v", d)
 	}
 	if s.offerOf("side1") != nil {
@@ -248,7 +249,7 @@ func TestDirectionEndpoints(t *testing.T) {
 		t.Fatalf("leaders after end: %q", cfg.Leaders)
 	}
 	s.directionsSync(context.Background())
-	if d := s.directionOf("side1"); d == nil || d.EndedAt == nil || d.By != directionByUser {
+	if d := s.directions().Of("side1"); d == nil || d.EndedAt == nil || d.By != directionowner.ByUser {
 		t.Fatalf("record after end: %+v", d)
 	}
 	if code, out := doRoute(t, s, http.MethodPost, "/api/v1/assistant/directions/side1/end", "", ""); code != 200 || string(out["ended"]) != "false" {
@@ -258,7 +259,7 @@ func TestDirectionEndpoints(t *testing.T) {
 	if code, _ := doRoute(t, s, http.MethodPost, "/api/v1/assistant/directions/side1/make", "", ""); code != 200 {
 		t.Fatalf("make again: %d", code)
 	}
-	if d := s.directionOf("side1"); d == nil || d.EndedAt != nil {
+	if d := s.directions().Of("side1"); d == nil || d.EndedAt != nil {
 		t.Fatalf("record after make again: %+v", d)
 	}
 }
@@ -293,7 +294,7 @@ func TestDirectionMadeAgainKeepsItsName(t *testing.T) {
 	if code, _ := doRoute(t, s, http.MethodPost, "/api/v1/assistant/directions/side1/make", `{"title":"Infra"}`, ""); code != 200 {
 		t.Fatalf("make: %d", code)
 	}
-	if err := s.setDirectionName(context.Background(), "side1", "基建", directionByUser); err != nil {
+	if err := s.setDirectionName(context.Background(), "side1", "基建", directionowner.ByUser); err != nil {
 		t.Fatal(err)
 	}
 	doRoute(t, s, http.MethodPost, "/api/v1/assistant/directions/side1/end", "", "")
@@ -302,7 +303,7 @@ func TestDirectionMadeAgainKeepsItsName(t *testing.T) {
 	if code != 200 || !strings.Contains(string(out["leader"]), `"name":"基建"`) {
 		t.Fatalf("made again: %d %s", code, out["leader"])
 	}
-	if d := s.directionOf("side1"); d == nil || d.Name != "基建" || d.EndedAt != nil {
+	if d := s.directions().Of("side1"); d == nil || d.Name != "基建" || d.EndedAt != nil {
 		t.Fatalf("record: %+v", d)
 	}
 }

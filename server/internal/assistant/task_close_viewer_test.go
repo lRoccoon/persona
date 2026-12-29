@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -160,9 +161,7 @@ func TestBackgroundAcceptWithViewerProtectsOwnerActivity(t *testing.T) {
 				s.UserSpoke(ctx, SessionRef{MachineID: agent.MachineID, SessionID: agent.SessionID})
 			case "pending interaction":
 				ix := proto.Interaction{ID: "question", MachineID: agent.MachineID, SessionID: agent.SessionID, Kind: proto.IxQuestion}
-				s.fleet.mu.Lock()
-				s.ixMapLocked()[ix.ID] = &pending{ix: ix}
-				s.fleet.mu.Unlock()
+				pendCard(s, cardbooktest.Card{Ix: ix})
 			case "owner wait":
 				if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
 					v.Waits = &OwnerWait{At: time.Now(), Reason: "Waiting for the owner"}
@@ -194,9 +193,7 @@ func TestBackgroundAcceptHoldsAliasedOfflineInteraction(t *testing.T) {
 	s.devs = logicalTestDevices(&aliasDevs{fleetDevs: newFleetDevs(), alias: map[string]string{"old-box": "box"}}, s)
 	todo := Todo{ID: "todo", Agents: []TodoAgent{{MachineID: "box", SessionID: "worker"}}}
 	ix := proto.Interaction{ID: "question", MachineID: "old-box", SessionID: "worker", Kind: proto.IxQuestion}
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[ix.ID] = &pending{ix: ix}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix})
 	if _, ok := s.logicalHistory().NodeSessionNoDB("box", "worker"); ok {
 		t.Fatal("the offline worker unexpectedly has live state")
 	}

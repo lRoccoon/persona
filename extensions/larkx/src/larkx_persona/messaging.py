@@ -132,13 +132,25 @@ def send(c, chat, params, data=None):
         raise Problem()
     if params.get("expect_user") and params["expect_user"] != c._account_id:
         raise Problem(409, "account_changed")
-    if any(params.get(k) for k in ("thread", "mode", "prepared", "mentions")):
+    if any(params.get(k) for k in ("mode", "prepared", "mentions")):
         raise Problem(501, "unsupported")
+    thread = False
+    if data is None:
+        if params.get("thread"):
+            raise Problem(501, "unsupported")
+    elif params.get("thread"):
+        value = params["thread"].lower()
+        if value in ("1", "true"):
+            thread = True
+        elif value not in ("0", "false"):
+            raise Problem()
     parent = params.get("reply_to") or None
     if parent:
         target = c._same_chat_message(chat, parent)
-        if data is not None or not target or target["type"] == "SYSTEM" or target["id"] != parent:
+        if not target or target["type"] == "SYSTEM" or target["id"] != parent:
             raise Problem()
+    elif thread:
+        raise Problem()
     text = params.get("text")
     if data is None and (not isinstance(text, str) or not text.strip() or len(text) > 4000 or "\0" in text):
         raise Problem()
@@ -155,7 +167,10 @@ def send(c, chat, params, data=None):
         return {"message_id": saved["id"]}
     try:
         if item:
-            mid = c.backend.send_media(chat, c.backend.upload(item), None)
+            uploaded = c.backend.upload(item)
+            # Attachments quote the target in the main chat stream unless thread=true puts them in its thread.
+            mid = (c.backend.send_media(chat, uploaded, parent, reply_in_thread=thread)
+                   if parent else c.backend.send_media(chat, uploaded, None))
         else:
             mid = c.backend.send(chat, text, parent, reply_in_thread=False, plain_reply_to=parent)
     except Exception:

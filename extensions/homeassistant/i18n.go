@@ -669,6 +669,18 @@ var enTexts = &uiTexts{
 	},
 }
 
+func streamLinkTitle(locale string) string {
+	language, _, _ := strings.Cut(strings.ReplaceAll(strings.TrimSpace(locale), "_", "-"), "-")
+	switch strings.ToLower(language) {
+	case "", "zh":
+		return "查看实时画面"
+	case "ja":
+		return "ライブ映像を見る"
+	default:
+		return "Watch live"
+	}
+}
+
 func textsFor(locale string) *uiTexts {
 	l := strings.ToLower(strings.TrimSpace(locale))
 	if l == "" || l == "zh" || strings.HasPrefix(l, "zh-") || strings.HasPrefix(l, "zh_") {

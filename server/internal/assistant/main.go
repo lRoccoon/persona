@@ -696,7 +696,7 @@ func (s *Service) usageOwners(ctx context.Context, sessions map[string][]string)
 		return nil, err
 	}
 	for key := range special {
-		if d := s.directionOf(key[1]); d != nil && d.Outside != nil {
+		if d := s.directions().Of(key[1]); d != nil && d.Outside != nil {
 			delete(special, key) // registered for workers, no leader conversation
 		}
 	}

@@ -52,34 +52,18 @@ type StandingResolverFunc func(ctx context.Context) string
 
 type caller struct{ machine, session string }
 
-// standingSlot keys the independent last-good standing section by (machine, visibility scope).
-// Conversations sharing the exact same (role, scene, visibility scope) share the latest successful
-// standing list; different visibility scopes (e.g. main vs ordinary space vs Feishu topic) never
-// share a slot. Unscoped/isolated callers fall back to a per-session slot.
-type standingSlot struct{ machine, scope string }
-
-func slotFor(who caller, scope string) standingSlot {
-	if scope != "" {
-		return standingSlot{machine: who.machine, scope: "scope:" + scope}
-	}
-	return standingSlot{machine: who.machine, scope: "session:" + who.session}
-}
-
 type answer struct {
 	result          assistantwire.ContextResult
 	standingSection string
-	standingScope   string
 	asked           time.Time
 }
 
-// Book keeps each conversation's last answer, scope-shared independent last-good standing sections
-// (immune to standInFor; cleared only on a confirmed healthy empty read for that scope or isolated denial),
-// and reads that outlived their message. The zero value is ready.
+// Book keeps each conversation's last answer and reads that outlived their message.
+// The zero value is ready.
 type Book struct {
-	mu       sync.Mutex
-	last     map[caller]answer
-	late     map[caller]*reading
-	standing map[standingSlot]string
+	mu   sync.Mutex
+	last map[caller]answer
+	late map[caller]*reading
 }
 
 // Answer runs read for one request of machine and answers within the budget. An ack, and the recovery a compaction hook
@@ -95,10 +79,9 @@ func (b *Book) Answer(ctx context.Context, machine string, params json.RawMessag
 	if late := b.late[who]; late != nil {
 		// The last message's read is still stuck: another one would wait behind it and take a connection more.
 		a, ok := b.lastLocked(who)
-		cachedStanding := b.standing[slotFor(who, a.standingScope)]
 		b.mu.Unlock()
 		resolver, mayStandIn := late.standInAuth()
-		return b.buildStandIn(ctx, who, a, ok, cachedStanding, resolver, mayStandIn), true, nil
+		return buildStandIn(ctx, a, ok, resolver, mayStandIn), true, nil
 	}
 	wait := waitAlone
 	if _, ok := b.lastLocked(who); ok {
@@ -134,10 +117,9 @@ func (b *Book) Answer(ctx context.Context, machine string, params json.RawMessag
 	}
 	b.late[who] = r
 	a, ok := b.lastLocked(who)
-	cachedStanding := b.standing[slotFor(who, a.standingScope)]
 	b.mu.Unlock()
 	resolver, mayStandIn := r.standInAuth()
-	out := b.buildStandIn(ctx, who, a, ok, cachedStanding, resolver, mayStandIn)
+	out := buildStandIn(ctx, a, ok, resolver, mayStandIn)
 	r.leave()
 	if err := ctx.Err(); err != nil {
 		return nil, true, err
@@ -149,7 +131,7 @@ func (b *Book) Answer(ctx context.Context, machine string, params json.RawMessag
 // finish files what read r came to: a context to stand in later, or anything else (a refusal, a guest's empty answer, a
 // failure), after which what the conversation had before no longer stands in.
 func (b *Book) finish(who caller, r *reading, work context.Context, logf func(string, ...any)) {
-	standingSec, standingScope, confirmedEmpty, recorded := memrecall.ReadStandingOutcome(work)
+	standingSec, _, _, _ := memrecall.ReadStandingOutcome(work)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r.finished = true
@@ -163,15 +145,6 @@ func (b *Book) finish(who caller, r *reading, work context.Context, logf func(st
 	res, ok := r.out.(assistantwire.ContextResult)
 	if !ok || r.err != nil || res.Text == "" {
 		delete(b.last, who)
-		// Never clear a shared scope slot just because one caller became a guest or errored;
-		// only clear an isolated per-session slot or an explicit confirmed-empty scope read.
-		if standingScope == "" {
-			if !ok || res.Text == "" || (recorded && confirmedEmpty) {
-				delete(b.standing, slotFor(who, ""))
-			}
-		} else if recorded && confirmedEmpty && ok && r.err == nil {
-			delete(b.standing, slotFor(who, standingScope))
-		}
 		return
 	}
 	for k, a := range b.last { // conversations nobody writes to any more
@@ -188,19 +161,9 @@ func (b *Book) finish(who caller, r *reading, work context.Context, logf func(st
 	if r.turnOnly != "" {
 		res.Text = strings.ReplaceAll(res.Text, r.turnOnly, "")
 	}
-	slot := slotFor(who, standingScope)
-	if standingSec != "" {
-		if b.standing == nil {
-			b.standing = map[standingSlot]string{}
-		}
-		b.standing[slot] = standingSec
-	} else if recorded && confirmedEmpty {
-		delete(b.standing, slot)
-	}
 	b.last[who] = answer{
 		result:          res,
 		standingSection: standingSec,
-		standingScope:   standingScope,
 		asked:           r.asked,
 	}
 }
@@ -210,12 +173,12 @@ func (b *Book) lastLocked(who caller) (answer, bool) {
 	return a, ok && time.Since(a.asked) <= standInFor
 }
 
-// buildStandIn prepares the stand-in context outside b.mu so any live standing resolver can run
-// without lock contention. It brings the snapshot's timestamp up to now, prefers the live-filtered
-// standing section whenever available (falling back to the same visibility scope's last confirmed
-// standing list only when live resolution returns unconfirmed empty or times out), and strips any
-// entries that were revoked, disabled, marked wrong, or disallowed by privacy/scope rules.
-func (b *Book) buildStandIn(ctx context.Context, who caller, a answer, ok bool, cachedStanding string, resolver StandingResolverFunc, mayStandIn bool) assistantwire.ContextResult {
+// buildStandIn prepares the stand-in context outside Book.mu so any live standing resolver can run
+// without lock contention. It brings the snapshot's timestamp up to now. Standing memory is included
+// only when this round's live resolution confirms a non-empty section; whenever current permission
+// cannot be confirmed (no resolver, timeout, cancellation, resolver failure, or unconfirmed empty),
+// the old snapshot's standing section is stripped while the rest of the snapshot stays unchanged.
+func buildStandIn(ctx context.Context, a answer, ok bool, resolver StandingResolverFunc, mayStandIn bool) assistantwire.ContextResult {
 	if !ok || !mayStandIn {
 		return assistantwire.ContextResult{}
 	}
@@ -223,35 +186,10 @@ func (b *Book) buildStandIn(ctx context.Context, who caller, a answer, ok bool, 
 	if !ok {
 		return assistantwire.ContextResult{}
 	}
-	desiredStanding := cachedStanding
+	desiredStanding := ""
 	if resolver != nil {
-		if liveSec, liveScope, confirmedEmpty, resolved := resolveStandingBounded(ctx, resolver); resolved {
-			scope := liveScope
-			if scope == "" && !confirmedEmpty {
-				scope = a.standingScope
-			}
-			slot := slotFor(who, scope)
-			b.mu.Lock()
-			switch {
-			case liveSec != "":
-				if b.standing == nil {
-					b.standing = map[standingSlot]string{}
-				}
-				b.standing[slot] = liveSec
-				desiredStanding = liveSec
-			case confirmedEmpty:
-				if scope != "" {
-					delete(b.standing, slot)
-				} else {
-					delete(b.standing, slotFor(who, ""))
-				}
-				desiredStanding = ""
-			default:
-				// Unconfirmed empty (e.g. extension timeout): use the same visibility scope's latest
-				// successful standing list (never borrowing from any other visibility scope).
-				desiredStanding = b.standing[slot]
-			}
-			b.mu.Unlock()
+		if liveSec, _, _, resolved := resolveStandingBounded(ctx, resolver); resolved {
+			desiredStanding = liveSec
 		}
 	}
 	text = replaceStandingSection(text, a.standingSection, desiredStanding)
@@ -263,19 +201,29 @@ func resolveStandingBounded(ctx context.Context, resolver StandingResolverFunc) 
 		section        string
 		scope          string
 		confirmedEmpty bool
+		resolved       bool
 	}
 	resCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), standingResolveWait)
 	ch := make(chan outcome, 1)
 	go func() {
 		defer cancel()
-		sec, sc, confirmed := memrecall.ResolveStanding(resCtx, resolver)
-		ch <- outcome{section: sec, scope: sc, confirmedEmpty: confirmed}
+		out := outcome{}
+		func() {
+			defer func() {
+				if recover() != nil {
+					out = outcome{}
+				}
+			}()
+			sec, sc, confirmed := memrecall.ResolveStanding(resCtx, resolver)
+			out = outcome{section: sec, scope: sc, confirmedEmpty: confirmed, resolved: true}
+		}()
+		ch <- out
 	}()
 	timer := time.NewTimer(standingResolveWait)
 	defer timer.Stop()
 	select {
 	case out := <-ch:
-		return out.section, out.scope, out.confirmedEmpty, true
+		return out.section, out.scope, out.confirmedEmpty, out.resolved
 	case <-timer.C:
 		cancel()
 		return "", "", false, false

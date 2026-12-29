@@ -5,12 +5,14 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -90,15 +92,7 @@ func TestOwnerReplyWhileBatchIsAnnouncedWakesOriginalTool(t *testing.T) {
 		if paused.Load() {
 			return
 		}
-		s.fleet.mu.Lock()
-		published := false
-		for _, p := range s.fleet.interactions {
-			if p.ix.ToolName == ownerActionBatchTool {
-				published = true
-				break
-			}
-		}
-		s.fleet.mu.Unlock()
+		published := slices.ContainsFunc(s.fleet.cards.Views(), func(v fleetstate.ActiveCardView) bool { return v.Ix().ToolName == ownerActionBatchTool })
 		if published && paused.CompareAndSwap(false, true) {
 			close(projecting)
 			<-resume

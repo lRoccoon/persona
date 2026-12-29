@@ -27,6 +27,7 @@ type app struct {
 	receipts *writeStore
 	lastOK   time.Time
 	lastErr  error
+	now      func() time.Time
 }
 
 type hubNotifier interface{ Invalidate(string) error }
@@ -202,10 +203,11 @@ func (a *app) status() map[string]any {
 		out["error"] = clipText(a.client.redact(a.client.err.Error()), 200)
 	}
 	if a.lastErr != nil {
-		msg := a.lastErr.Error()
+		token := ""
 		if a.client != nil {
-			msg = a.client.redact(msg)
+			token = a.client.token
 		}
+		msg := redactSensitiveText(a.lastErr.Error(), token)
 		out["error"] = clipText(msg, 200)
 		switch {
 		case errors.Is(a.lastErr, errToken):
@@ -277,7 +279,11 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "actions.list":
 		return map[string]any{"tools": actionTools}, nil
 	case "actions.describe":
-		return describeAction(in.Name, in.Args)
+		token := ""
+		if c, _, _ := a.deps(); c != nil {
+			token = c.token
+		}
+		return describeActionWithToken(in.Name, in.Args, token)
 	case "actions.do":
 		if err := validRequestID(in.RequestID); err != nil {
 			return nil, err

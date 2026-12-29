@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -318,7 +319,7 @@ func TestHandoffApprovedOnTheCardStartsWithATicket(t *testing.T) {
 	if w := r.post(ix.ID, `{"allow":true}`, nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), proto.CodeSecretHandoffElsewhere) {
 		t.Fatalf("an approval without the hub's word: %d %s", w.Code, w.Body)
 	}
-	if err := r.s.resolve(ix.ID, proto.Resolution{Allow: new(true)}); !errors.Is(err, errHandoffElsewhere) {
+	if err := r.s.resolve(ix.ID, proto.Resolution{Allow: new(true)}); !errors.Is(err, cardbook.ErrHandoffElsewhere) {
 		t.Fatalf("a channel's approval: %v", err)
 	}
 	if _, ok := r.s.pendingIx(ix.ID); !ok {

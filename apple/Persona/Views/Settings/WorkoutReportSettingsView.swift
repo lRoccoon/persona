@@ -34,6 +34,16 @@ struct WorkoutReportSettingsView: View {
             Section {
                 Text("Reports contain measurement cards, heart-rate and pace charts when data is available, a comparison with your recent workouts of the same kind, and a brief summary. Health read permissions are managed in iOS Settings; an empty result can also mean access was not granted.")
             }
+            let rejectedReports = reports.rejectedReports(for: model)
+            if !rejectedReports.isEmpty {
+                Section {
+                    Text(String(localized: "\(rejectedReports.count) workout reports couldn't be accepted by this hub and stay on this device."))
+                        .foregroundStyle(Theme.caution)
+                        .accessibilityIdentifier("workout-reports-rejected-count")
+                } footer: {
+                    Text("They won't be sent again automatically. Later workouts are still uploaded.")
+                }
+            }
             if let error = reports.error(for: model) {
                 Section { Text(error).foregroundStyle(Theme.caution) }
             }

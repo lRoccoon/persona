@@ -121,3 +121,34 @@ test('pinning a grouped resident chat atomically strips its sidebar group tag an
   assert.deepEqual(s.client.conversations[2].readData().tags,['keep']);
 });
 
+test('archive, pinConversation, and unpinConversation honor optional extraAdmit before and during dispatch',async()=>{
+  const s=await setup(()=>({ok:true}));
+  const archivedFlags=[];
+  s.client.setConversationArchived=(m,sid,val)=>archivedFlags.push([m,sid,val]);
+  const ordinary=s.target(2);
+  const pinned=s.target(3);
+
+  // Refused pre-write: zero network calls, zero optimistic hidden/setConversationArchived side effects.
+  assert.equal(await s.model.archive(ordinary,()=>false),undefined);
+  assert.equal(await s.model.pinConversation(ordinary,()=>false),false);
+  assert.equal(await s.model.unpinConversation(pinned,()=>false),false);
+  assert.equal(s.calls.length,0);
+  assert.deepEqual(s.model.hidden,[]);
+  assert.deepEqual(archivedFlags,[]);
+
+  // Dynamic fence turning false right before transport admission (e.g. optimistic unpin or overlay close).
+  let checks=0;
+  const allowFirstThenDeny=()=>++checks<=2;
+  const refusedDuringTransport=await s.model.archive(ordinary,allowFirstThenDeny);
+  assert.equal(refusedDuringTransport,undefined);
+  assert.equal(s.calls.length,0);
+  assert.deepEqual(s.model.hidden,[]);
+  assert.deepEqual(archivedFlags,[['studio','inbox-item',true],['studio','inbox-item',false]]);
+
+  // Passing extraAdmit=true succeeds normally and forwards through pin/unpin/archive.
+  assert.equal(await s.model.pinConversation(ordinary,()=>true),true);
+  assert.equal(await s.model.unpinConversation(ordinary,()=>true),true);
+  assert.ok(await s.model.archive(ordinary,()=>true));
+  assert.equal(s.calls.length,3);
+});
+

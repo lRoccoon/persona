@@ -379,7 +379,8 @@ function buildDeviceState(
     avatarId: look.avatarId,
     composerGlow: look.composerGlow,
     alerts: model.alerts,
-    sshEnabled
+    sshEnabled,
+    phoneChatsEnabled: look.phoneChatsEnabled
   };
 }
 
@@ -1636,6 +1637,30 @@ export struct SettingsV2Home {
               })
             }
           } else if (this.templateStore.shortSettings && !this.modifiedOnly) {
+            if (this.look.phoneChatsEnabled && this.elevated && this.model.profile.id && !this.model.demo) {
+              ListItem() {
+                Column() {
+                  this.categoryRow({
+                    id: 'labs',
+                    group: 'system',
+                    titleKey: 'settings_v2_cat_labs',
+                    hintKey: 'settings_v2_hint_labs',
+                    assistantScoped: false
+                  }, true)
+                }
+                .width('100%')
+                .clip(true)
+                .backgroundColor(Colors.card(this.elevated))
+                .borderRadius(PhoneStyle.cardRadius)
+                .border({
+                  width: PhoneStyle.surfaceEdgeWidth(0.5),
+                  color: PhoneStyle.cardBorder(this.env.dark),
+                  radius: PhoneStyle.cardRadius
+                })
+                .shadow(PhoneStyle.cardElevation(this.env.dark))
+              }
+              .id('settings_v2.phone_chats.labs_direct')
+            }
             ListItem() {
               Column() {
                 PersonaSectionLabel({ text: tr('agent_console_common_settings') })

@@ -96,6 +96,31 @@ func TestHubDeletedNotes(t *testing.T) {
 	}
 }
 
+func TestHubSessionHidden(t *testing.T) {
+	c, _ := newPrefs(t, nil)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	before, after := at.Add(-time.Hour), at.Add(time.Hour)
+	c.SetHubDeleted(assistantwire.DeletedSessions{Sessions: []assistantwire.DeletedSession{
+		{MachineID: "mac", SessionID: "s-del", DeletedAt: at},
+	}})
+
+	if c.HubSessionHidden("", "s-del", proto.Session{}, false) || c.HubSessionHidden("mac", "", proto.Session{}, false) {
+		t.Fatal("empty machine or session must not be hidden")
+	}
+	if !c.HubSessionHidden("mac", "s-del", proto.Session{}, false) {
+		t.Fatal("unlisted deleted session must be hidden")
+	}
+	if c.HubSessionHidden("mac", "s-other", proto.Session{}, false) {
+		t.Fatal("unlisted non-deleted session must stay visible")
+	}
+	if !c.HubSessionHidden("mac", "s-del", proto.Session{SessionID: "s-del", Status: proto.StatusDone, UpdatedAt: before}, true) {
+		t.Fatal("listed session older than deletion must be hidden")
+	}
+	if c.HubSessionHidden("mac", "s-del", proto.Session{SessionID: "s-del", Status: proto.StatusDone, UpdatedAt: after}, true) {
+		t.Fatal("listed session revived with newer activity must stay visible")
+	}
+}
+
 func TestAssistantConversationPointLookup(t *testing.T) {
 	c, _ := newPrefs(t, nil)
 	ctx := context.Background()

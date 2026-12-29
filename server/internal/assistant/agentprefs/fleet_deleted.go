@@ -60,6 +60,24 @@ func (c *Component) SessionHiddenByHubDeletion(machine string, row proto.Session
 	return len(del) > 0 && proto.SessionHiddenByDeletion(row, del)
 }
 
+// HubSessionHidden reports whether machine/sid is currently hidden by a hub sessions.deleted note.
+// When listed is true, row's own activity determines whether newer updates revived it; when absent,
+// any stored deletion note hides it until newer live activity arrives.
+func (c *Component) HubSessionHidden(machine, sid string, row proto.Session, listed bool) bool {
+	if machine == "" || sid == "" {
+		return false
+	}
+	del := c.hubDeletedAt(machine)
+	if len(del) == 0 {
+		return false
+	}
+	if listed {
+		return proto.SessionHiddenByDeletion(row, del)
+	}
+	_, ok := del[sid]
+	return ok
+}
+
 // WithoutHubDeleted returns list with any rows currently hidden by hub deletion notes removed.
 // Returns list itself without allocation when nothing is hidden.
 func (c *Component) WithoutHubDeleted(machine string, list []proto.Session) []proto.Session {

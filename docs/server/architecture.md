@@ -1953,22 +1953,24 @@ stop ([Control-plane evolution](../architecture/control-plane-evolution.md), "Do
   values: the rows' timeout and the waiting window, whether the manager holds a card live, whether a card has a journal
   entry and that entry's end, a card's end in the history, whether the hub keeps prepared cards' settings and their
   apply and discard (so `BusHub` keeps those methods unexported), and the executors of the families whose code is the
-  root's, so neither the fleet's book, the journal's entries nor `RepositoryBinding` is in its signatures. The fleet's
-  pending cards stay the root's: the wire file moves a card's deadline, rehydrates a restored card and checks the
-  journal's live waiting card under the fleet's lock, and the component decides. So do the families whose code is the
-  root's: a repository's binding, a change to one of the assistant's own settings, and the message send, whose input and
+  root's, so neither the fleet's book, the journal's entries nor `RepositoryBinding` is in its signatures. The
+  pending cards are `cardbook`'s, which the flows call directly (`ResolvePort.Cards`). The families whose code is the
+  root's stay there: a repository's binding, a change to one of the assistant's own settings, and the message send, whose input and
   meta records, builder and executor stay beside the outbound sender, because `outbound_messages.go` builds the same
   records for its live card and the component would export them as records with exported fields. `settings_tool.go`
   compiles unchanged through a one-line forwarder. The root's restart tests run the durable cards through a whole
   `Service` and stay in the root, unchanged; the component's own tests run on a `platformtest.FakeBase` with an
   in-memory `prepared_approvals` store.
-- **The active cards** are still the root's (`fleetBook.interactions`, #42495): this is a transitional state, and only
-  their reads are narrowed. Code outside the card files reads copies, `cardView`, `sessionCardViews` and
-  `activeCardViews` (`fleet_ix.go`, projected to `fleetstate.ActiveCardView`), or asks the fleet book a question; no
-  reader gets a live card or the map. What decides a claim, an answer right, a wait's identity or a handover, every
-  write, and the list publishing keep their own section under `fleet.mu`. Each function that touches the map is listed
-  by name in `server/internal/archguard/testdata/card_access.txt`, which only shrinks (`TestCardAccessOnlyShrinks`).
-  The schedule names a wait itself (`schedule.WaitKey`) from facts the fleet book reads at one moment
+- **The active cards** are `assistant/conversation/cardbook`: the table, its lock and everything decided under it, the
+  approvals' process-local state and the escalations with them. Registering, claiming, handing over, answering,
+  withdrawing, expiring, ending and restoring a card are each one operation of `cardbook.Book`, which checks, changes,
+  saves and puts back within one hold of the lock. A `*cardbook.Card` names one occurrence and has no readable field; a
+  newer card under the same ID is another one. Reads return copies (`View`, `Views`, `ViewsOn`, `ViewsOf`). The lock comes
+  after the relay queues' and before the session list's (`fleet.mu`) or `screencard.Book`'s, and is never taken while
+  either is held. A decision that needs a session's state reads it through `cardbook.Sessions` with both held. Who a card
+  waits with is decided by `assistant/conversation/cardroute`, which only `cardbook` calls. No root function reaches the
+  table, so `server/internal/archguard/testdata/card_access.txt` is empty (`TestCardAccessOnlyShrinks`).
+  The schedule names a wait itself (`schedule.WaitKey`) from facts read at one moment
   (`schedule.CardWaits`), and asks the questions' own book for a conversation's own question
   (`schedule.OwnQuestions`): the two keep different cards and match machines differently, so they are not one count.
 - **The Inbox's chat visibility boundary on tool calls** is `assistant/inboxvisibility` (#7891): which source a chat

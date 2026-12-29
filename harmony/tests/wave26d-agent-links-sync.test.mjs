@@ -723,21 +723,21 @@ test('Track 6: SidebarNavigation partial PUT, validation bounds, merge preservat
   assert.equal(merged.start, 'inbox');
   assert.equal(Object.hasOwn(merged, 'hidden'), false);
 
-  // arrangeHarmonyNavigationPages requires explicit sidebar_enabled for built-in pages (including settings)
+  // arrangeHarmonyNavigationPages requires explicit sidebar_enabled for all pages (built-in including settings, and extension p:*)
   const arrangedDefault = sidebarNav.arrangeHarmonyNavigationPages(
-    ['inbox', 'todo', 'health', 'settings'],
-    { order: ['health', 'inbox'], shown: ['inbox'], hidden: ['health'] },
+    ['inbox', 'todo', 'health', 'settings', 'p:markets/watchlist'],
+    { order: ['health', 'inbox', 'p:markets/watchlist'], shown: ['inbox', 'p:markets/watchlist'], hidden: ['health'] },
     new Set()
   );
   assert.deepEqual(arrangedDefault.shownSpaces, []);
   const arranged = sidebarNav.arrangeHarmonyNavigationPages(
-    ['inbox', 'todo', 'health', 'settings'],
-    { order: ['health', 'inbox'], shown: [], hidden: ['health', 'settings'] },
+    ['inbox', 'todo', 'health', 'settings', 'p:markets/watchlist'],
+    { order: ['health', 'inbox', 'p:markets/watchlist'], shown: [], hidden: ['health', 'settings'] },
     new Set(),
     [],
-    ['inbox', 'todos', 'health', 'settings']
+    ['inbox', 'todos', 'health', 'settings', 'p:markets/watchlist']
   );
-  assert.deepEqual(arranged.shownSpaces, ['todo', 'inbox']);
+  assert.deepEqual(arranged.shownSpaces, ['todo', 'inbox', 'p:markets/watchlist']);
   assert.deepEqual(arranged.hiddenSpaces, ['health', 'settings']);
 
   // ClientModel 403 rollback test
@@ -870,12 +870,16 @@ test('sidebar recovery and opt-in enable/disable are single authorized PATCHes, 
   assert.equal(await model.setSidebarOmitted('settings', false), true);
   assert.equal(await model.setSidebarOmitted('settings', true), true);
   assert.deepEqual(model.sidebarOmitted(), ['settings']);
-  // On v2 hubs, toggling built-in pages (including settings) routes through enable_page/disable_page and clears omission on enable.
+  // On v2 hubs, toggling any page (built-in including settings, and extension p:*) routes through enable_page/disable_page and clears omission on enable.
   model.features = ['navigation_sidebar_visibility_v1', 'navigation_sidebar_visibility_v2'];
   assert.equal(await model.setSidebarOmitted('settings', false), true);
   assert.deepEqual(model.sidebarEnabled(), ['settings']);
   assert.deepEqual(model.sidebarOmitted(), []);
   assert.equal(await model.setSidebarOmitted('settings', true), true);
+  assert.deepEqual(model.sidebarEnabled(), []);
+  assert.equal(await model.setSidebarOmitted('p:markets/watchlist', false), true);
+  assert.deepEqual(model.sidebarEnabled(), ['p:markets/watchlist']);
+  assert.equal(await model.setSidebarOmitted('p:markets/watchlist', true), true);
   assert.deepEqual(model.sidebarEnabled(), []);
   assert.equal(await model.setSidebarEnabled('knowledge', true), true);
   assert.deepEqual(model.sidebarEnabled(), ['kb']);
@@ -888,13 +892,16 @@ test('sidebar recovery and opt-in enable/disable are single authorized PATCHes, 
     { path: '/api/v1/navigation', method: 'PATCH', body: { op: 'enable_page', page: 'settings' } },
     { path: '/api/v1/navigation', method: 'PATCH', body: { op: 'restore_page', page: 'settings' } },
     { path: '/api/v1/navigation', method: 'PATCH', body: { op: 'disable_page', page: 'settings' } },
+    { path: '/api/v1/navigation', method: 'PATCH', body: { op: 'enable_page', page: 'p:markets/watchlist' } },
+    { path: '/api/v1/navigation', method: 'PATCH', body: { op: 'disable_page', page: 'p:markets/watchlist' } },
+    { path: '/api/v1/navigation', method: 'PATCH', body: { op: 'omit_page', page: 'p:markets/watchlist' } },
     { path: '/api/v1/navigation', method: 'PATCH', body: { op: 'enable_page', page: 'kb' } },
     { path: '/api/v1/navigation', method: 'PUT', body: { sidebar_enabled: [], sidebar_omitted: [] } }
   ]);
   assert.deepEqual(JSON.parse(model.sidebarConfig).pages, pages);
   assert.equal(model.startPageKey, 'kb');
   await model.saveNavigationPatch({ start: 'inbox' });
-  assert.deepEqual(writes[7].body, { start: 'inbox' });
+  assert.deepEqual(writes[10].body, { start: 'inbox' });
 });
 
 test('sidebar PATCH keeps the latest push, rejects stale owners and exposes failed saves without replay', async () => {

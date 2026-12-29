@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -31,15 +32,16 @@ func (n *Node) legacyBuiltinCall(ctx context.Context, name string, params json.R
 	if id == "" {
 		return nil, fmt.Errorf("unknown method %s", name)
 	}
-	// A leased package takes precedence for old and current callers alike.
-	if builtinHandoffs[id] {
-		if ph := n.pluginHostIfAny(); ph != nil {
+	// A leased package takes precedence for old and current callers alike. The host is looked up without
+	// creating one: a node that never handled plugin.node.* keeps the built-in reader only.
+	if program.CanHandoff(id) {
+		if ph := program.Lookup(n.dir); ph != nil {
 			call := proto.PluginNodeCall{
 				ID:     proto.PluginNodeExtensionID(id),
 				Method: method,
 				Params: proto.PluginNodeCallParams(params),
 			}
-			if out, ok, err := ph.callHandoff(ctx, call); ok {
+			if out, ok, err := ph.CallHandoff(ctx, call); ok {
 				return out, err
 			}
 		}

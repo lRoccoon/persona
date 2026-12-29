@@ -371,11 +371,7 @@ func (s *Service) notifyInteractionAt(ix proto.Interaction, machine string, cove
 
 // notifyInteractionWithEscalation records the push so reminders retain the occurrence and escalation metadata.
 func (s *Service) notifyInteractionWithEscalation(ix proto.Interaction, machine string, covered, escalated bool, level, key, whyOwner string) {
-	s.fleet.mu.Lock()
-	if p := s.fleet.interactions[ix.ID]; p != nil && p.ix.CreatedAt.Equal(ix.CreatedAt) {
-		p.pushed = true
-	}
-	s.fleet.mu.Unlock()
+	s.fleet.cards.NotePushed(ix)
 	src := s.inputCardSourceWithWhy(ix, escalated, whyOwner) // a level, key, whyOwner or persisted escalation: ask_route rang it (card_layers.go)
 	if level == "" {
 		level = cardPushLevel(ix)

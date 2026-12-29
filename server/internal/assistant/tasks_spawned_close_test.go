@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -166,9 +167,7 @@ func TestSpawnedSessionReuseWorkDoneAndTerminalSetting(t *testing.T) {
 		c := startupBlockedAgent()
 		c.SessionID, c.PendingInteractions = sid, 1
 		f.setSessions("box", c)
-		s.fleet.mu.Lock()
-		s.ixMapLocked()["card-spawn-screen"] = &pending{ix: proto.Interaction{ID: "card-spawn-screen", MachineID: "box", SessionID: sid, Kind: proto.IxScreen}}
-		s.fleet.mu.Unlock()
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "card-spawn-screen", MachineID: "box", SessionID: sid, Kind: proto.IxScreen}})
 		s.closeDoneSpawnedAgents(ctx, taskCloseRefused{}, doneSeen{})
 		if calls := taskCloseCalls(f); len(calls) != 1 || calls[0].Method != deviceSessionStop || len(s.pendingInteractions()) != 0 {
 			t.Fatalf("startup-blocked spawned calls=%v cards=%v", calls, s.pendingInteractions())

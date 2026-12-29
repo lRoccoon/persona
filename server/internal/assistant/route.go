@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -85,7 +86,7 @@ func (s *Service) routeLeaders(ctx context.Context) []routeLeader {
 	cfg := s.settings(ctx)
 	titles, _ := s.titles.Snapshot()
 	return convpins.FilterRouteLeaders(cfg.Leaders, cfg.Main, func(id string) (bool, bool, routeLeader) {
-		d, _, loaded := s.directionSnapshot(ctx, id)
+		d, _, loaded := s.directions().Snapshot(ctx, id)
 		return loaded, d.Outside != nil, routeLeader{ID: id, Title: titles[id].Title(), Project: d.Project}
 	})
 }
@@ -180,10 +181,12 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 			}
 		}
 	}
-	view, previouslyEndedAt, err := s.recordPromotedDirection(ctx, id, machine, project, title)
+	record, previouslyEndedAt, err := s.directions().Promote(ctx, id, machine, project, title)
 	if err != nil {
 		return nil, err
 	}
+	view := leaderView{By: record.By, At: record.At}
+	view.ID, view.Project = id, record.Project
 	if added {
 		convpins.FinishPinPromotion(context.WithoutCancel(ctx), id, short(id), previouslyEndedAt, s.directionTodoOps(), s.directionTreeSoon, s.directionsSoon)
 	} else {
@@ -198,31 +201,12 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	if titles, ok := s.titles.Snapshot(); ok {
 		view.Title = titles[id].Title()
 	}
-	if d := s.directionOf(id); d != nil {
+	if d := s.directions().Of(id); d != nil {
 		pn, pok := s.projectNames(ctx, d.Project)
-		view.Name = nameOf(d, view.Title, pn, pok)
+		view.Name = d.ShownName(view.Title, pn, pok)
 	}
 	_, _ = s.takeRouteOffer(ctx, id)
 	return &view, nil
-}
-
-func (s *Service) recordPromotedDirection(ctx context.Context, id, machine, project, title string) (view leaderView, prev time.Time, err error) {
-	now, b := time.Now().UTC(), &s.directions
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.directionsLocked(ctx) {
-		return view, prev, errors.New("the directions could not be read")
-	}
-	prev, view.Project, view.By, view.At = convpins.RecordPromotedDirection(b.m, id, machine, project, title, directionByUser, now,
-		func() *direction { return &direction{MachineID: machine, At: now} },
-		func(d *direction) bool { return d.Outside != nil },
-		func(d *direction) (*string, **time.Time, **time.Time, *time.Time, *string, *bool, *string, *string, *string) {
-			return &d.MachineID, &d.EndedAt, &d.LastEndedAt, &d.At, &d.By, &d.ConversationOnly, &d.Project, &d.Name, &d.NameBy
-		},
-		func(t string) string { return clip(oneLine(t), directionNameMost) })
-	s.saveDirectionsLocked(ctx)
-	view.ID = id
-	return view, prev, nil
 }
 
 // endDirection takes leader id out of assistant.leaders and hands its open tasks back to main.
@@ -257,39 +241,14 @@ func (s *Service) finishEndedDirectionWithHandBack(ctx context.Context, id strin
 	if s.isLeader(ctx, id) {
 		return
 	}
-	b := &s.directions
-	b.mu.Lock()
-	var cp *direction
-	if s.directionsLocked(ctx) {
-		now := b.clock()
-		if b.m[id] == nil {
-			b.m[id] = &direction{At: now}
-		}
-		convpins.EndRecord(&b.m[id].EndedAt, &b.m[id].By, directionByUser, now)
-		s.saveDirectionsLocked(ctx)
-		copy := *b.m[id]
-		cp = &copy
-	}
-	b.mu.Unlock()
-	s.preserveDirectionTitleLockedCopy(ctx, s.settings(ctx), id, cp)
+	cp := s.directions().End(ctx, id)
+	s.preserveDirectionTitle(ctx, s.settings(ctx), id, cp)
 	if handBack {
 		s.handBackDirectionTasks(ctx, id)
 	}
 }
 
-func (s *Service) preserveDirectionTitle(ctx context.Context, id string) {
-	b := &s.directions
-	b.mu.Lock()
-	var cp *direction
-	if s.directionsLocked(ctx) && b.m[id] != nil {
-		c := *b.m[id]
-		cp = &c
-	}
-	b.mu.Unlock()
-	s.preserveDirectionTitleLockedCopy(ctx, s.settings(ctx), id, cp)
-}
-
-func (s *Service) preserveDirectionTitleLockedCopy(ctx context.Context, cfg Settings, id string, cp *direction) {
+func (s *Service) preserveDirectionTitle(ctx context.Context, cfg Settings, id string, cp *directionowner.Direction) {
 	if cp == nil || cp.Outside != nil {
 		return
 	}
@@ -300,7 +259,7 @@ func (s *Service) preserveDirectionTitleLockedCopy(ctx context.Context, cfg Sett
 	if cp.Project != "" {
 		pnames, pok = s.projectNames(ctx, cp.Project)
 	}
-	convpins.PreserveDirectionTitle(id, curTitle, nameOf(cp, curTitle, pnames, pok), cp.MachineID, cfg.MachineID, cp.Name, cp.NameBy, directionByUser, titleByAssistant,
+	convpins.PreserveDirectionTitle(id, curTitle, cp.ShownName(curTitle, pnames, pok), cp.MachineID, cfg.MachineID, cp.Name, cp.NameBy, directionowner.ByUser, titleByAssistant,
 		func(cid, fallback string) string { return s.conversationMachine(ctx, cid, fallback) }, s.titleSet)
 }
 
@@ -344,7 +303,7 @@ func (s *Service) directionTodoOps() convpins.DirectionTodoOps {
 			return err
 		},
 		s.logf,
-	).WithAfterClaim(func(ctx context.Context, dirID string, claimed []string) {
+	).WithSyncWriters(func() { s.todos.writing.Lock(); s.todos.writing.Unlock() }).WithAfterClaim(func(ctx context.Context, dirID string, claimed []string) {
 		cfg, lists := s.settings(ctx), machineSessions{}
 		convpins.SuperviseClaimedDirectionTasks(ctx, dirID, claimed,
 			s.runtimeWithoutSupervisionPolicy(ctx, s.directionMachine(ctx, cfg, dirID), dirID),
@@ -394,7 +353,7 @@ func (s *Service) backfillPromotedDirectionTodos(ctx context.Context) {
 		return
 	}
 	convpins.BackfillPromotedDirectionTodos(ctx, s.settings(ctx).Main, leaders, short, func(ctx context.Context, id string) (time.Time, time.Time, bool) {
-		d, known, loaded := s.directionSnapshot(ctx, id)
+		d, known, loaded := s.directions().Snapshot(ctx, id)
 		return d.At, convpins.DerefTime(d.LastEndedAt), loaded && known && d.Outside == nil && d.EndedAt == nil
 	}, s.directionTodoOps())
 }
@@ -453,12 +412,12 @@ func (s *Service) routeRoutes() {
 		if err := s.repairDirectionLeaders(ctx); err != nil {
 			return assistantwire.DirectionHandoffResponse{}, err
 		}
-		return s.directions.handoffs.Run(ctx, directionHandoffHost{s}, id, req)
+		return s.directions().Handoffs().Run(ctx, directionHandoffHost{s}, id, req)
 	})
 }
 
 func resolveEditableConversation(ctx context.Context, s *Service, value Settings, id string, outsideErr, ineligibleErr error) (string, string, string, error) {
-	direction, _, loaded := s.directionSnapshot(ctx, id)
+	direction, _, loaded := s.directions().Snapshot(ctx, id)
 	cfg := s.effective(ctx, value)
 	readLogical := func() ([]db.LogicalConversation, error) {
 		l, _, err := s.logicalHistory().ReadLogicalIndex(false)
@@ -523,7 +482,7 @@ func (s *Service) editPin(ctx context.Context, command convpins.Command) (receip
 	if err == nil {
 		ctx = context.WithoutCancel(ctx)
 		command.FinishPin(receipt, promotedLeader, func(id string) {
-			if _, prev, err := s.recordPromotedDirection(ctx, id, promotedMachine, "", ""); err == nil {
+			if _, prev, err := s.directions().Promote(ctx, id, promotedMachine, "", ""); err == nil {
 				convpins.FinishPinPromotion(ctx, id, short(id), prev, s.directionTodoOps(), s.directionTreeSoon, s.directionsSoon)
 			}
 		}, func(id string, handBack bool) { s.endDirectionAfter(ctx, id, handBack) },
@@ -547,7 +506,7 @@ func (h directionHandoffHost) ConversationAvailable(ctx context.Context, machine
 func (h directionHandoffHost) ValidateSource(ctx context.Context, oldID string) (string, string, string, bool, error) {
 	s := h.s
 	seat, ok := s.activeSupervisor(ctx, oldID)
-	d, _, loaded := s.directionSnapshot(ctx, oldID)
+	d, _, loaded := s.directions().Snapshot(ctx, oldID)
 	if err := convpins.CheckHandoffSource(ok && seat.IsDirection(), loaded, d.Outside != nil, d.EndedAt != nil, false, false); err != nil {
 		return "", "", "", false, err
 	}
@@ -632,50 +591,9 @@ func (h directionHandoffHost) CommitSwap(ctx context.Context, oldID, oldMachine,
 		leaders: func(leaders *[]string, _ settings.ProfileEdit) error { return convpins.Replace(leaders, oldID, newID) },
 		save: func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
 			titles, _ := s.titles.Snapshot()
-			b := &s.directions
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			if !s.directionsLocked(ctx) {
-				return convpins.ErrUnavailable
-			}
-			if err := convpins.CommitHandoffSwap(ctx, w, profile, directionsKey, filed, swap, newID, func(nextDirs map[string]*direction) error {
-				for id, d := range nextDirs {
-					if d != nil && b.m[id] != nil {
-						d.Outside = b.m[id].Outside
-					}
-				}
-				oldRec := nextDirs[oldID]
-				if oldRec != nil && (oldRec.Outside != nil || oldRec.EndedAt != nil) {
-					return convpins.ErrHandoffNotFound
-				}
-				oldCopy := direction{MachineID: oldMachine, By: directionByUser, At: now}
-				if oldRec != nil {
-					oldCopy = *oldRec
-				}
-				oldCopy.EndedAt = &now
-				newDir := &direction{
-					MachineID: newMachine, Project: oldCopy.Project, By: cmp.Or(oldCopy.By, directionByUser), At: now,
-					Name: oldCopy.Name, NameBy: oldCopy.NameBy, Notes: oldCopy.Notes, NotesAt: oldCopy.NotesAt,
-					NotesLastAt: oldCopy.NotesLastAt, AutoReviewPolicy: oldCopy.AutoReviewPolicy,
-				}
-				if oldCopy.Progress != nil {
-					cp := *oldCopy.Progress
-					newDir.Progress = &cp
-				}
-				if newDir.Name == "" && newDir.Project == "" {
-					if shown := strings.TrimSpace(directionName(&oldCopy, titles[oldID].Title(), "")); shown != "" {
-						newDir.Name, newDir.NameBy = clip(oneLine(shown), directionNameMost), directionByAssistant
-					}
-				}
-				nextDirs[oldID], nextDirs[newID] = &oldCopy, newDir
-				dirName, project = newDir.Name, newDir.Project
-				return nil
-			}); err != nil {
-				return err
-			}
-			b.m, b.loaded = nil, false
-			b.seats.Invalidate()
-			return nil
+			var err error
+			dirName, project, err = s.directions().Replace(ctx, w, profile, oldID, oldMachine, titles[oldID].Title(), newID, newMachine, now, filed, swap)
+			return err
 		},
 	})
 	if err != nil {

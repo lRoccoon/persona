@@ -16,7 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -186,9 +189,7 @@ func TestWaitInteractionReplacesScreenGuess(t *testing.T) {
 	// A screen interaction (a guess from a blocked agent) is already pending for the session.
 	scr := proto.Interaction{ID: "scr_mac_s1", MachineID: "mac", SessionID: "s1", Kind: proto.IxScreen, ExpiresAt: time.Now().Add(time.Hour)}
 	s.record(scr)
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[scr.ID] = &pending{ix: scr, done: make(chan proto.Resolution, 1)}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: scr})
 	ix := proto.Interaction{ID: "ix_hook", MachineID: "mac", SessionID: "s1", Kind: proto.IxPermission, OutwardWrite: true, ExpiresAt: time.Now().Add(time.Hour)}
 	announced := make(chan struct{})
 	done := make(chan struct{})
@@ -235,12 +236,10 @@ func TestScreenInteractionResolveRunsLocally(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
 	ran := make(chan proto.Resolution, 1)
-	s.fleet.mu.Lock()
-	s.ixMapLocked()["scr_x"] = &pending{
-		ix:    proto.Interaction{ID: "scr_x", MachineID: "mac", SessionID: "s1", Kind: proto.IxScreen},
-		local: func(_ context.Context, r proto.Resolution) error { ran <- r; return nil },
-	}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{
+		Ix:    proto.Interaction{ID: "scr_x", MachineID: "mac", SessionID: "s1", Kind: proto.IxScreen},
+		Local: func(_ context.Context, r proto.Resolution) error { ran <- r; return nil },
+	})
 	if err := s.resolve("scr_x", proto.Resolution{Keys: []string{"down", "enter"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -259,11 +258,9 @@ func TestPendingInteractionsSortedByCreatedAt(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
 	base := time.Now().UTC()
-	s.fleet.mu.Lock()
 	for i, id := range []string{"b", "a", "c"} {
-		s.ixMapLocked()[id] = &pending{ix: proto.Interaction{ID: id, CreatedAt: base.Add(time.Duration(i) * time.Second)}}
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: id, CreatedAt: base.Add(time.Duration(i) * time.Second)}})
 	}
-	s.fleet.mu.Unlock()
 	var got []string
 	for _, ix := range s.pendingInteractions() {
 		got = append(got, ix.ID)
@@ -276,11 +273,9 @@ func TestPendingInteractionsSortedByCreatedAt(t *testing.T) {
 func TestCancelMachineInteractions(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
-	s.fleet.mu.Lock()
-	s.ixMapLocked()["a"] = &pending{ix: proto.Interaction{ID: "a", MachineID: "mac"}, done: make(chan proto.Resolution, 1)}
-	s.ixMapLocked()["b"] = &pending{ix: proto.Interaction{ID: "b", MachineID: "laptop"}, done: make(chan proto.Resolution, 1)}
-	s.ixMapLocked()["r"] = &pending{ix: proto.Interaction{ID: "r", MachineID: "mac", Resumable: true}, done: make(chan proto.Resolution, 1)}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "a", MachineID: "mac"}})
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "b", MachineID: "laptop"}})
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "r", MachineID: "mac", Resumable: true}})
 	s.NodeDetached("mac")
 	if got := strings.Join(ids(s.pendingInteractions()), ","); got != "b,r" {
 		t.Fatalf("left = %s", got)
@@ -671,18 +666,12 @@ func TestOldLocalCompletionCannotFinalizeReplacement(t *testing.T) {
 	original.CreatedAt = time.Now().UTC()
 	replacement := original
 	replacement.CreatedAt = original.CreatedAt.Add(time.Second)
-	p := &pending{ix: original, codex: true}
-	p.local = func(context.Context, proto.Resolution) error {
+	cardbooktest.PendNode(&ft.s.fleet.cards, original, func(context.Context, *cardbook.Card, proto.Interaction, proto.Resolution) error {
 		ft.s.record(replacement)
-		ft.s.fleet.mu.Lock()
-		ft.s.ixMapLocked()[replacement.ID] = &pending{ix: replacement, codex: true}
-		ft.s.fleet.mu.Unlock()
+		cardbooktest.PendNode(&ft.s.fleet.cards, replacement, ft.s.answerNodeCard)
 		return nil
-	}
+	})
 	ft.s.record(original)
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[original.ID] = p
-	ft.s.fleet.mu.Unlock()
 	if err := ft.s.resolve(original.ID, proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
@@ -722,17 +711,12 @@ func TestLocalExpiryCannotFinalizeReplacement(t *testing.T) {
 	replacement := original
 	replacement.CreatedAt = original.CreatedAt.Add(time.Second)
 	replacement.ExpiresAt = replacement.CreatedAt.Add(time.Hour)
-	p := &pending{ix: original, local: func(context.Context, proto.Resolution) error { return nil }}
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[original.ID] = p
-	ft.s.fleet.mu.Unlock()
+	pendCard(ft.s, cardbooktest.Card{Ix: original, Local: func(context.Context, proto.Resolution) error { return nil }})
 	routes := &expiryOccurrenceStore{Store: ft.st}
 	routes.onFinish = func() {
 		// The route write is the deterministic race window: B replaces A after
 		// the expiry pass collected A but before its old ID-only finalizer returns.
-		ft.s.fleet.mu.Lock()
-		ft.s.ixMapLocked()[replacement.ID] = &pending{ix: replacement, local: func(context.Context, proto.Resolution) error { return nil }}
-		ft.s.fleet.mu.Unlock()
+		pendCard(ft.s, cardbooktest.Card{Ix: replacement, Local: func(context.Context, proto.Resolution) error { return nil }})
 	}
 	ft.s.setStore(func() Store { return routes })
 	ft.s.expireLocalInteractions(time.Now())
@@ -867,20 +851,15 @@ func TestStaleAwakenedWaiterCannotFinishReplacement(t *testing.T) {
 	second := first
 	second.CreatedAt = first.CreatedAt.Add(time.Second)
 	allow := true
-	resolved := make(chan struct{})
-	close(resolved)
-	old := &pending{ix: first, done: make(chan proto.Resolution, 1), resolved: resolved,
-		resolution: &proto.Resolution{Allow: &allow}}
-	replacement := &pending{ix: second, done: make(chan proto.Resolution, 1)}
-	putPending(ft.s, replacement)
+	old := pendCard(ft.s, cardbooktest.Card{Ix: first})
+	claimAnswer(t, ft.s, first.ID, proto.Resolution{Allow: &allow}, false)
+	ft.s.fleet.cards.Deliver(old, proto.Resolution{Allow: &allow}) // its waiter is awake, and has not ended it yet
+	replacement := pendCard(ft.s, cardbooktest.Card{Ix: second})
 	got, err := ft.s.await(context.Background(), old)
 	if err != nil || got.Allow == nil || !*got.Allow {
 		t.Fatalf("stale waiter's own result = %+v, %v", got, err)
 	}
-	ft.s.fleet.mu.Lock()
-	kept := ft.s.fleet.interactions[second.ID] == replacement
-	ft.s.fleet.mu.Unlock()
-	if !kept {
+	if !ft.s.fleet.cards.IsCurrent(replacement) {
 		t.Fatal("a stale awakened waiter deleted the replacement occurrence")
 	}
 	for _, raw := range ft.toldOf(assistantwire.EventFleetResolved) {
@@ -897,18 +876,15 @@ func TestFinishPreparedCannotFinishReplacement(t *testing.T) {
 	first.CreatedAt = time.Now().UTC()
 	second := first
 	second.CreatedAt = first.CreatedAt.Add(time.Second)
-	old := &pending{ix: first, done: make(chan proto.Resolution, 1), prepared: &approvaldurable.Prepared{
-		Result: proto.Resolution{Dismiss: true},
-	}}
-	replacement := &pending{ix: second, done: make(chan proto.Resolution, 1)}
-	putPending(ft.s, replacement)
-	if err := resolveFlow.FinishPrepared(resolvePortFor(ft.s), old, "expired"); err != nil {
+	old := pendCard(ft.s, cardbooktest.Card{Ix: first, Prepared: cardbook.NewPrepared(t.Context(), approvalops.Operation{}, false)})
+	if !ft.s.fleet.cards.EndPrepared(t.Context(), old, cardbook.NewEnding("expired", "", "over"), nil) { // claimed, not published yet
+		t.Fatal("the first occurrence did not end")
+	}
+	replacement := pendCard(ft.s, cardbooktest.Card{Ix: second})
+	if err := resolveFlow.Publish(resolvePortFor(ft.s), old, "expired"); err != nil {
 		t.Fatal(err)
 	}
-	ft.s.fleet.mu.Lock()
-	kept := ft.s.fleet.interactions[second.ID] == replacement
-	ft.s.fleet.mu.Unlock()
-	if !kept {
+	if !ft.s.fleet.cards.IsCurrent(replacement) {
 		t.Fatal("a stale prepared finalizer deleted the replacement occurrence")
 	}
 	for _, raw := range ft.toldOf(assistantwire.EventFleetResolved) {
@@ -1004,7 +980,7 @@ func TestNodeRequestResumes(t *testing.T) {
 
 // slowEndTest is a fleet test whose first outcome write waits for st.release, and a resumable card id whose hook
 // went away, with a grace of its own that ends in grace (resumeGrace is shared with goroutines other tests leave
-// waiting: the timer is started again with an expiry that close, then the card's own expiry is put back).
+// waiting: the card is put back without a hook, with an expiry that close, which bounds its grace period).
 func slowEndTest(t *testing.T, id string, grace time.Duration) (*fleetTest, *slowEndMem) {
 	t.Helper()
 	ft := newFleetTest(t)
@@ -1017,14 +993,9 @@ func slowEndTest(t *testing.T, id string, grace time.Duration) (*fleetTest, *slo
 	ft.waitPending(1)
 	nodeGone()
 	<-done
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[id]
-	p.orphaned.Stop()
-	p.orphaned = nil
-	p.ix.ExpiresAt = time.Now().Add(grace)
-	s.orphanLocked(p)
-	p.ix.ExpiresAt = time.Now().Add(time.Hour)
-	s.fleet.mu.Unlock()
+	ix := s.fleet.cards.Interaction(s.fleet.cards.TakeID(id))
+	ix.ExpiresAt = time.Now().Add(grace)
+	s.fleet.cards.RegisterOutlasting(cardbook.NewDraft(ix, time.Now()), s.cardGrace())
 	return ft, st
 }
 
@@ -1041,7 +1012,7 @@ func TestResumableReclaimedAsTheGraceEnds(t *testing.T) {
 	}
 	back := make(chan proto.Resolution, 1)
 	go func() { r, _ := s.waitInteraction(context.Background(), resumable("ix_e")); back <- r }()
-	if err := s.resolve("ix_e", proto.Resolution{Allow: proto.Bool(true)}); !errors.Is(err, errNotPending) {
+	if err := s.resolve("ix_e", proto.Resolution{Allow: proto.Bool(true)}); !errors.Is(err, cardanswer.ErrNotPending) {
 		t.Fatalf("an answer while the grace end is written: %v", err)
 	}
 	time.Sleep(50 * time.Millisecond) // the hook is back before the write returns
@@ -1417,10 +1388,8 @@ func TestCommandInputRefusalKeepsItsCodeOnTheRoute(t *testing.T) {
 // A command waiting for input is not the Agent's own screen: a screen card for the same session stays beside it.
 func TestCommandInputCardLeavesTheScreenCard(t *testing.T) {
 	ft, _ := newCardFleet(t, false)
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()["scr_mac_s1"] = &pending{ix: proto.Interaction{ID: "scr_mac_s1", MachineID: "mac", SessionID: "s1", Kind: proto.IxScreen},
-		local: func(context.Context, proto.Resolution) error { return nil }}
-	ft.s.fleet.mu.Unlock()
+	pendCard(ft.s, cardbooktest.Card{Ix: proto.Interaction{ID: "scr_mac_s1", MachineID: "mac", SessionID: "s1", Kind: proto.IxScreen},
+		Local: func(context.Context, proto.Resolution) error { return nil }})
 	listCodex(ft.s, commandInputCardOf("ci_0123456789abcdef"))
 	if got := pendingIDs(ft.s); len(got) != 2 || got["scr_mac_s1"] == "" {
 		t.Fatalf("pending %v", got)

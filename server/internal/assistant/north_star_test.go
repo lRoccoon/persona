@@ -15,9 +15,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -650,10 +652,10 @@ func TestNorthStarProactiveSyncReadAndOmission(t *testing.T) {
 	s, database, _ := northStarDB(t)
 	loc := shanghai(t)
 	asOf := time.Date(2026, 11, 11, 15, 0, 0, 0, loc)
-	mustDo(t, database.PutSetting(ctx, directionsKey, map[string]*direction{
-		"dot-chat": {Progress: &leaderProgress{Reached: "shipped it", NeedsYou: "approve", At: asOf.Add(-2 * time.Hour)}},
+	mustDo(t, database.PutSetting(ctx, settings.DirectionsKey, map[string]*directionowner.Direction{
+		"dot-chat": {Progress: &assistantwire.LeaderProgressSnapshot{Reached: "shipped it", NeedsYou: "approve", At: asOf.Add(-2 * time.Hour)}},
 	}))
-	mustDo(t, database.PutSetting(ctx, leaderReportsKey, leaderReportsTold{Stuck: map[string]time.Time{
+	mustDo(t, database.PutSetting(ctx, "assistant.leader_reports", map[string]any{"stuck": map[string]time.Time{
 		"fresh": asOf.Add(-time.Hour), "old": asOf.Add(-48 * time.Hour),
 	}}))
 	st := s.store().(northstar.ReadoutStore)
@@ -693,8 +695,8 @@ func TestNorthStarProactiveSyncUnknownSetting(t *testing.T) {
 func TestNorthStarProactiveSyncRoute(t *testing.T) {
 	ctx := context.Background()
 	s, database, _ := northStarDB(t)
-	mustDo(t, database.PutSetting(ctx, directionsKey, map[string]*direction{
-		"dot-chat": {Progress: &leaderProgress{NeedsYou: "approve", At: time.Now().Add(-time.Hour)}},
+	mustDo(t, database.PutSetting(ctx, settings.DirectionsKey, map[string]*directionowner.Direction{
+		"dot-chat": {Progress: &assistantwire.LeaderProgressSnapshot{NeedsYou: "approve", At: time.Now().Add(-time.Hour)}},
 	}))
 	w := serve(s, "GET", "/api/v1/assistant/north-star?tz=UTC", "")
 	if w.Code != 200 {

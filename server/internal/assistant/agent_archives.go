@@ -473,6 +473,7 @@ func (svc *Service) setAgentArchive(ctx context.Context, mid, sid string, archiv
 		row.SetArchiveSource(nil)
 	}
 	svc.publishList(row.MachineID)
+	svc.refreshDirectionTree(false)
 	return row, nil
 }
 

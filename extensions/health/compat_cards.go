@@ -76,6 +76,9 @@ func (svc *service) compatCardsAction(w http.ResponseWriter, r *http.Request) {
 		compatWriteError(w, http.StatusServiceUnavailable, "internal", compatMessage(lang, "compat.error.unavailable"))
 		return
 	}
+	if result.Applied {
+		svc.invalidateHome()
+	}
 
 	// Re-read the authoritative view after settlement. Receipt-first lookup
 	// inside HandleCardAction already made a lost-response replay idempotent.

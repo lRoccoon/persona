@@ -2736,7 +2736,7 @@ internal fun AssistantDrawer(
         val pinnedHasDisclosure = groups.pinned.any { groups.sidebarTreeNode(it).hasSidebarChildren(hiddenFiledKeys = pinnedKeys) }
         val recentHasDisclosure = groups.recent.any { groups.sidebarTreeNode(it).hasSidebarChildren(hiddenFiledKeys = pinnedKeys) }
         val othersHaveDisclosure = allChats.any { groups.sidebarTreeNode(it).hasSidebarChildren(hiddenFiledKeys = pinnedKeys) }
-        val ordinaryRow: @Composable (Session, GroupPosition, Boolean, Boolean) -> Unit = { session, groupPosition, reserveSlot, isPinned ->
+        val ordinaryRow: @Composable (Session, GroupPosition, Boolean, Boolean, String?) -> Unit = { session, groupPosition, reserveSlot, isPinned, displayedGroupTag ->
             val external = groups.externalDirections[session.sessionId]
             val target = external?.target
             val isLeader = !session.archived && session.sessionId in groups.leaderIds
@@ -2765,7 +2765,7 @@ internal fun AssistantDrawer(
                     else -> shadeConversations && target == active
                 }
                 ConversationRow(session, selected = isSelected,
-                    position = position,
+                    position = position, displayedGroupTag = displayedGroupTag,
                     onOpen = open, onEnd = onEnd?.takeIf { !builtIn && external == null }?.let { action -> { action(session) } },
                     onCopy = { onCopy(session) }, onArchive = onArchive?.takeIf { !builtIn && external == null }?.let { action -> { action(session) } },
                     onDelete = onDelete?.takeIf { !builtIn && external == null && canDelete(session) }?.let { action -> { action(session) } },
@@ -2857,7 +2857,7 @@ internal fun AssistantDrawer(
                 arrangePinnedSidebarSection(
                     groups = groups, narrowDrawer = narrowDrawer, groupedArrange = groupedArrange,
                     draggablePinned = draggablePinned, drag = drag, onPin = onPin,
-                    ordinaryRow = { session, pos -> ordinaryRow(session, pos, pinnedHasDisclosure, true) },
+                    ordinaryRow = { session, pos -> ordinaryRow(session, pos, pinnedHasDisclosure, true, null) },
                 )
                 val arranged = arrangedForDrag
                 if (groupedArrange && partitionedArrange != null) {
@@ -3053,7 +3053,7 @@ internal fun AssistantDrawer(
                 groups = groups, narrowDrawer = narrowDrawer, keyPrefix = "pinned-",
                 headerKey = "pinned-header", headingTestTag = "sidebar-pinned-heading",
                 sectionOpen = sectionFolds.pinned.open, onToggleSection = sectionFolds.pinned.toggle,
-                row = { session, pos -> ordinaryRow(session, pos, pinnedHasDisclosure, true) },
+                row = { session, pos -> ordinaryRow(session, pos, pinnedHasDisclosure, true, null) },
             )
             if (groups.sidebarGroups.isNotEmpty()) {
                 sidebarTagGroupsSection(
@@ -3068,7 +3068,7 @@ internal fun AssistantDrawer(
                     conversationHome = groups::conversationHome,
                     onEditGroup = { group -> groupEditor = ConversationGroupEditorTarget.Edit(group.tag) },
                     onGroupMenu = { group -> groupMenu = group },
-                    row = { session, pos, reserveSlot, _ -> ordinaryRow(session, pos, reserveSlot, false) },
+                    row = { session, pos, reserveSlot, tag -> ordinaryRow(session, pos, reserveSlot, false, tag) },
                 )
             }
             // The newest eligible chats (#4922, #5196), the same rows and menu; All chats below still lists everything.
@@ -3081,7 +3081,7 @@ internal fun AssistantDrawer(
                         size = Tokens.Space.l, tint = PersonaTheme.palette.ink3) })
             }
             if (recentOpen) itemsIndexed(groups.recent, key = { _, session -> "recent-" + session.key.path }) { index, session ->
-                ordinaryRow(session, GroupPosition.of(index, groups.recent.size), recentHasDisclosure, false)
+                ordinaryRow(session, GroupPosition.of(index, groups.recent.size), recentHasDisclosure, false, null)
             }
             // Every other chat is under one "All chats" row, which opens the list in place (a search lists what it finds
             // at once instead; the drawer's search finds every conversation either way).
@@ -3096,7 +3096,7 @@ internal fun AssistantDrawer(
                 )
             }
             if (searching || showAllChats) itemsIndexed(allChats, key = { _, session -> session.key.path }) { index, session ->
-                ordinaryRow(session, GroupPosition.of(index, allChats.size), othersHaveDisclosure, session.sessionId in groups.pinnedIds)
+                ordinaryRow(session, GroupPosition.of(index, allChats.size), othersHaveDisclosure, session.sessionId in groups.pinnedIds, null)
             }
             // Archived (N) at the end, where the archived conversations are (iOS `archivedRow`); a search lists only what it finds.
             if (!searching && archivedCount > 0 && onArchived != null) item(key = "archived") {
@@ -3124,6 +3124,7 @@ internal fun AssistantDrawer(
                 sidebarPageSections(
                     sidebarPageEntries, display.prefs, drawer, merged != null, morePagesExpanded,
                     sidebarOmitted = display.omitted, sidebarEnabled = display.enabled,
+                    legacySidebar = display.legacySidebar,
                     narrowDrawer = narrowDrawer, onToggleMore = { morePagesExpanded = !morePagesExpanded },
                 )
             }
@@ -3590,6 +3591,7 @@ internal fun ConversationRow(
     reserveLeadingSlot: Boolean = false,
     /** Retired inline direction badge flag (#44826); always false so no direction badge renders. */
     showDirectionMark: Boolean = false,
+    displayedGroupTag: String? = null,
 ) {
     var menu by remember(session.unlisted) { mutableStateOf(false) }
     // What opened an automatic chat takes precedence; a user's own chat keeps its latest message's channel mark (#5196).
@@ -3631,6 +3633,7 @@ internal fun ConversationRow(
         SidebarCompactConversationRow(
             data = CompactConversationRowData(
                 session = session,
+                displayedGroupTag = displayedGroupTag,
                 titleLead = dated?.head,
                 titleTopic = dated?.topic ?: title,
                 dotStatus = dotStatus,
@@ -3654,7 +3657,7 @@ internal fun ConversationRow(
             JSidebarHistoryRow(dated?.topic ?: title, ownStatus, selected, onOpen, openMenu,
                 stringResource(R.string.assistant_conversation_actions), hint = if (said == null) deliveryHint ?: counts else null, hintMark = said,
                 titleAccessory = accessory, titleLead = dated?.head, trailingAccessory = disclosure, working = leadActive)
-            ConversationTagLabels(session, Modifier.padding(horizontal = Tokens.Space.l).padding(bottom = Tokens.Space.xs))
+            ConversationTagLabels(session, Modifier.padding(horizontal = Tokens.Space.l).padding(bottom = Tokens.Space.xs), displayedGroupTag)
         }
     } else JSwipeActions(modifier, end = swipe) { JGroupItem(position) {
         val selectedIconTint = if (PersonaTheme.style == AppStyle.Brief) PersonaTheme.palette.ink else PersonaTheme.palette.accent
@@ -3675,7 +3678,7 @@ internal fun ConversationRow(
                     disclosure?.invoke()
                     openMenu?.let { JIconButton(PhIcons.DotsThree, stringResource(R.string.assistant_conversation_actions), it) }
                 }, chevron = false)
-            ConversationTagLabels(session, Modifier.padding(start = rowTitleStart, end = rowPadding, bottom = Tokens.Space.xs))
+            ConversationTagLabels(session, Modifier.padding(start = rowTitleStart, end = rowPadding, bottom = Tokens.Space.xs), displayedGroupTag)
             // Under the title, not the icon: a fixed 16dp put it under the icon in glass and board and past it in brief.
             Row(Modifier.padding(start = rowTitleStart, end = rowPadding, bottom = 10.dp.dense),
                 horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {

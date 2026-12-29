@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -211,23 +213,17 @@ func TestOwnerActionDecisionClaimsBeforeExpiry(t *testing.T) {
 	ix.NoExpiry = false
 	ix.ExpiresAt = time.Now().Add(60 * time.Millisecond)
 	putOwnerReplyPending(s, ix)
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	s.fleet.mu.Unlock()
+	p := cardbooktest.Pending(t, &s.fleet.cards, ix.ID)
 	waited := make(chan proto.Resolution, 1)
 	waitErr := make(chan error, 1)
+	waiting := make(chan struct{})
 	go func() {
+		close(waiting)
 		r, err := s.await(context.Background(), p)
 		waited <- r
 		waitErr <- err
 	}()
-	if !ownerActionPoll(t, time.Second, func() bool {
-		s.fleet.mu.Lock()
-		defer s.fleet.mu.Unlock()
-		return p.resolved != nil
-	}) {
-		t.Fatal("owner-action waiter did not register")
-	}
+	<-waiting
 	st.casEntered = make(chan struct{}, 1)
 	st.casRelease = make(chan struct{})
 	resolved := make(chan error, 1)
@@ -282,9 +278,7 @@ func TestOwnerActionRejectedDecisionReleasesClaimForWaiter(t *testing.T) {
 	ix.NoExpiry = false
 	ix.ExpiresAt = time.Now().Add(40 * time.Millisecond)
 	putOwnerReplyPending(s, ix)
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	s.fleet.mu.Unlock()
+	p := cardbooktest.Pending(t, &s.fleet.cards, ix.ID)
 	waited := make(chan proto.Resolution, 1)
 	go func() {
 		r, _ := s.await(context.Background(), p)
@@ -311,9 +305,7 @@ func TestOwnerActionAmbiguousCommitErrorReconcilesGrant(t *testing.T) {
 	ix.NoExpiry = false
 	ix.ExpiresAt = time.Now().Add(80 * time.Millisecond)
 	putOwnerReplyPending(s, ix)
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	s.fleet.mu.Unlock()
+	p := cardbooktest.Pending(t, &s.fleet.cards, ix.ID)
 	waited := make(chan proto.Resolution, 1)
 	go func() {
 		r, _ := s.await(context.Background(), p)
@@ -345,9 +337,7 @@ func TestOwnerActionReconciliationContinuesPastInitialRetryBudget(t *testing.T) 
 	ix.NoExpiry = false
 	ix.ExpiresAt = time.Now().Add(60 * time.Millisecond)
 	putOwnerReplyPending(s, ix)
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	s.fleet.mu.Unlock()
+	p := cardbooktest.Pending(t, &s.fleet.cards, ix.ID)
 	waited := make(chan proto.Resolution, 1)
 	go func() {
 		r, _ := s.await(context.Background(), p)
@@ -379,7 +369,8 @@ func TestOwnerActionShutdownWakesPersistentWaiter(t *testing.T) {
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.running.Store(&runCtx)
 	allow := true
-	p, err := s.claimOwnerProposal(ix, proto.Resolution{Allow: &allow}, nil)
+	seen := &interactionExpectation{occurrence: &ix}
+	p, err := s.fleet.cards.ClaimProposal(ix, proto.Resolution{Allow: &allow}, cardbook.NewAnswerer("", seen.matches))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,7 +385,7 @@ func TestOwnerActionShutdownWakesPersistentWaiter(t *testing.T) {
 	}()
 	// The early persistenceErr check makes either waiter scheduling safe.
 	cancel()
-	s.failOwnerProposalClaim(p, runCtx.Err())
+	s.fleet.cards.AbandonProposal(p, runCtx.Err())
 	select {
 	case got := <-waited:
 		if !errors.Is(got.err, context.Canceled) {
@@ -414,9 +405,7 @@ func TestOwnerActionResolutionUsesTheFirstDurableAnswer(t *testing.T) {
 	if _, err := book.Decide(context.Background(), denyProof, false); err != nil {
 		t.Fatal(err)
 	}
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	s.fleet.mu.Unlock()
+	p := cardbooktest.Pending(t, &s.fleet.cards, ix.ID)
 	waited := make(chan proto.Resolution, 1)
 	go func() {
 		r, _ := s.await(context.Background(), p)

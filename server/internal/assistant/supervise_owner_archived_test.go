@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -149,7 +150,7 @@ func TestOwnerResultArchivedAgent(t *testing.T) {
 	t.Run("pending interaction refuses", func(t *testing.T) {
 		s, _, _, todo, _ := archivedOwnerDeliveryTask(t, true)
 		agent := todo.Agents[0]
-		putPending(s, &pending{ix: proto.Interaction{
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{
 			ID: "archived-worker-pending", MachineID: agent.MachineID, SessionID: agent.SessionID,
 			Kind: proto.IxPermission, ToolName: "Read", CreatedAt: time.Now().UTC(),
 		}})

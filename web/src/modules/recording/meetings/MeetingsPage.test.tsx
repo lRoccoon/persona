@@ -9,11 +9,24 @@ import type { DesktopBridge, DesktopMeetingTranscriptionEvent } from "../../../l
 const apiMock = vi.hoisted(() => ({
   ready: false as boolean | undefined,
   explainerSupported: true,
+  privateAskEnabled: true,
+  justMeFeature: false,
   uploads: [] as Array<{ path: string; body: Record<string, unknown> }>,
   livePosts: [] as Array<{ path: string; body: Record<string, unknown> }>,
   /** Every API path the page asked for, so tests can pin what it no longer fetches. */
   paths: [] as string[],
 }));
+
+vi.mock("../../../lib/store", async (orig) => {
+  const actual = await orig<typeof import("../../../lib/store")>();
+  return {
+    ...actual,
+    useStore: <T,>(select: (s: ReturnType<typeof actual.getState>) => T): T =>
+      actual.useStore((s) =>
+        select(apiMock.justMeFeature ? { ...s, features: [...new Set([...s.features, "meeting_conversation"])] } : s),
+      ),
+  };
+});
 
 vi.mock("../../../lib/api", async (orig) => ({
   ...(await orig<typeof import("../../../lib/api")>()),
@@ -23,10 +36,25 @@ vi.mock("../../../lib/api", async (orig) => ({
       return {
         meeting_transcription_ready: apiMock.ready,
         ...(apiMock.explainerSupported ? { meeting_live_explainer: false } : {}),
+        meeting_private_ask_enabled: apiMock.privateAskEnabled,
+        meeting_private_ask_mode: "direct",
       };
     }
     if (path === "/kb/recordings") return { items: [] };
     if (path === "/recordings") return { now: [] };
+    if (path.startsWith("/recordings/") && path.endsWith("/live") && init?.method !== "POST") {
+      return {
+        next: 0,
+        fed: 0,
+        attendance: "off",
+        ...(apiMock.explainerSupported ? { explainer: { enabled: true, context: "" } } : {}),
+        explanations: [],
+        private_asks: [],
+        private_ask_enabled: apiMock.privateAskEnabled,
+        private_ask_mode: "direct",
+        revs: { explainer: 1, explanations: 1, private_asks: 1 },
+      };
+    }
     if (path.startsWith("/recordings/") && path.endsWith("/live") && init?.method === "POST") {
       apiMock.livePosts.push({ path, body: init.json ?? {} });
       const segs = Array.isArray(init.json?.segments) ? init.json.segments : [];
@@ -81,6 +109,8 @@ beforeEach(() => {
   localStorage.clear();
   apiMock.ready = false;
   apiMock.explainerSupported = true;
+  apiMock.privateAskEnabled = true;
+  apiMock.justMeFeature = false;
   apiMock.uploads = [];
   apiMock.livePosts = [];
   apiMock.paths = [];
@@ -477,5 +507,210 @@ describe("MeetingsPage hub recorder failure rollback and unmount completion", ()
 
     expect(apiMock.uploads).toHaveLength(1);
     expect(apiMock.uploads[0].body).not.toHaveProperty("explainer");
+  });
+});
+
+function mockScrollMetrics(el: HTMLElement, initial: { scrollHeight: number; clientHeight: number; scrollTop: number }) {
+  const metrics = { ...initial };
+  Object.defineProperty(el, "scrollHeight", { get: () => metrics.scrollHeight, configurable: true });
+  Object.defineProperty(el, "clientHeight", { get: () => metrics.clientHeight, configurable: true });
+  Object.defineProperty(el, "scrollTop", {
+    get: () => metrics.scrollTop,
+    set: (v: number) => {
+      metrics.scrollTop = v;
+    },
+    configurable: true,
+  });
+  return metrics;
+}
+
+describe("MeetingsPage wide live workbench, full captions, side chat, and smart auto-scroll", () => {
+  it("renders a wide 3-column live workbench with LiveAsk as an independent right side chat sibling", async () => {
+    apiMock.justMeFeature = true;
+    apiMock.privateAskEnabled = true;
+    apiMock.explainerSupported = true;
+    localStorage.setItem("persona.meetings.consented.device", "1");
+    const bridge = stubDesktopBridge(true);
+    const { MeetingsPage } = await import("./MeetingsPage");
+    const { clearRecording } = await import("./recorder");
+
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      bridge.emit({ type: "ready" });
+    });
+    await act(async () => {});
+
+    const stage = host.querySelector('[data-testid="meeting-live-stage"]');
+    const workbench = host.querySelector('[data-testid="meeting-live-workbench"]');
+    const readingArea = host.querySelector('[data-testid="meeting-reading-area"]');
+    const captionsPanel = host.querySelector('[data-testid="meeting-captions-panel"]');
+    const explainerPanel = host.querySelector('[data-testid="meeting-explainer-panel"]');
+    const askPanel = host.querySelector('[data-testid="meeting-ask-panel"]');
+
+    expect(stage).not.toBeNull();
+    expect(workbench?.getAttribute("data-side-chat")).toBe("open");
+    expect(workbench?.getAttribute("data-explainer")).toBe("open");
+    expect(readingArea?.contains(captionsPanel)).toBe(true);
+    expect(readingArea?.contains(explainerPanel)).toBe(true);
+    expect(readingArea?.contains(askPanel)).toBe(false);
+    expect(askPanel?.parentElement).toBe(workbench);
+    expect(askPanel?.getAttribute("data-layout")).toBe("side-chat");
+
+    await act(async () => {
+      bridge.emit({ type: "error", code: "failed" });
+    });
+    clearRecording();
+  });
+
+  it("hides the side chat and lets captions + explainer fill the workbench when private ask is disabled", async () => {
+    apiMock.justMeFeature = true;
+    apiMock.privateAskEnabled = false;
+    apiMock.explainerSupported = true;
+    localStorage.setItem("persona.meetings.consented.device", "1");
+    const bridge = stubDesktopBridge(true);
+    const { MeetingsPage } = await import("./MeetingsPage");
+    const { clearRecording } = await import("./recorder");
+
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      bridge.emit({ type: "ready" });
+    });
+    await act(async () => {});
+
+    const workbench = host.querySelector('[data-testid="meeting-live-workbench"]');
+    expect(workbench?.getAttribute("data-side-chat")).toBe("hidden");
+    expect(workbench?.getAttribute("data-explainer")).toBe("open");
+    expect(host.querySelector('[data-testid="meeting-ask-panel"]')).toBeNull();
+    expect(host.querySelector('[data-testid="meeting-captions-panel"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="meeting-explainer-panel"]')).not.toBeNull();
+
+    await act(async () => {
+      bridge.emit({ type: "error", code: "failed" });
+    });
+    clearRecording();
+  });
+
+  it("renders all retained captions beyond 16 lines plus interim without hard truncation", async () => {
+    localStorage.setItem("persona.meetings.consented.device", "1");
+    const bridge = stubDesktopBridge(true);
+    const { MeetingsPage } = await import("./MeetingsPage");
+    const { clearRecording } = await import("./recorder");
+
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      bridge.emit({ type: "ready" });
+      for (let i = 1; i <= 25; i++) {
+        bridge.emit({ type: "line", start: i * 2, end: i * 2 + 1.5, text: `Caption line ${i}` });
+      }
+      bridge.emit({ type: "interim", start: 52, end: 53, text: "Speaking live now" });
+    });
+    await act(async () => {});
+
+    const captions = host.querySelector('[data-testid="meeting-captions"]')!;
+    expect(captions.textContent).toContain("Caption line 1");
+    expect(captions.textContent).toContain("Caption line 16");
+    expect(captions.textContent).toContain("Caption line 25");
+    expect(captions.textContent).toContain("Speaking live now");
+    expect(captions.querySelectorAll("p")).toHaveLength(26);
+
+    await act(async () => {
+      bridge.emit({ type: "error", code: "failed" });
+    });
+    clearRecording();
+  });
+
+  it("auto-scrolls captions when following, pauses on manual scroll up, and resumes on jump click or scrolling near bottom", async () => {
+    localStorage.setItem("persona.meetings.consented.device", "1");
+    const bridge = stubDesktopBridge(true);
+    const { MeetingsPage } = await import("./MeetingsPage");
+    const { clearRecording } = await import("./recorder");
+
+    await act(async () => root.render(<MeetingsPage />));
+    await act(async () => {});
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-start"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      bridge.emit({ type: "ready" });
+      bridge.emit({ type: "line", start: 1, end: 2, text: "First line" });
+    });
+    await act(async () => {});
+
+    const captions = host.querySelector('[data-testid="meeting-captions"]') as HTMLDivElement;
+    const metrics = mockScrollMetrics(captions, { scrollHeight: 1000, clientHeight: 300, scrollTop: 700 });
+
+    // New line while following -> scrolls to bottom.
+    metrics.scrollHeight = 1100;
+    await act(async () => {
+      bridge.emit({ type: "line", start: 3, end: 4, text: "Second line" });
+    });
+    expect(metrics.scrollTop).toBe(1100);
+    expect(host.querySelector('[data-testid="meeting-captions-jump-latest"]')).toBeNull();
+
+    // User scrolls up to review history -> pauses following and shows Jump button.
+    metrics.scrollTop = 0;
+    await act(async () => {
+      captions.dispatchEvent(new Event("scroll"));
+    });
+    const jumpBtn = host.querySelector('[data-testid="meeting-captions-jump-latest"]') as HTMLButtonElement | null;
+    expect(jumpBtn).not.toBeNull();
+    expect(jumpBtn?.getAttribute("data-has-new")).toBeNull();
+
+    // New interim arrives while paused -> does NOT steal scrollTop, marks new updates.
+    metrics.scrollHeight = 1200;
+    await act(async () => {
+      bridge.emit({ type: "interim", start: 5, end: 6, text: "Third interim" });
+    });
+    expect(metrics.scrollTop).toBe(0);
+    expect(host.querySelector('[data-testid="meeting-captions-jump-latest"]')?.getAttribute("data-has-new")).toBe("true");
+
+    // Click Jump button -> jumps to bottom, hides button, resumes following.
+    await act(async () => {
+      (host.querySelector('[data-testid="meeting-captions-jump-latest"]') as HTMLButtonElement).click();
+    });
+    expect(metrics.scrollTop).toBe(1200);
+    expect(host.querySelector('[data-testid="meeting-captions-jump-latest"]')).toBeNull();
+
+    metrics.scrollHeight = 1300;
+    await act(async () => {
+      bridge.emit({ type: "line", start: 7, end: 8, text: "Fourth line" });
+    });
+    expect(metrics.scrollTop).toBe(1300);
+
+    // Scroll up again, then manually scroll back near bottom (within 40px threshold) -> resumes automatically.
+    metrics.scrollTop = 100;
+    await act(async () => {
+      captions.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.querySelector('[data-testid="meeting-captions-jump-latest"]')).not.toBeNull();
+
+    metrics.scrollTop = 980; // 1300 - 980 - 300 = 20 <= 40
+    await act(async () => {
+      captions.dispatchEvent(new Event("scroll"));
+    });
+    expect(host.querySelector('[data-testid="meeting-captions-jump-latest"]')).toBeNull();
+
+    metrics.scrollHeight = 1400;
+    await act(async () => {
+      bridge.emit({ type: "line", start: 9, end: 10, text: "Fifth line" });
+    });
+    expect(metrics.scrollTop).toBe(1400);
+
+    await act(async () => {
+      bridge.emit({ type: "error", code: "failed" });
+    });
+    clearRecording();
   });
 });

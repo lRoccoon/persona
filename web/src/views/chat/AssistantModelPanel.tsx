@@ -233,6 +233,8 @@ export interface AssistantModelPanelProps {
   onNotice?: AssistantModelNotice;
   /** Controlled "Configure models" handler forwarded to `ModelPanel`. */
   onConfigure?: () => void;
+  /** Optional handler to open Claude Code installation guidance from the missing-CLI empty state. */
+  onInstallClaude?: () => void;
   /** Controlled execution catalog (`null`: none, the launcher panel only) skips GET /execution/catalog. */
   execution?: ExecutionCatalog | null;
   /** Disables the target-computer picker for spaces bound to one machine. */
@@ -463,6 +465,7 @@ function AssistantModelPanelView({
   onRefreshAssistant,
   onNotice,
   onConfigure,
+  onInstallClaude,
   execution,
   launchersInfo,
   machines,
@@ -1008,13 +1011,24 @@ function AssistantModelPanelView({
     if (!exec.catalog?.verdicts || !inspectedSpec) return null;
     return exec.catalog.verdicts.find((c) => sameSpec(c.spec, inspectedSpec)) ?? null;
   }, [exec.catalog, inspectedSpec]);
-  const shouldValidateLive = Boolean(exec.catalog && inspectedSpec && !catalogVerdict && inspected.view === "routes");
+  const inspectedSideProvider = providers.find((p) => p.id === inspectedProvider);
+  const inspectedMissingCli = inspectedSideProvider?.errorCode === "claude_missing";
+  const noCatalogChannels = Boolean(exec.catalog && (exec.catalog.channels?.length ?? 0) === 0);
+  const shouldValidateLive = Boolean(
+    exec.catalog &&
+    inspectedSpec &&
+    !catalogVerdict &&
+    inspected.view === "routes" &&
+    !inspectedMissingCli &&
+    !(noCatalogChannels && !inspectedSpec.channel),
+  );
   const { verdict: liveVerdict } = useVerdict(shouldValidateLive ? inspectedSpec : null, mid, catalogVerdict, "assistant");
   const activeVerdict = catalogVerdict ?? liveVerdict;
-  const inspectedSideProvider = providers.find((p) => p.id === inspectedProvider);
   const showVerdictNote = Boolean(
     activeVerdict &&
     activeVerdict.level !== "allowed" &&
+    !inspectedMissingCli &&
+    !(noCatalogChannels && !inspectedSpec?.channel) &&
     (!inspectedSideProvider?.unavailable || (activeVerdict.alternatives?.length ?? 0) > 0),
   );
   const handleAlternative = (alt: ExecutionSpec) => {
@@ -1082,6 +1096,7 @@ function AssistantModelPanelView({
     },
     onForget,
     onConfigure,
+    onInstallClaude,
     onInspect: handleInspect,
     routeChannelLabel: (channel) => channelLabel(exec.catalog, channel),
     header: (

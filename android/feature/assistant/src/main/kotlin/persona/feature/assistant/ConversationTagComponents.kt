@@ -43,8 +43,9 @@ import persona.core.designsystem.icons.PersonaIcons
 
 /** Noninteractive labels on a conversation row; tapping the row still opens the chat. */
 @Composable
-internal fun ConversationTagLabels(session: Session, modifier: Modifier = Modifier) {
-    val tags = session.tags.orEmpty()
+internal fun ConversationTagLabels(session: Session, modifier: Modifier = Modifier, displayedGroupTag: String? = null) {
+    val allTags = session.tags.orEmpty()
+    val tags = if (displayedGroupTag == null) allTags else allTags.filterNot { it == displayedGroupTag }
     if (tags.isEmpty()) return
     FlowRow(
         modifier.testTag("conversation-row-tags-${session.key.path}"),

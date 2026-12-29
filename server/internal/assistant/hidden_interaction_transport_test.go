@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -18,9 +19,7 @@ func TestHiddenDirectoryPendingCardTransportTransitions(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "blocked", Cwd: "/work/noisy", Status: proto.StatusBlocked}})
 	ix := proto.Interaction{ID: "ix_hidden", MachineID: "mac", SessionID: "blocked", Kind: proto.IxPermission, Summary: "Approve work", CreatedAt: time.Now()}
-	ft.s.fleet.mu.Lock()
-	ft.s.fleet.interactions = map[string]*pending{ix.ID: {ix: ix, told: false}}
-	ft.s.fleet.mu.Unlock()
+	pendCard(ft.s, cardbooktest.Card{Ix: ix, Told: false})
 	dirs := useAgentDirs(ft.s)
 	on := []proto.HiddenAgentDir{{Pattern: "/work/noisy", Enabled: true}}
 	off := []proto.HiddenAgentDir{{Pattern: "/work/noisy", Enabled: false}}
@@ -51,10 +50,7 @@ func TestHiddenDirectoryPendingCardTransportTransitions(t *testing.T) {
 			if got := len(projection.Interactions); (got == 0) != hidden {
 				t.Fatalf("visible projection: hidden=%v cards=%d", hidden, got)
 			}
-			ft.s.fleet.mu.Lock()
-			told := ft.s.fleet.interactions[ix.ID].told
-			ft.s.fleet.mu.Unlock()
-			if told {
+			if v, ok := ft.s.fleet.cards.View(ix.ID); !ok || v.Told() || v.Routed() || v.Ix().Delegating {
 				t.Fatal("refresh changed delegation/told state")
 			}
 			if len(ft.f.pushed()) != 0 {
@@ -110,9 +106,7 @@ func TestHiddenDirectoryReplayStallDoesNotBlockCards(t *testing.T) {
 	ft := newFleetTest(t)
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "blocked", Cwd: "/work/noisy", Status: proto.StatusBlocked}})
 	ix := proto.Interaction{ID: "ix_stall", MachineID: "mac", SessionID: "blocked", Kind: proto.IxPermission, Summary: "Approve work", CreatedAt: time.Now()}
-	ft.s.fleet.mu.Lock()
-	ft.s.fleet.interactions = map[string]*pending{ix.ID: {ix: ix}}
-	ft.s.fleet.mu.Unlock()
+	pendCard(ft.s, cardbooktest.Card{Ix: ix})
 	dirs := useAgentDirs(ft.s)
 	hub := &stallingHub{Hub: ft.f, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	ft.s.hub = &hubOver{Hub: ft.f, tell: hub.tell}

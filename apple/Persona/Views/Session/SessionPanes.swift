@@ -1077,11 +1077,11 @@ struct BackgroundTasksStrip: View {
                 BackgroundStallLine(since: stalledSince)
             }
             if expanded {
-                if AppStyle.current.usesBeautifulUI {
+                StyleAdaptiveView {
                     VStack(spacing: 0) {
                         ForEach(Array(tasks.enumerated()), id: \.element.id) { n, t in taskRow(t, n: n) }
                     }
-                } else {
+                } plain: {
                     ForEach(tasks) { t in row(t) }
                 }
             }
@@ -1096,13 +1096,13 @@ struct BackgroundTasksStrip: View {
             Haptics.tap()
             withAnimation(reduceMotion ? nil : Theme.Motion.standard) { expanded.toggle() }
         } label: {
-            if AppStyle.current.usesBeautifulUI {
+            StyleAdaptiveView {
                 ToolRunTitle(isOpen: expanded) {
                     Text(!expanded && tasks.first != nil ? String(localized: "\(tasks.count) background tasks · \(tasks[0].title)") : String(localized: "\(tasks.count) background tasks"))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(.rect)
-            } else {
+            } plain: {
                 HStack(spacing: Theme.Space.s) {
                     ThemedIcon(Theme.Icon.backgroundTask)
                         .font(Theme.Font.captionStrong)
@@ -1399,61 +1399,32 @@ struct AgentStrip: View {
 
     @ViewBuilder private var allButton: some View {
         let open = { Haptics.tap(); showAll = true }
-        Group {
-            if AppStyle.current.usesBeautifulUI {
-                BUIFilterChip(String(localized: "All Subagents"), count: all.count, isActive: false, action: open)
-            } else {
-                Button(action: open) {
-                    HStack(spacing: Theme.Space.sm) {
-                        ThemedIcon(Theme.Icon.list).font(Theme.Font.labelStrong)
-                        Text("All Subagents").lineLimit(1)
-                        Text("\(all.count)").monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    .font(Theme.Font.labelMedium)
-                    .padding(.horizontal, Theme.Space.m)
-                    .padding(.vertical, Theme.Space.sm)
-                    .background(Theme.Fill.well, in: .capsule)
-                    .foregroundStyle(Color.primary)
-                }
-                .buttonStyle(.plain)
+        StyleAdaptiveView {
+            BUIFilterChip(String(localized: "All Subagents"), count: all.count, isActive: false, action: open)
+        } plain: {
+            Button(action: open) {
+                ThemedCountChipLabel(title: String(localized: "All Subagents"), symbol: Theme.Icon.list, count: all.count)
             }
+            .buttonStyle(.plain)
         }
         .accessibilityLabel("All subagents, \(all.count)")
         .accessibilityHint("Lists every subagent under the agent that started it")
     }
 
     @ViewBuilder private func chip(title: String, symbol: String?, running: Bool, done: Bool, on: Bool, action: @escaping () -> Void) -> some View {
-        if AppStyle.current.usesBeautifulUI {
+        let spoken = running ? String(localized: "\(title), running") : done ? String(localized: "\(title), done") : title
+        StyleAdaptiveView {
             // Its filter chip: a dot in the working color while the subagent runs, green once it is done.
-            BUIFilterChip(title, dot: running ? Theme.busy : done ? Theme.positive : nil, isActive: on, action: action)
-                .accessibilityLabel(running ? String(localized: "\(title), running") : done ? String(localized: "\(title), done") : title)
-        } else {
-            plainChip(title: title, symbol: symbol, running: running, done: done, on: on, action: action)
-        }
-    }
-
-    private func plainChip(title: String, symbol: String?, running: Bool, done: Bool, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: Theme.Space.sm) {
-                if running {
-                    ProgressView().controlSize(.mini)
-                } else if done {
-                    ThemedIcon(Theme.Icon.successFilled).font(Theme.Font.label).foregroundStyle(Theme.positive)
-                } else if let symbol {
-                    ThemedIcon(symbol).font(Theme.Font.labelStrong)
-                }
-                Text(title).lineLimit(1).frame(maxWidth: 160)
+            BUIFilterChip(title, dot: ThemedStatusChipLabel.dotColor(running: running, done: done), isActive: on, action: action)
+                .accessibilityLabel(spoken)
+        } plain: {
+            Button(action: action) {
+                ThemedStatusChipLabel(title: title, symbol: symbol, running: running, done: done, isActive: on, plainMaxWidth: 160)
             }
-            .font(on ? Theme.Font.labelStrong : Theme.Font.labelMedium)
-            .padding(.horizontal, Theme.Space.m)
-            .padding(.vertical, Theme.Space.sm)
-            .background(on ? Theme.accent.opacity(0.15) : Theme.Fill.well, in: .capsule)
-            .overlay(Capsule().stroke(on ? Theme.accent.opacity(0.45) : .clear, lineWidth: 1))
-            .foregroundStyle(on ? Theme.accent : Color.primary)
+            .buttonStyle(.plain)
+            .accessibilityLabel(spoken)
+            .accessibilityAddTraits(on ? .isSelected : [])
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(running ? String(localized: "\(title), running") : done ? String(localized: "\(title), done") : title)
-        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

@@ -91,7 +91,7 @@ func TestApprovalResultJournalRemovesHandedOffEntries(t *testing.T) {
 		ft := newFleetTest(t)
 		preparedTestConversation(ft)
 		done := startPreparedTest(t, ft, "ix_journal_delivered", "", nil)
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), "ix_journal_delivered", "Question", "owner-journal-delivered", nil, nil); err != nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), "ix_journal_delivered", "Question", "owner-journal-delivered", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		awaitPreparedTest(t, done)
@@ -269,7 +269,7 @@ func TestApprovalResultJournalRetriesUntilRestartedSessionListArrives(t *testing
 	preparedTestConversation(ft)
 	id := "ix_journal_restart_unlisted"
 	done := startPreparedTest(t, ft, id, "", nil)
-	if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), id, "Question", "owner-journal-restart-unlisted", nil, nil); err != nil {
+	if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), id, "Question", "owner-journal-restart-unlisted", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPreparedTest(t, done)
@@ -300,7 +300,7 @@ func TestApprovalResultJournalRetriesBrieflyUnlistedConversation(t *testing.T) {
 	preparedTestConversation(ft)
 	id := "ix_journal_briefly_unlisted"
 	done := startPreparedTest(t, ft, id, "", nil)
-	if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), id, "Question", "owner-journal-briefly-unlisted", nil, nil); err != nil {
+	if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), id, "Question", "owner-journal-briefly-unlisted", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPreparedTest(t, done)

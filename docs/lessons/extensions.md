@@ -311,6 +311,10 @@
   Select the previous local date before counting. Check a query just after
   a 23-hour day and one late on a 25-hour day.
 
+- A day with a request and zero tokens can tie a gap in the daily chart
+  (#48963). Keep the presence of matching records when summing each day.
+  Test the ranking with a missing date and a date excluded by a filter.
+
 - Subtracting one month from March 31 can land in March again (#45147). Find the last
   date of the previous month using day zero in the reporting time zone. Test both sides
   of local midnight and count a date with records from two computers only once.

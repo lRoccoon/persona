@@ -51,6 +51,10 @@ redrawn.
 | `kimi.svg` and `brand-kimi` | Kimi CLI, agent mark | Simple Icons 16.36.0 `kimi.svg` (CC0 for the file) | Moonshot AI's trademark |
 | `copilot.svg` and `brand-copilot` | GitHub Copilot, agent mark | Simple Icons 16.36.0 `githubcopilot.svg` (CC0 for the file) | GitHub's logo usage terms |
 | `web/src/ui/brands/trae.svg`, `brand-trae`, `brand_trae.xml` | TRAE, agent mark | Simple Icons `trae.svg` (CC0) in official green (`trae-color.svg`, Lobe Icons; light/dark paired) | TRAE's trademark |
+| `web/src/ui/brands/zhipu.svg` | Zhipu GLM, model provider mark in the web client | Lobe Icons 1.107.0 `zhipu-color.svg` (MIT license below; viewBox cropped to the mark) | Zhipu AI's trademark |
+| `web/src/ui/brands/bailian.svg` | Alibaba Cloud Model Studio (Bailian), model provider mark in the web client | Lobe Icons 1.107.0 `bailian-color.svg` (MIT license below; viewBox cropped to the mark) | Alibaba Cloud's trademark |
+| `web/src/ui/brands/minimax.svg` | MiniMax, model provider mark in the web client | Lobe Icons 1.107.0 `minimax-color.svg` (MIT license below; viewBox cropped to the mark) | MiniMax's trademark |
+| `web/src/ui/brands/volcengine.svg` | Volcengine Ark, model provider mark in the web client | Lobe Icons 1.107.0 `volcengine-color.svg` (MIT license below; viewBox cropped to the mark) | Volcengine's trademark |
 | `web/src/ui/engines/orca.svg`, `OrcaGlyph` in `CodingAgentAvatar.swift`, `engine_orca*.xml` | Orca hosting-engine badge | `github.com/stablyai/orca` (`docs/site/public/docs/logo.svg`, MIT license below) | Orca's trademark |
 | `web/src/ui/engines/herdr.svg`, `HerdrGlyph` in `CodingAgentAvatar.swift` | herdr hosting-engine badge | `github.com/herdrdev/herdr` (`assets/logo.svg`, Apache-2.0 license notice below; viewBox cropped to the mark) | Herdr's trademark |
 | `web/src/ui/engines/herdr-core.svg`, `HerdrAppRamGlyph` in `CodingAgentAvatar.swift` | Herdr App hosting-engine badge | `github.com/herdrdev/herdr-app` (`assets/icons/herdr-ui-icon-clean.svg`, Apache-2.0 license notice below; ram path from `github.com/herdrdev/herdr`, monochrome cutout framing) | Herdr's trademark |

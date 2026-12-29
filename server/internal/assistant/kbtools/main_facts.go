@@ -174,7 +174,11 @@ func (c *Component) mainFacts(ctx context.Context, query string, screen func(con
 		}
 		reader = nil
 	}
-	if c.host.OutwardReader(ctx) || ctx.Err() != nil {
+	if ctx.Err() != nil {
+		noteInjectReason(ctx, injectTimeout)
+		return nil
+	}
+	if c.host.OutwardReader(ctx) {
 		noteInjectReason(ctx, injectCallerDenied)
 		return nil
 	}
@@ -211,24 +215,14 @@ func (c *Component) mainFacts(ctx context.Context, query string, screen func(con
 	defer cancel()
 	lookup := query
 	if needsRecentSubject(asked) {
-		if !recentTurnAvailable(recent) {
-			noteInjectReason(ctx, injectRecentUnavailable)
-			return nil
-		}
-		historyCtx, stop := context.WithTimeout(ctx, 200*time.Millisecond)
-		turns := recent[0](historyCtx)
-		valid := historyCtx.Err() == nil
-		stop()
-		if !valid {
+		subject, status := readRecentSubject(ctx, asked, recent)
+		if ctx.Err() != nil {
 			noteInjectReason(ctx, injectTimeout)
 			return nil
 		}
-		if !safeRecentTurns(turns, asked) {
-			noteInjectReason(ctx, injectRecentUnavailable)
-			return nil
-		}
+		trace.update(func() { trace.recent = status })
 		// An unresolved reference still searches with its own words.
-		if subject := recentFactSubject(turns, asked); subject != "" {
+		if subject != "" {
 			lookup = subject + " " + query
 		}
 	}
@@ -482,12 +476,30 @@ var namedSubject = lazyre.New(`\b(?:[A-Z][A-Za-z0-9_-]{2,}|[a-z][a-z0-9]*(?:_[a-
 // i18n-ignore: introductory phrases do not identify an entity.
 var topicLead = lazyre.New(`^(?:我们|现在|刚才|目前|刚|先|这件事|重点|正在|在|要|需要|讨论|核查|核对|复核|对照|排查|看|做|是|整理|区分)+`)
 
-func recentTurnAvailable(recent []func(context.Context) []string) bool {
-	return len(recent) == 1 && recent[0] != nil
+// History can refine the local lookup only. A failed history read must not
+// consume the remaining budget for searching the current message.
+func readRecentSubject(ctx context.Context, asked string, recent []func(context.Context) []string) (string, string) {
+	if len(recent) != 1 || recent[0] == nil {
+		return "", "unavailable"
+	}
+	historyCtx, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer stop()
+	turns := recent[0](historyCtx)
+	switch {
+	case historyCtx.Err() != nil:
+		return "", "timeout"
+	case len(turns) == 0:
+		return "", "unavailable"
+	case !safeRecentTurns(turns, asked):
+		return "", "filtered"
+	}
+	if subject := recentFactSubject(turns, asked); subject != "" {
+		return subject, "resolved"
+	}
+	return "", "unresolved"
 }
 
-// safeRecentTurns refuses a reference that may point at a credential or private
-// detail in the recent window. Earlier turns themselves are never searched.
+// Reject the entire history window if any turn contains private material.
 func safeRecentTurns(asks []string, query string) bool {
 	for _, ask := range asks[max(0, len(asks)-historySafetyTurns-1):] {
 		if ask = strings.TrimSpace(ask); ask != "" && ask != query && !safeMemoryText(ask) {

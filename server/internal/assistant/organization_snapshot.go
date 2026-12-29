@@ -344,7 +344,7 @@ func (h *orgHost) ResolveTaskScope(task organization.Task) (scope, raw, status, 
 
 func (h *orgHost) Direction(id string) (current bool, machine, project string, at time.Time) {
 	current = (*organizationBuild)(h).currentDirection(id)
-	if d := h.s.directionOf(id); d != nil {
+	if d := h.s.directions().Of(id); d != nil {
 		return current, d.MachineID, d.Project, d.At
 	}
 	return current, "", "", time.Time{}

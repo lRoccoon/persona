@@ -8,13 +8,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/capability/capabilityadapt"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
-	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/custody/custodyadapt"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
@@ -209,23 +208,11 @@ func (s *Service) dispatchForCard(ctx context.Context, ix proto.Interaction) (di
 
 type nativeCodexCardKey struct{}
 
-// nativeCodexCard binds route facts to one authenticated node request outside Resolution.
-type nativeCodexCard struct {
-	parent                  string
-	answerable, declineOkay bool
-	supervised              atomic.Bool
-}
-
 func (s *Service) nativeCodexRoute(ctx context.Context, ix proto.Interaction) (string, bool) {
-	if card, _ := ctx.Value(nativeCodexCardKey{}).(*nativeCodexCard); card != nil {
-		return card.parent, card.answerable
+	if card, _ := ctx.Value(nativeCodexCardKey{}).(*cardbook.NativeRequest); card != nil {
+		return card.Supervisor()
 	}
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	if p := s.fleet.interactions[ix.ID]; p != nil && p.nativeCodex != nil && p.ix.SessionID == ix.SessionID && p.ix.MachineID == ix.MachineID && p.ix.CreatedAt.Equal(ix.CreatedAt) {
-		return p.nativeCodex.parent, p.nativeCodex.answerable
-	}
-	return "", false
+	return s.fleet.cards.NativeSupervisor(ix)
 }
 
 // routeCard announces a card after checking fixed routes and standing authorizations.
@@ -399,16 +386,9 @@ func suppressCancelledTaskCard(ctx context.Context, s *Service, ix proto.Interac
 }
 
 func (s *Service) showPrivateCard(ix proto.Interaction) bool {
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	if p == nil || p.claimed || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
-		s.fleet.mu.Unlock()
-		return true
+	if shown, ok := s.fleet.cards.UnroutePrivate(ix); ok {
+		s.show(shown)
 	}
-	p.route, p.ix.Delegating = nil, false
-	shown := p.ix
-	s.fleet.mu.Unlock()
-	s.show(shown)
 	return true
 }
 
@@ -530,11 +510,7 @@ func (s *Service) stampHardOwnerClass(ctx context.Context, ix proto.Interaction)
 		return ix
 	}
 	ix.DecisionClass = dc
-	s.fleet.mu.Lock()
-	if p := s.fleet.interactions[ix.ID]; p != nil && !p.claimed && p.ix.CreatedAt.Equal(ix.CreatedAt) && !p.ix.DecisionClass.Valid() {
-		p.ix.DecisionClass = dc
-	}
-	s.fleet.mu.Unlock()
+	s.fleet.cards.NoteDecision(ix, dc)
 	return ix
 }
 
@@ -622,21 +598,11 @@ func (s *Service) routeOnChain(ix proto.Interaction) bool {
 
 // attachChainRoute puts card ix on ladder; chain (a custody chain's route) or via (any other) is for its log line only.
 func (s *Service) attachChainRoute(ctx context.Context, ix proto.Interaction, ladder, machines, tasks []string, home, work string, chain opt.Option[custody.Chain], via string) bool {
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	if p == nil || p.claimed || p.told || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
-		s.fleet.mu.Unlock()
+	now := time.Now()
+	shown, routed := s.fleet.cards.RouteChain(ix, cardbook.NewLadder(home, machines, ladder), tasks, work, now)
+	if routed != cardbook.RouteAttached {
 		return true // a stale announcement never falls through to the owner
 	}
-	if p.route != nil {
-		s.fleet.mu.Unlock()
-		return true
-	}
-	now := time.Now()
-	p.route = cardroute.Chain(home, machines, ladder, tasks, work, now)
-	p.ix.Delegating = true
-	shown := p.ix
-	s.fleet.mu.Unlock()
 	s.show(shown)
 	s.workEvent(ix.MachineID, ix.SessionID, "ask_routed_chain", map[string]any{
 		"to": ladder[0], "kind": ix.Kind, "id": ix.ID, "chain": strings.Join(ladder, " > "),
@@ -656,17 +622,11 @@ func (s *Service) attachChainRoute(ctx context.Context, ix proto.Interaction, la
 // its hold runs even while the rung looks busy and then hands the card up.
 func (s *Service) relayChainCard(ctx context.Context, ix proto.Interaction, to, machine string, held time.Time) {
 	if s.relays.setup.Unreachable().Has(to) { // it takes no message: the card moves on now instead (askTick, #38697)
+		s.tellCardsRefused(ctx, machine, to, proto.CodeAgyChannelRequired, []proto.Interaction{ix})
 		go s.askTick(time.Now())
 		return
 	}
-	task := ""
-	s.fleet.mu.Lock()
-	if p := s.fleet.interactions[ix.ID]; p != nil && p.route != nil && p.route.BindsOccurrence(held, true) {
-		if t, ok := p.route.TaskAtStep(); ok {
-			task = t
-		}
-	}
-	s.fleet.mu.Unlock()
+	task := s.fleet.cards.TaskAt(ix.ID, held)
 	if task != "" {
 		s.chainCardToAgent(ctx, ix, task, to, held)
 		return
@@ -677,7 +637,7 @@ func (s *Service) relayChainCard(ctx context.Context, ix proto.Interaction, to, 
 	msg := routedCardRelay(ix, src, held, prompts.RoutedCard{Language: string(s.lang(ctx))})
 	msg.CardRouted = true
 	if _, err := s.queueRelayDurable(to, msg); err != nil {
-		s.chainCardRelayFailed(ix.ID, held)
+		s.fleet.cards.NoteDeliveryFailed(ix.ID, held)
 		s.workEvent(ix.MachineID, ix.SessionID, "ask_chain_delivery_failed", map[string]any{"id": ix.ID, "to": to, "reason": "queue_not_durable"})
 		return
 	}
@@ -728,12 +688,12 @@ func (s *Service) chainCardToAgent(ctx context.Context, ix proto.Interaction, ta
 		}
 	}
 	if err != nil {
-		s.chainCardRelayFailed(ix.ID, held)
+		s.fleet.cards.NoteDeliveryFailed(ix.ID, held)
 		s.workEvent(ix.MachineID, ix.SessionID, "ask_chain_delivery_failed", map[string]any{"id": ix.ID, "to": to, "reason": err.Error()})
 		return
 	}
 	s.a2aSignal()
-	s.chainCardDelivered(to, ix.ID, held)
+	s.fleet.cards.NoteDelivered(cardbook.NewWake(ix.ID, to, time.Time{}, held, true), time.Now())
 }
 
 // answerChainCardOnA2A is agent c's reply (a2a_send on task id, text) to a card handed to it on that task
@@ -772,128 +732,18 @@ func (s *Service) answerChainCardOnA2A(ctx context.Context, st a2aStore, cfg ass
 	return map[string]any{"task_id": id, "card": ix.ID, "answered": out}, true, nil
 }
 
-// chainCardRelayFailed marks the route occurrence held's relay failed. The route decides whether the occurrence still
-// matches; the marker equals held, so moving rung clears it.
-func (s *Service) chainCardRelayFailed(id string, held time.Time) {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	if p := s.fleet.interactions[id]; p != nil && p.route != nil {
-		p.route.MarkDeliveryFailedAt(held)
-	}
-}
-
-// chainCardDelivered marks chain card id, relayed at at, as shown to conversation to: its rung's hold starts now.
-func (s *Service) chainCardDelivered(to, id string, at time.Time) {
-	now := time.Now()
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id]
-	// pendingCardWakeAt keeps the card-level checks (claimed, told, expiry, occurrence); the route then proves the
-	// same rung occurrence itself in MarkChainDelivered.
-	if (relayMsg{Card: id, At: at, CardRouted: true}).pendingCardWakeAt(p, to, now) {
-		p.route.MarkChainDelivered(to, at, now)
-	}
-}
-
-func (s *Service) cardShownInTurnWithPrev(to, id string, at time.Time, forWake bool) (prevSince, prevInTurn time.Time, ok bool) {
-	now := time.Now()
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id]
-	if p == nil || p.claimed || p.told || !now.Before(p.ix.ExpiresAt) {
-		return time.Time{}, time.Time{}, false
-	}
-	return p.route.BeginShownInTurn(to, at, now, forWake)
-}
-
-// commitCardShownInTurnWake clears the in-flight wake marker once the wake carrying card id has finished without
-// rolling back, allowing any deferred sigAsk digest to retire cleanly as moot.
-func (s *Service) commitCardShownInTurnWake(to, id string, at time.Time) {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	if p := s.fleet.interactions[id]; p != nil && p.route != nil {
-		p.route.ClearWakeInFlightAt(to, at)
-	}
-}
-
-// undoCardShownInTurn rolls back cardShownInTurnWithPrev when an assistant wake that merged card id failed without
-// delivery, provided the card is still pending and unexpired; the route decides whether the same rung occurrence is
-// still shown.
-func (s *Service) undoCardShownInTurn(to, id string, at, prevSince, prevInTurn time.Time) bool {
-	now := time.Now()
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[id]
-	if p == nil {
-		return false
-	}
-	open := !p.claimed && !p.told && now.Before(p.ix.ExpiresAt)
-	return p.route.UndoShownInTurn(to, at, prevSince, prevInTurn, open)
-}
-
-// chainUp is a chain card that moved to (or was reminded at) conversation to on computer machine, at rung step, held
-// there from held.
-type chainUp struct {
-	ix                proto.Interaction
-	from, to, machine string
-	step              int
-	held              time.Time
-}
-
 // climbChainCards delivers chain cards that moved or were reminded (askTick, escalateChainCardWake, ask_escalate).
-func (s *Service) climbChainCards(ups []chainUp) {
+func (s *Service) climbChainCards(ups []cardbook.RouteMove) {
 	if len(ups) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	for _, u := range ups {
-		s.logf("ask %s: up its custody chain from %s to %s (rung %d)", u.ix.ID, short(u.from), short(u.to), u.step)
-		s.workEvent(u.ix.MachineID, u.ix.SessionID, "ask_chain_escalated", map[string]any{"id": u.ix.ID, "from": u.from, "to": u.to, "step": u.step})
-		s.relayChainCard(ctx, u.ix, u.to, u.machine, u.held)
+		s.logf("ask %s: up its custody chain from %s to %s (rung %d)", u.Ix.ID, short(u.From), short(u.To), u.Step)
+		s.workEvent(u.Ix.MachineID, u.Ix.SessionID, "ask_chain_escalated", map[string]any{"id": u.Ix.ID, "from": u.From, "to": u.To, "step": u.Step})
+		s.relayChainCard(ctx, u.Ix, u.To, u.Machine, u.Held)
 	}
-}
-
-// escalateChainCardWake is a chain card's wake that ended without action (card_wake.go): the card climbs a rung, and
-// at the main conversation it stays (reminded a bounded number of times). Never the owner. s.fleet.mu is held and
-// released here.
-func (s *Service) escalateChainCardWakeLocked(p *pending, from string, now time.Time) {
-	r := p.route
-	to, machine, step := r.ClimbChain(now, askRemindMax)
-	up := chainUp{ix: p.ix, from: from, to: to, machine: machine, step: step, held: r.Held()}
-	s.fleet.mu.Unlock()
-	if to == "" {
-		s.workEvent(up.ix.MachineID, up.ix.SessionID, "ask_chain_parked", map[string]any{"id": up.ix.ID, "at": from})
-		return
-	}
-	s.climbChainCards([]chainUp{up})
-}
-
-// escalateChainAskLocked is ask_escalate on a chain card by the conversation self holding it: below the main
-// conversation the card goes one conversation up the chain; at the main conversation only a card the owner must
-// decide (why_owner) goes to the owner, which the caller does. It returns the result text and true when it handled the
-// call. s.fleet.mu is held; it is released when handled.
-func (s *Service) escalateChainAskLocked(ctx context.Context, p *pending, self string, esc escalation) (string, bool, error) {
-	r := p.route
-	if !r.OnChain() {
-		return "", false, nil
-	}
-	if r.Step()+1 >= r.Len() {
-		if esc.whyOwner != "" {
-			return "", false, nil
-		}
-		s.fleet.mu.Unlock()
-		return "", true, fmt.Errorf("interaction %s is a card of an agent your conversation answers for: decide it with interaction_answer, or give why_owner when only the owner can decide it", p.ix.ID)
-	}
-	before := r.Snapshot()
-	now := time.Now()
-	to, machine, step := r.ClimbChain(now, askRemindMax)
-	up := chainUp{ix: p.ix, from: self, to: to, machine: machine, step: step, held: r.Held()}
-	s.fleet.mu.Unlock()
-	s.retireRoutedCardWakes(ctx, self, p.ix.ID, before)
-	s.climbChainCards([]chainUp{up})
-	text, err := cardpolicy.EscalationResult("The card went one level up its custody chain, to " + to + ".")
-	return text, true, err
 }
 
 // climbTaskAsks is ask_escalate without why_owner by self, a space's conversation supervising task todo (M4): its
@@ -907,36 +757,23 @@ func (s *Service) climbTaskAsks(ctx context.Context, todo, self string, ids []st
 	}
 	up := chain[1:]
 	upMachines, now := s.askLadderMachines(ctx, up, cfg.MachineID), time.Now()
-	type climbed struct {
-		ix      proto.Interaction
-		step    int
-		onChain bool
-	}
-	var ups []climbed
-	s.fleet.mu.Lock()
-	for _, id := range ids {
-		p := s.fleet.interactions[id]
-		if p == nil || p.route == nil || p.claimed || p.told || !p.route.IsRung(self) {
-			continue
-		}
-		r := p.route
-		step := r.ClimbTaskLadder(up, upMachines, now)
-		ups = append(ups, climbed{p.ix, step, r.OnChain()})
-	}
-	s.fleet.mu.Unlock()
-	if len(ups) == 0 {
+	asks, chained := s.fleet.cards.ClimbTask(self, ids, cardbook.NewLadder("", upMachines, up), now)
+	if len(asks)+len(chained) == 0 {
 		return "", fmt.Errorf("task %s has no card waiting with you", todo)
 	}
-	for _, u := range ups {
-		s.workEvent(u.ix.MachineID, u.ix.SessionID, "ask_escalated_up", map[string]any{"id": u.ix.ID, "from": self, "to": up[0], "todo": todo, "reason": d.Reason})
-		if u.onChain {
-			s.relayChainCard(ctx, u.ix, up[0], upMachines[0], now)
-		} else {
-			s.signalAsk(todo, up[0], u.ix, u.step)
-		}
+	told := func(ix proto.Interaction) {
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_escalated_up", map[string]any{"id": ix.ID, "from": self, "to": up[0], "todo": todo, "reason": d.Reason})
+	}
+	for _, m := range asks {
+		told(m.Ix)
+		s.signalAsk(todo, up[0], m.Ix, m.Step)
+	}
+	for _, m := range chained {
+		told(m.Ix)
+		s.relayChainCard(ctx, m.Ix, up[0], upMachines[0], now)
 	}
 	return cardpolicy.EscalationResult(fmt.Sprintf("%d card(s) of task %s went one level up, to %s, with your reason; the owner is not asked. "+
-		"Tell the main conversation how it ends with conversation_send when that matters.", len(ups), todo, up[0]))
+		"Tell the main conversation how it ends with conversation_send when that matters.", len(asks)+len(chained), todo, up[0]))
 }
 
 // reportHasSupervisor says whether the to-do of the agent that raised ix has a supervisor its report reaches.

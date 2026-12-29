@@ -670,6 +670,7 @@ struct Phase4ABackgroundFoldTests {
         model.forgetRestoredForTests()
         model.apiForTests = hub.client
         let store = model.chat(key)
+        await store.waitForCachedHistoryLoad()
         #expect(store.items == [first, second] && store.covered == 2)
 
         await model.loadInitial(key)
@@ -1159,6 +1160,7 @@ struct Phase4ABackgroundFoldTests {
 
         // Cold start restores the cached snapshot immediately and keeps it visible when offline.
         let store = model.chat(key)
+        await store.waitForCachedHistoryLoad()
         #expect(store.items.map(\.id) == [oldFold.id, ownerPrompt.id, ownerReply.id])
         await model.loadInitial(key)
         #expect(store.items.map(\.id) == [oldFold.id, ownerPrompt.id, ownerReply.id])

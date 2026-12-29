@@ -507,7 +507,7 @@ func TestParkWatchReviewerTimeoutHandsTheCardToTheOwnersApp(t *testing.T) {
 	if e.lastShown(ix.ID).Delegating {
 		t.Fatal("the card is still held by the reviewer past its hold")
 	}
-	if _, ok := e.s.routedTo(ix.ID, "lead1", false); ok {
+	if _, ok := e.s.fleet.cards.AnswersFrom(ix.ID, "lead1", false); ok {
 		t.Fatal("the reviewer can still answer after the owner's app took it")
 	}
 	if e.pushesOf(ix.ID) != 0 {

@@ -283,4 +283,54 @@ describe("ToolchainPanel", () => {
     expect(refreshBtn().textContent).not.toContain("Refreshing");
     expect(refreshBtn().disabled).toBe(false);
   });
+
+  it("installs missing supported agent CLIs (claude, codex) and refreshes toolchain on completion", async () => {
+    const calls: string[] = [];
+    let codexInstalled = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push(`${init?.method ?? "GET"} ${url}`);
+        if (url.startsWith("/api/v1/machines/dev-box/toolchain")) {
+          return Promise.resolve(
+            json({
+              ...sampleReport,
+              agent_clis: [
+                { id: "claude", category: "agent", found: false, status: "missing" },
+                codexInstalled
+                  ? { id: "codex", category: "agent", found: true, version: "0.120.0", path: "/home/dev/.local/bin/codex", status: "ready" }
+                  : { id: "codex", category: "agent", found: false, status: "missing" },
+                { id: "agy", category: "agent", found: false, status: "missing" },
+              ],
+            }),
+          );
+        }
+        if (url === "/api/v1/machines/dev-box/agent-clis/codex/install") {
+          codexInstalled = true;
+          return Promise.resolve(json({ cli: "codex", state: "installed", version: "0.120.0", path: "/home/dev/.local/bin/codex" }));
+        }
+        return Promise.resolve(json({ error: "not found" }, 404));
+      }),
+    );
+
+    const machines: Machine[] = [{ id: "dev-box", name: "Dev Box", online: true }];
+    act(() => root.render(<ToolchainPanel machines={machines} />));
+    await flush();
+
+    // Supported missing CLIs (claude, codex) show Install; unsupported (agy) does not.
+    expect(host.querySelector('[data-testid="toolchain-install-claude"]')).toBeTruthy();
+    const codexBtn = host.querySelector<HTMLButtonElement>('[data-testid="toolchain-install-codex"]');
+    expect(codexBtn).toBeTruthy();
+    expect(host.querySelector('[data-testid="toolchain-install-agy"]')).toBeNull();
+
+    await act(async () => {
+      codexBtn!.click();
+    });
+    await flush();
+
+    expect(calls).toContain("POST /api/v1/machines/dev-box/agent-clis/codex/install");
+    expect(calls).toContain("GET /api/v1/machines/dev-box/toolchain?refresh=1");
+    expect(host.textContent).toContain("v0.120.0");
+  });
 });

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
@@ -218,9 +219,9 @@ func TestPromptContextDedupCompactRecovery(t *testing.T) {
 	f.hello.Locale = "en"
 	f.mu.Unlock()
 	setSettings(t, s, func(v *Settings) { v.Notes = ptr("Use my local time.\nAsk before publishing.") })
-	s.directions.mu.Lock()
-	s.directions.m["conv_lead"].Notes = "Keep the direction rule."
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead"].Notes = "Keep the direction rule."
+	})
 	p := ContextParams{MachineID: "server", SessionID: "conv_lead", RecoveryID: "checkpoint"}
 
 	if got := s.compactRecoveryContext(ctx, p).Recovery; !strings.Contains(got, "Keep the direction rule.") || strings.Contains(got, "assistant/about") || strings.Contains(got, "Use my local time.") {
@@ -255,9 +256,9 @@ func TestCompactRecoveryDirectionAndExclusions(t *testing.T) {
 	s, f := notesEnv(t)
 	ctx := context.Background()
 	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, ID: "quote", Text: "Keep this original input."})
-	s.directions.mu.Lock()
-	s.directions.m["conv_lead"].Notes = "DIRECTION_RULE"
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead"].Notes = "DIRECTION_RULE"
+	})
 	for _, tc := range []struct {
 		machine, session string
 		want             bool
@@ -271,9 +272,9 @@ func TestCompactRecoveryDirectionAndExclusions(t *testing.T) {
 			t.Fatal("direction rule missing")
 		}
 	}
-	s.directions.mu.Lock()
-	s.directions.m["conv_lead"].MachineID = ""
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead"].MachineID = ""
+	})
 	if got := s.Context(ctx, ContextParams{SessionID: "conv_lead", MachineID: "server", RecoveryID: "legacy"}); !strings.Contains(got.Recovery, "DIRECTION_RULE") {
 		t.Fatal("legacy direction lost the configured machine fallback")
 	}

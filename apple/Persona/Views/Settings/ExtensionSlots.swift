@@ -333,18 +333,8 @@ struct ExtensionNavRow: View {
 
     var body: some View {
         let symbol = ExtensionSlots.icon(place.icon)
-        if AppStyle.current.usesBeautifulUI {
-            BUIListRow(place.title) {
-                IconTile(symbol, tint: Theme.Hue.purple)
-            } trailing: {
-                if let b = place.badge { ExtensionBadgeView(badge: b) }
-            }
-        } else {
-            LabeledContent {
-                if let b = place.badge { ExtensionBadgeView(badge: b) }
-            } label: {
-                Label { Text(place.title).lineLimit(1) } icon: { ThemedIcon(symbol) }
-            }
+        SettingsIconValueRow(place.title, symbol: symbol, tint: Theme.Hue.purple) {
+            if let b = place.badge { ExtensionBadgeView(badge: b) }
         }
     }
 }

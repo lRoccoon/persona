@@ -12,9 +12,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
-	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -310,99 +308,6 @@ func TestWaitOneShotPreparedCardRejectsExpiredAndRememberedNonMaintenance(t *tes
 	})
 }
 
-func TestClarifiedNonWaitingCardElapsedBlocksResolveAndClarify(t *testing.T) {
-	past := time.Now().UTC().Add(-time.Second)
-
-	t.Run("ResolvePreparedAnswerAt refuses elapsed clarified card", func(t *testing.T) {
-		h, _ := storedHost(t)
-		h.SetHello(assistantwire.Hello{})
-		c := New(h)
-		var applies atomic.Int32
-		card := &drQuarantineCard{
-			ix: proto.Interaction{
-				ID: "ix_clarified_exp_res", Kind: proto.IxPermission, ToolName: "persona_settings",
-				CanClarify: true, CreatedAt: past.Add(-time.Minute), ExpiresAt: past,
-			},
-			prepared: &Prepared{
-				Clarified:        true,
-				Waiting:          false,
-				Paused:           false,
-				Caller:           t.Context(),
-				Release:          make(chan struct{}),
-				Deliveries:       map[string]ClarifyDelivery{},
-				DecisionDeadline: past,
-				Op: approvalops.Operation{
-					Apply: func(context.Context, proto.Resolution) (string, error) {
-						applies.Add(1)
-						return "applied", nil
-					},
-				},
-			},
-			done: make(chan proto.Resolution, 1),
-		}
-		port := &drQuarantineResolvePort{base: h, durable: c, card: card}
-		yes := true
-		err := (ResolveFlow{}).ResolvePreparedAnswerAt(port, t.Context(), card, proto.Resolution{Allow: &yes}, false, false, func(proto.Interaction) bool { return true })
-		if !errors.Is(err, ErrNotPending) {
-			t.Fatalf("elapsed clarified ResolvePreparedAnswerAt err = %v, want ErrNotPending", err)
-		}
-		if applies.Load() != 0 {
-			t.Fatalf("elapsed clarified card applied %d times, want 0", applies.Load())
-		}
-	})
-
-	t.Run("ClarifyAt refuses elapsed clarified non-waiting card", func(t *testing.T) {
-		card := newClarifyTestCard("ix_clarified_exp_q", t.Context(), false)
-		card.prepared.Clarified = true
-		card.prepared.Waiting = false
-		card.prepared.Paused = false
-		card.prepared.DecisionDeadline = past
-		var expiredCalled atomic.Bool
-		port := &clarifyTestPort{
-			Base:  platformtest.NewBase(t),
-			t:     t,
-			cards: map[string]*drQuarantineCard{card.ix.ID: card},
-			endIfFn: func(_ ClarifyCard, status, _, _ string, guard func(*Prepared) bool) bool {
-				if status == "expired" && guard(card.prepared) {
-					expiredCalled.Store(true)
-					return true
-				}
-				return false
-			},
-		}
-		err := (ClarifyFlow{}).ClarifyAt(port, t.Context(), card.ix.ID, "Still open?", "q-late", nil, nil)
-		if !errors.Is(err, ErrClarifyUnavailable) || !expiredCalled.Load() {
-			t.Fatalf("elapsed clarified ClarifyAt = (err=%v, expired=%v), want (ErrClarifyUnavailable, true)", err, expiredCalled.Load())
-		}
-	})
-}
-
-func TestPauseResumeClockRollbackPreservesBudget(t *testing.T) {
-	base := time.Unix(1_700_000_000, 0).UTC()
-	budget := 10 * time.Minute
-	a := &Prepared{DecisionDeadline: base.Add(time.Hour), Remaining: time.Hour}
-
-	if _, ok := a.PauseLocked(time.Time{}, base, budget); !ok {
-		t.Fatal("PauseLocked failed")
-	}
-	// Simulate wall clock stepping backwards by 5 minutes before resume.
-	rollbackNow := base.Add(-5 * time.Minute)
-	if _, ok := a.ResumeLocked(rollbackNow, func(uint64) {}); !ok {
-		t.Fatal("ResumeLocked failed")
-	}
-	a.StopTimersLocked()
-	if a.PausedTotal < 0 {
-		t.Fatalf("PausedTotal became negative after clock rollback: %v", a.PausedTotal)
-	}
-	nextDeadline, ok := a.PauseLocked(time.Time{}, rollbackNow.Add(time.Second), budget)
-	if !ok {
-		t.Fatal("second PauseLocked failed")
-	}
-	if maxAllowed := rollbackNow.Add(time.Second + budget); nextDeadline.After(maxAllowed) {
-		t.Fatalf("clock rollback inflated pause budget deadline to %v (> %v)", nextDeadline, maxAllowed)
-	}
-}
-
 func TestCompositeOneShotMatchScopedRechecksInScopeAndIssueRejectsExpired(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
@@ -617,58 +522,6 @@ func TestAuthorizeWithdrawWhitelistAndWithdrawLiveStoreSafety(t *testing.T) {
 	})
 }
 
-func TestResolveAndClarifyAttemptWaitRespectsContextCancel(t *testing.T) {
-	t.Run("ResolvePreparedAnswerAt stops waiting on attempt when ctx is cancelled", func(t *testing.T) {
-		h, _ := storedHost(t)
-		h.SetHello(assistantwire.Hello{})
-		c := New(h)
-		card := newClarifyTestCard("ix_wait_attempt_res", t.Context(), false)
-		card.prepared.Attempt = &ClarifyAttempt{Done: make(chan struct{})}
-		port := &drQuarantineResolvePort{base: h, durable: c, card: card}
-
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		done := make(chan error, 1)
-		go func() {
-			yes := true
-			done <- (ResolveFlow{}).ResolvePreparedAnswerAt(port, ctx, card, proto.Resolution{Allow: &yes}, false, false, func(proto.Interaction) bool { return true })
-		}()
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("ResolvePreparedAnswerAt(cancelled ctx) = %v, want context.Canceled", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("ResolvePreparedAnswerAt blocked on Attempt.Done after ctx cancellation")
-		}
-	})
-
-	t.Run("ClarifyAt stops waiting on running attempt when ctx is cancelled", func(t *testing.T) {
-		card := newClarifyTestCard("ix_wait_attempt_q", t.Context(), false)
-		card.prepared.Attempt = &ClarifyAttempt{Done: make(chan struct{}), ClientMsgID: "msg-other"}
-		port := &clarifyTestPort{
-			Base:  platformtest.NewBase(t),
-			t:     t,
-			cards: map[string]*drQuarantineCard{card.ix.ID: card},
-		}
-
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		done := make(chan error, 1)
-		go func() {
-			done <- (ClarifyFlow{}).ClarifyAt(port, ctx, card.ix.ID, "Question?", "msg-new", nil, nil)
-		}()
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("ClarifyAt(cancelled ctx) = %v, want context.Canceled", err)
-			}
-		case <-time.After(time.Second):
-			t.Fatal("ClarifyAt blocked on running.Done after ctx cancellation")
-		}
-	})
-}
-
 type nonGuardedFinishStore struct {
 	*platformtest.MemStore
 	state string
@@ -692,120 +545,6 @@ func (s *nonGuardedFinishStore) FinishPreparedApproval(_ context.Context, _ stri
 }
 func (s *nonGuardedFinishStore) ScanPreparedApprovalsByState(context.Context, string, func(string, time.Time, time.Time, []byte) error) error {
 	return nil
-}
-
-func TestFinishPreparedWithdrawnDoesNotOverwriteWithdrawnDurableRow(t *testing.T) {
-	h := newFakeHost(t)
-	st := &nonGuardedFinishStore{MemStore: &platformtest.MemStore{}, state: db.PreparedApprovalWithdrawn}
-	h.SetStore(st)
-	c := New(h)
-
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	ix, d := sendCard(t, "ix_keep_withdrawn", now, now.Add(time.Hour))
-	card := &drQuarantineCard{
-		ix: ix,
-		prepared: &Prepared{
-			Durable: d,
-			Caller:  t.Context(),
-			Op: approvalops.Operation{
-				Durable: d,
-				Apply: func(context.Context, proto.Resolution) (string, error) {
-					t.Fatal("Apply must not run on withdrawn card")
-					return "", nil
-				},
-			},
-		},
-		done: make(chan proto.Resolution, 1),
-	}
-	port := &drQuarantineResolvePort{base: h, durable: c, card: card}
-	yes := true
-	_ = (ResolveFlow{}).ResolvePreparedAnswerAt(port, t.Context(), card, proto.Resolution{Allow: &yes}, false, false, func(proto.Interaction) bool { return true })
-	if st.state != db.PreparedApprovalWithdrawn {
-		t.Fatalf("FinishPrepared overwrote durable state %q, want %q", st.state, db.PreparedApprovalWithdrawn)
-	}
-}
-
-type recoveryFlowTestPort struct {
-	drQuarantineResolvePort
-	journalFinishedStatus string
-	recordEndRes          []proto.Resolution
-}
-
-func (p *recoveryFlowTestPort) Store() platform.Store         { return p.base.Store() }
-func (p *recoveryFlowTestPort) Logf(f string, args ...any)    { p.base.Logf(f, args...) }
-func (p *recoveryFlowTestPort) HistoryTimeout() time.Duration { return time.Second }
-func (p *recoveryFlowTestPort) RecordEndOccurrenceStrictBy(_ proto.Interaction, _, _ string, kept *proto.Resolution) error {
-	if kept != nil {
-		p.recordEndRes = append(p.recordEndRes, *kept)
-	}
-	return nil
-}
-func (p *recoveryFlowTestPort) JournalFinished(_ context.Context, _ proto.Interaction, status, _ string, _ bool) {
-	p.journalFinishedStatus = status
-}
-
-func TestFinishRecoveredEntryEndExistingPreservesReasonAndDenied(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Microsecond)
-
-	t.Run("expired keeps DismissedExpired reason on live prepared card", func(t *testing.T) {
-		h := newFakeHost(t)
-		h.SetStore(&platformtest.MemStore{})
-		card := &drQuarantineCard{
-			ix: proto.Interaction{
-				ID: "ix_rec_exp_live", MachineID: "mac", SessionID: "s1",
-				Kind: proto.IxPermission, CreatedAt: now,
-			},
-			prepared: &Prepared{Clarified: true},
-			done:     make(chan proto.Resolution, 1),
-		}
-		port := &recoveryFlowTestPort{drQuarantineResolvePort: drQuarantineResolvePort{base: h, durable: New(h), card: card}}
-		entry := JournalEntry{
-			ID: card.ix.ID, MachineID: "mac", SessionID: "s1", CreatedAt: now,
-			Status: "expired", Result: "Approval ix_rec_exp_live expired.", UpdatedAt: now,
-		}
-		var flow JournalFlow
-		flow.Journal.loaded = true
-		flow.Journal.list = []JournalEntry{entry}
-
-		if err := flow.FinishRecoveredEntry(port, entry); err != nil {
-			t.Fatalf("FinishRecoveredEntry(expired): %v", err)
-		}
-		if card.Resolution() == nil || card.Resolution().Reason != proto.DismissedExpired {
-			t.Fatalf("card resolution = %+v, want Reason=%q", card.Resolution(), proto.DismissedExpired)
-		}
-	})
-
-	t.Run("denied preserves Allow=false and denied report status on live prepared card", func(t *testing.T) {
-		h := newFakeHost(t)
-		h.SetStore(&platformtest.MemStore{})
-		card := &drQuarantineCard{
-			ix: proto.Interaction{
-				ID: "ix_rec_den_live", MachineID: "mac", SessionID: "s1",
-				Kind: proto.IxPermission, CreatedAt: now,
-			},
-			prepared: &Prepared{Clarified: true},
-			done:     make(chan proto.Resolution, 1),
-		}
-		port := &recoveryFlowTestPort{drQuarantineResolvePort: drQuarantineResolvePort{base: h, durable: New(h), card: card}}
-		entry := JournalEntry{
-			ID: card.ix.ID, MachineID: "mac", SessionID: "s1", CreatedAt: now,
-			Status: "denied", Result: "Owner declined.", UpdatedAt: now,
-		}
-		var flow JournalFlow
-		flow.Journal.loaded = true
-		flow.Journal.list = []JournalEntry{entry}
-
-		if err := flow.FinishRecoveredEntry(port, entry); err != nil {
-			t.Fatalf("FinishRecoveredEntry(denied): %v", err)
-		}
-		res := card.Resolution()
-		if res == nil || res.Allow == nil || *res.Allow || res.Dismiss {
-			t.Fatalf("denied live card resolution = %+v, want Allow=false and Dismiss=false", res)
-		}
-		if port.journalFinishedStatus != "denied" {
-			t.Fatalf("JournalFinished status = %q, want denied", port.journalFinishedStatus)
-		}
-	})
 }
 
 type dirtyDefaultAliasStore struct {

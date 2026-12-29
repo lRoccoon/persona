@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // The sidebar's pages as arranged in Settings › General › Sidebar pages: the order, the list and More, the defaults for new pages.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { adoptSidebarPrefs, arrangePages, arrangeSections, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, ordered, parsePrefs, projectLegacyHealthOmitted, resetSidebarPrefs, setPageGroup, setPageShown, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
-import { getHiddenNavPages, resetHiddenNavPages, setNavPageHidden, toggleNavPageHidden } from "./sidebar-display";
+import { adoptSidebarPrefs, arrangePages, arrangeSections, clearPageGroup, EXTENSION_CAP, getSidebarPrefs, isSidebarPageVisible, ordered, parsePrefs, projectLegacyHealthEnabled, projectLegacyHealthOmitted, resetSidebarPrefs, setPageGroup, setPageShown, TOP_PAGES, type SidebarPrefs } from "./sidebar-pages";
+import { getHiddenNavPages, getLocalEnabledNavPages, resetHiddenNavPages, resetLocalEnabledNavPages, setLocalEnabledNavPage, setNavPageHidden, toggleNavPageHidden } from "./sidebar-display";
 import { inList, movePage, setPageOrder, showTurnedOnPage } from "./sidebar-page-more";
 
 const NONE: SidebarPrefs = { order: [], shown: [], hidden: [] };
@@ -278,6 +278,68 @@ describe("legacy 'health' sidebar preferences projection (#41609)", () => {
     toggleNavPageHidden("p:health/home", false);
     expect(getHiddenNavPages().has("p:health/home")).toBe(true);
     expect(getHiddenNavPages().has("health")).toBe(false);
+    resetHiddenNavPages();
+  });
+
+  it("projects legacy 'health' in sidebar_enabled onto 'p:health/home' and clears it on local disable", () => {
+    const pages = [{ k: "home" }, { k: "p:health/home" }, { k: "p:markets/watchlist" }];
+    const legacyEnabled = new Set(["health"]);
+    const projected = projectLegacyHealthEnabled(pages.map((p) => p.k), legacyEnabled);
+    expect(projected?.has("p:health/home")).toBe(true);
+    expect(projected?.has("health")).toBe(false);
+    expect([...legacyEnabled]).toEqual(["health"]);
+
+    const plan = arrangeSections(pages, NONE, new Set(), legacyEnabled);
+    expect(plan.keys).toEqual(["p:health/home"]);
+    expect(plan.more.map((p) => p.k)).toEqual(["p:health/home"]);
+
+    resetLocalEnabledNavPages();
+    setLocalEnabledNavPage("health", true);
+    setLocalEnabledNavPage("p:health/home", false);
+    expect(getLocalEnabledNavPages().has("health")).toBe(false);
+    expect(getLocalEnabledNavPages().has("p:health/home")).toBe(false);
+  });
+});
+
+describe("default-hidden extension sidebar pages under visibility v2", () => {
+  it("hides both built-in and extension pages unless explicitly listed in sidebar_enabled, with sidebar_omitted winning", () => {
+    const catalog = [
+      { k: "home" },
+      { k: "settings" },
+      { k: "p:markets/watchlist" },
+      { k: "p:weekly-review/reviews" },
+      { k: "p:notes/index", group: { id: "notes", title: "Notes" } },
+    ];
+    expect(isSidebarPageVisible("home", new Set(), new Set())).toBe(false);
+    expect(isSidebarPageVisible("p:markets/watchlist", new Set(), new Set())).toBe(false);
+    expect(isSidebarPageVisible("p:markets/watchlist", new Set(["p:markets/watchlist"]), new Set())).toBe(true);
+    expect(isSidebarPageVisible("p:markets/watchlist", new Set(["p:markets/watchlist"]), new Set(["p:markets/watchlist"]))).toBe(false);
+
+    const empty = arrangeSections(catalog, NONE, new Set(), new Set());
+    expect(empty.sections.flatMap((s) => s.pages)).toEqual([]);
+    expect(empty.more).toEqual([]);
+    expect(empty.keys).toEqual([]);
+
+    const optedIn = arrangeSections(
+      catalog,
+      NONE,
+      new Set(["p:notes/index"]),
+      new Set(["p:markets/watchlist", "p:notes/index"]),
+    );
+    expect(optedIn.sections.flatMap((s) => s.pages).map((p) => p.k)).toEqual([]);
+    expect(optedIn.more.map((p) => p.k)).toEqual(["p:markets/watchlist"]);
+    expect(optedIn.keys).toEqual(["p:markets/watchlist"]);
+  });
+
+  it("enables extension pages and clears local omission via showTurnedOnPage", () => {
+    resetLocalEnabledNavPages();
+    resetHiddenNavPages();
+    setNavPageHidden("p:markets/watchlist", true);
+    showTurnedOnPage("p:markets/watchlist");
+    expect(getLocalEnabledNavPages().has("p:markets/watchlist")).toBe(true);
+    expect(getHiddenNavPages().has("p:markets/watchlist")).toBe(false);
+    expect(getSidebarPrefs().shown).toContain("p:markets/watchlist");
+    resetLocalEnabledNavPages();
     resetHiddenNavPages();
   });
 });

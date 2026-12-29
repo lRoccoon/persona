@@ -31,7 +31,7 @@ function harnessOf(report: MainExecution): string | undefined {
  *  with what it runs (a host, a container, a proxy; Claude Code, Codex) is engineering detail the everyday screen leaves
  *  to Settings › Assistant's Runs on group (`mainRuntimeDetails`; super rules 0 and 4, web usability audit item 80). */
 export function mainRuntimeSummary(main: string | undefined, report?: MainExecution, starting = false): string {
-  if (!main) return t(starting ? "main-runtime.starting" : "main-runtime.not_started");
+  if (!main) return starting ? t("main-runtime.starting") : "";
   if (report?.session_id !== main) return "";
   switch (report.state) {
     case "starting": return t("main-runtime.starting");

@@ -1305,13 +1305,7 @@ struct HubSettingsPage: View {
     }
 
     @ViewBuilder private func info(_ title: String, _ value: String, code: Bool = false) -> some View {
-        if AppStyle.current.usesBeautifulUI {
-            BUIListRow(title, value: value)
-        } else {
-            LabeledContent(title) {
-                Text(value).font(code ? Theme.Font.code : Theme.Font.body).lineLimit(1).truncationMode(.middle)
-            }
-        }
+        SettingsInfoRow(title, value, code: code)
     }
 }
 

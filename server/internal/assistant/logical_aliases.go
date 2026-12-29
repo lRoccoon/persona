@@ -57,7 +57,7 @@ func (s *Service) logicalSessionRoot(ctx context.Context, session string) string
 
 func (s *Service) explicitAssistantOwner(cfg Settings, sid string) string {
 	var dirMachine string
-	if d := s.directionOf(sid); d != nil && d.Outside == nil {
+	if d := s.directions().Of(sid); d != nil && d.Outside == nil {
 		dirMachine = d.MachineID
 	}
 	return logicalrow.ExplicitOwner(sid, cfg.Main, cfg.mainRouteMachine(), cfg.BackgroundSupervisor, cfg.BackgroundSupervisorMachineID, cfg.MachineID, dirMachine)

@@ -13,7 +13,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -31,17 +34,13 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 				ix := detachedTestCard("ix_detached_restart")
 				ix.ToolInput = json.RawMessage(`{"command":"printf approved","description":"test command"}`)
 				done := startDetachedTest(t, ft, ix)
-				clarifyFlow.DetachPendingOnOwnerMessage(clarifyPortFor(ft.s), ix.MachineID, ix.SessionID)
+				clarifyFlow.OwnerSpoke(resolvePortFor(ft.s), ix.MachineID, ix.SessionID)
 				first := awaitDetachedTest(t, done)
 				if first.err != nil || !first.res.Pending || first.res.Allow != nil || first.res.ApprovalID != ix.ID {
 					t.Fatalf("initial hook = %+v", first)
 				}
-				// The first process no longer owns the deadline after this point.
-				ft.s.fleet.mu.Lock()
-				card := ft.s.fleet.interactions[ix.ID]
-				deadline := card.ix.ExpiresAt
-				card.prepared.DecisionTimer.Stop()
-				ft.s.fleet.mu.Unlock()
+				card, _ := ft.s.fleet.cards.View(ix.ID)
+				deadline := card.Ix().ExpiresAt
 				switch decision {
 				case "applying":
 					if err := ft.s.approvals.Applying(journalPort(ft.s), ctx, ix); err != nil {
@@ -50,7 +49,7 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 				case "clarification":
 					// Asking a question pauses the live coordinator. Its outstanding
 					// turn cannot be reconstructed from the stored command alone.
-					if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), ctx, ix.ID, "What does this do?", "question-before-restart", nil, nil); err != nil {
+					if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), ctx, ix.ID, "What does this do?", "question-before-restart", nil, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "expired":
@@ -73,6 +72,8 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+
+				ft.s.fleet.cards.TakeID(ix.ID) // the first process owns the deadline no longer
 
 				// The scheduler must finalize an already-approved sibling before the
 				// fleet sweep can cancel its still-pending, now-expired history row.
@@ -160,7 +161,7 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 					}
 					return
 				}
-				if len(pending) != 1 || !sameApprovalOccurrence(pending[0], ix) || !pending[0].CreatedAt.Equal(ix.CreatedAt) ||
+				if len(pending) != 1 || !askround.SameOccurrence(pending[0], ix) || !pending[0].CreatedAt.Equal(ix.CreatedAt) ||
 					!pending[0].ExpiresAt.Equal(deadline) || rec.Status != "pending" || rec.Resolution != nil {
 					t.Fatalf("reloaded cards = %+v, durable outcome = %s %+v", pending, rec.Status, rec.Resolution)
 				}
@@ -178,8 +179,8 @@ func TestDetachedWaitingRestartPostgres(t *testing.T) {
 					go func() { answers <- s.resolve(ix.ID, answer) }()
 				}
 				firstClick, secondClick := <-answers, <-answers
-				if !((firstClick == nil && errors.Is(secondClick, errNotPending)) ||
-					(secondClick == nil && errors.Is(firstClick, errNotPending))) {
+				if !((firstClick == nil && errors.Is(secondClick, cardanswer.ErrNotPending)) ||
+					(secondClick == nil && errors.Is(firstClick, cardanswer.ErrNotPending))) {
 					t.Fatalf("duplicate answers: %v, %v; want exactly one winner", firstClick, secondClick)
 				}
 				result := waitFakeApprovalResult(t, ft.f, ix.ID)
@@ -286,18 +287,13 @@ func TestContendedLegacyNodeEndPinsLiveCardWithoutTimestamp(t *testing.T) {
 		runBubble(t, target, func(t *testing.T) {
 			ft := newFleetTest(t)
 			ix := permission("ix_legacy_no_created_at")
-			original := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
+			pendCard(ft.s, cardbooktest.Card{Ix: ix})
 			ft.s.record(ix)
-			release := ft.s.lockInteractionAdmission(ix.ID)
-			ft.s.fleet.mu.Lock()
-			ft.s.ixMapLocked()[ix.ID] = original
-			ft.s.fleet.mu.Unlock()
+			release := ft.s.fleet.admissions.Lock(ix.ID)
 			ft.s.endNodeInteraction(nodeInteractionEnd{ID: ix.ID}, "dismissed", "", nil)
 			want := 0
 			if target == "replacement" {
-				ft.s.fleet.mu.Lock()
-				ft.s.fleet.interactions[ix.ID] = &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-				ft.s.fleet.mu.Unlock()
+				pendCard(ft.s, cardbooktest.Card{Ix: ix})
 				want = 1
 			}
 			release()

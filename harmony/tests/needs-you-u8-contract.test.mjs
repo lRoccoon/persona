@@ -1454,3 +1454,358 @@ test('an unreadable view on a home-less role_pipeline task with ask decide falls
   });
   assert.equal(rolePipelineDockOwnsCount(new TodoWorkspaceItem(verifyAsk, MANAGER), false), true);
 });
+
+test('a non-direct needs_you main-origin task linked to a direction conversation is conserved on Main', () => {
+  const todo = testTodo('conv-linked', {
+    origin: MAIN,
+    conversation_id: D1,
+    view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+    agents: [{ machine_id: MACHINE, session_id: 's_conv', linked_at: AT }],
+  });
+  const session = sessionRow('s_conv', { state: 'needs_you' });
+  const mainRows = assistantTrayRows([todo], [session], [], {}, [], MANAGER, GROUP, MAIN, MAIN, NOW);
+  const mainRow = mainRows.find((row) => row.id === 'conv-linked');
+  assert.ok(mainRow && mainRow.bucket === 'needs' && mainRow.uncounted === false);
+  assert.equal(needsTrayCount(mainRows), 1);
+  const d1Rows = assistantTrayRows([todo], [session], [], {}, [], MANAGER, GROUP, D1, MAIN, NOW);
+  assert.equal(d1Rows.some((row) => row.id === 'conv-linked'), false);
+  assert.equal(needsTrayCount(d1Rows), 0);
+  assert.equal(needsTrayCount(mainRows) + needsTrayCount(d1Rows), 1);
+  assert.equal(todoBelongsToConversation(new TodoWorkspaceItem(todo, MANAGER), MAIN), true);
+  assert.equal(todoBelongsToConversation(new TodoWorkspaceItem(todo, MANAGER), D1), false);
+});
+
+test('effective_direction_id takes precedence over direction_id for scope routing', () => {
+  const routed = testTodo('effective-routed', {
+    origin: MAIN,
+    direction_id: D1,
+    effective_direction_id: 'd2',
+    view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+    agents: [{ machine_id: MACHINE, session_id: 's_eff_routed', linked_at: AT }],
+  });
+  const routedSession = sessionRow('s_eff_routed', { state: 'needs_you' });
+  const mainRows = assistantTrayRows([routed], [routedSession], [], {}, [], MANAGER, GROUP, MAIN, MAIN, NOW);
+  assert.equal(mainRows.some((row) => row.id === 'effective-routed'), false);
+  assert.equal(needsTrayCount(mainRows), 0);
+  const d2Rows = assistantTrayRows([routed], [routedSession], [], {}, [], MANAGER, GROUP, 'd2', MAIN, NOW);
+  const d2Row = d2Rows.find((row) => row.id === 'effective-routed');
+  assert.ok(d2Row && d2Row.bucket === 'needs' && d2Row.uncounted === false);
+  assert.equal(needsTrayCount(d2Rows), 1);
+  assert.equal(todoBelongsToConversation(new TodoWorkspaceItem(routed, MANAGER), 'd2'), true);
+  const inMain = testTodo('effective-main', {
+    origin: MAIN,
+    direction_id: D1,
+    effective_direction_id: MAIN,
+    view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+    agents: [{ machine_id: MACHINE, session_id: 's_eff_main', linked_at: AT }],
+  });
+  const inMainSession = sessionRow('s_eff_main', { state: 'needs_you' });
+  const inMainRows = assistantTrayRows([inMain], [inMainSession], [], {}, [], MANAGER, GROUP, MAIN, MAIN, NOW);
+  const inMainRow = inMainRows.find((row) => row.id === 'effective-main');
+  assert.ok(inMainRow && inMainRow.bucket === 'needs' && inMainRow.uncounted === false);
+  assert.equal(needsTrayCount(inMainRows), 1);
+  assert.equal(todoBelongsToConversation(new TodoWorkspaceItem(inMain, MANAGER), MAIN), true);
+});
+
+test('a non-direct needs_you main-origin parent attributed to D1 folds its D1 child and counts once', () => {
+  const parent = testTodo('parent-d1', {
+    origin: MAIN,
+    direction_id: D1,
+    view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+    agents: [{ machine_id: MACHINE, session_id: 's_parent_d1', linked_at: AT }],
+  });
+  const session = sessionRow('s_parent_d1', { state: 'needs_you' });
+  const d1Child = activeTodo('child-d1', { part_of: 'parent-d1' });
+  const d1Rows = assistantTrayRows([parent, d1Child], [session], [], {}, [], MANAGER, GROUP, D1, MAIN, NOW);
+  const d1Parent = d1Rows.find((row) => row.id === 'parent-d1');
+  assert.ok(d1Parent && d1Parent.bucket === 'needs' && d1Parent.uncounted === false);
+  assert.equal(d1Rows.some((row) => row.id === 'child-d1'), false);
+  assert.equal(needsTrayCount(d1Rows), 1);
+  const mainOnly = assistantTrayRows([parent], [session], [], {}, [], MANAGER, GROUP, MAIN, MAIN, NOW);
+  assert.equal(mainOnly.some((row) => row.id === 'parent-d1'), false);
+  assert.equal(needsTrayCount(mainOnly), 0);
+  const mainChild = testTodo('main-child-under-d1-parent', {
+    origin: MAIN,
+    part_of: 'parent-d1',
+    supervision: needsUser(),
+    ask: { outcome: 'decide', verdict: 'Choose', asked_at: AT, question: 'Choose one' },
+  });
+  const mainRows = assistantTrayRows([parent, mainChild], [session], [], {}, [], MANAGER, GROUP, MAIN, MAIN, NOW);
+  assert.equal(mainRows.some((row) => row.id === 'parent-d1'), false);
+  const mainChildRow = mainRows.find((row) => row.id === 'main-child-under-d1-parent');
+  assert.ok(mainChildRow && mainChildRow.bucket === 'needs' && mainChildRow.uncounted === false);
+  assert.equal(needsTrayCount(mainRows), 1);
+});
+
+test('a non-direct needs_you main-origin parent attributed to D2 does not hide its D1 child', () => {
+  const parent = testTodo('parent-d2', {
+    origin: MAIN,
+    direction_id: 'd2',
+    view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+    agents: [{ machine_id: MACHINE, session_id: 's_parent_d2', linked_at: AT }],
+  });
+  const session = sessionRow('s_parent_d2', { state: 'needs_you' });
+  const child = activeTodo('child-under-d2', { part_of: 'parent-d2' });
+  const d1Rows = assistantTrayRows([parent, child], [session], [], {}, [], MANAGER, GROUP, D1, MAIN, NOW);
+  assert.equal(d1Rows.some((row) => row.id === 'parent-d2'), false);
+  const childRow = d1Rows.find((row) => row.id === 'child-under-d2');
+  assert.ok(childRow && childRow.bucket === 'needs' && childRow.uncounted === false);
+  assert.equal(needsTrayCount(d1Rows), 1);
+});
+
+test('a non-direct needs_you pure Main parent counts on Main and folds its D1 child', () => {
+  const parent = testTodo('parent-pure-main', {
+    origin: MAIN,
+    view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+    agents: [{ machine_id: MACHINE, session_id: 's_pure_main', linked_at: AT }],
+  });
+  const session = sessionRow('s_pure_main', { state: 'needs_you' });
+  const d1Child = activeTodo('child-pure-main', { part_of: 'parent-pure-main' });
+  const mainRows = assistantTrayRows([parent, d1Child], [session], [], {}, [], MANAGER, GROUP, MAIN, MAIN, NOW);
+  const mainParent = mainRows.find((row) => row.id === 'parent-pure-main');
+  assert.ok(mainParent && mainParent.bucket === 'needs' && mainParent.uncounted === false);
+  assert.equal(mainRows.some((row) => row.id === 'child-pure-main'), false);
+  assert.equal(needsTrayCount(mainRows), 1);
+  const d1Rows = assistantTrayRows([parent, d1Child], [session], [], {}, [], MANAGER, GROUP, D1, MAIN, NOW);
+  assert.equal(d1Rows.some((row) => row.id === 'parent-pure-main'), false);
+  assert.equal(d1Rows.some((row) => row.id === 'child-pure-main'), false);
+  assert.equal(needsTrayCount(d1Rows), 0);
+});
+
+test('every non-empty scope home belongs to its own conversation and comparisons trim whitespace', () => {
+  const cases = [
+    { todo: testTodo('scope-effective', { origin: ' origin-a ', direction_id: ' direction-b ', effective_direction_id: ' effective-c ' }), home: 'effective-c' },
+    { todo: testTodo('scope-direction', { origin: ' origin-a ', direction_id: ' direction-b ' }), home: 'direction-b' },
+    { todo: testTodo('scope-origin', { origin: ' origin-a ' }), home: 'origin-a' },
+    { todo: testTodo('scope-supervisor', { origin: '', supervision: { supervisor: ' supervisor-d ' } }), home: 'supervisor-d' },
+    { todo: testTodo('todo_ask_scope', { origin: '', ask: { ask_conversation: ' ask-e ' } }), home: 'ask-e' },
+  ];
+  for (const entry of cases) {
+    const todo = new TodoWorkspaceItem(entry.todo, MANAGER);
+    assert.equal(todoBelongsToConversation(todo, entry.home), true, entry.todo.id);
+    assert.equal(todoBelongsToConversation(todo, ' ' + entry.home + ' '), true, entry.todo.id + ' padded');
+    assert.equal(todoBelongsToConversation(todo, 'other-conversation'), false, entry.todo.id + ' other');
+  }
+  const askNoConversation = new TodoWorkspaceItem(testTodo('todo_ask_no_conv', { origin: '', ask: {} }), MANAGER);
+  assert.equal(todoBelongsToConversation(askNoConversation, 'other-conversation'), false);
+  const emptyScope = new TodoWorkspaceItem(testTodo('empty-scope', { origin: '   ' }), MANAGER);
+  assert.equal(todoBelongsToConversation(emptyScope, 'main'), false);
+});
+
+function needsYouTask(id, overrides = {}) {
+  return testTodo(id, {
+    origin: MAIN,
+    view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+    agents: [{ machine_id: MACHINE, session_id: 's_' + id, linked_at: AT }],
+    ...overrides,
+  });
+}
+
+function d1Membership(kind, id) {
+  if (kind === 'card') {
+    return { items: [{ id: 'card-' + id, kind: 'task', ref: id, at: AT }], plans: {} };
+  }
+  if (kind === 'plan_slot') {
+    return { items: [], plans: { p: { id: 'p', conversation: D1, state: 'started', tasks: [{ todo_id: id }] } } };
+  }
+  return { items: [], plans: {} };
+}
+
+function surfaceNeedsCounts(todo, options = {}) {
+  const session = sessionRow('s_' + todo.id, { state: 'needs_you' });
+  const requests = options.nonDirectReq
+    ? [new TrayRequest(MACHINE, 's_' + todo.id, 'perm-' + todo.id, 'Allow Bash', NOW, false)]
+    : [];
+  const membership = d1Membership(options.membership || 'none', todo.id);
+  const count = (conversation, items, plans) =>
+    needsTrayCount(assistantTrayRows([todo], [session], items, plans, requests, MANAGER, GROUP, conversation, MAIN, NOW));
+  return {
+    main: count(MAIN, [], {}),
+    d1: count(D1, membership.items, membership.plans),
+    d2: count('d2', [], {}),
+  };
+}
+
+test('a main-origin direction-linked task with a D1 card or plan slot is conserved on Main', () => {
+  for (const membership of ['card', 'plan_slot', 'card_and_plan_slot']) {
+    for (const nonDirectReq of [false, true]) {
+      const id = 'p1-' + membership + (nonDirectReq ? '-req' : '-none');
+      const todo = needsYouTask(id, { origin: MAIN, conversation_id: D1 });
+      const session = sessionRow('s_' + id, { state: 'needs_you' });
+      const requests = nonDirectReq
+        ? [new TrayRequest(MACHINE, 's_' + id, 'perm-' + id, 'Allow Bash', NOW, false)]
+        : [];
+      const items = membership === 'plan_slot'
+        ? []
+        : [{ id: 'card-' + id, kind: 'task', ref: id, at: AT }];
+      const plans = membership === 'card'
+        ? {}
+        : { p: { id: 'p', conversation: D1, state: 'started', tasks: [{ todo_id: id }] } };
+      const mainRows = assistantTrayRows([todo], [session], [], {}, requests, MANAGER, GROUP, MAIN, MAIN, NOW);
+      const d1Rows = assistantTrayRows([todo], [session], items, plans, requests, MANAGER, GROUP, D1, MAIN, NOW);
+      const label = membership + (nonDirectReq ? ' with non-direct request' : ' without request');
+      const mainRow = mainRows.find((row) => row.id === id);
+      assert.ok(mainRow && mainRow.bucket === 'needs' && mainRow.uncounted === false, label + ' Main row');
+      assert.equal(needsTrayCount(mainRows), 1, label + ' Main count');
+      assert.equal(d1Rows.some((row) => row.id === id), false, label + ' D1 row');
+      assert.equal(needsTrayCount(d1Rows), 0, label + ' D1 count');
+      assert.equal(needsTrayCount(mainRows) + needsTrayCount(d1Rows), 1, label + ' total');
+    }
+  }
+});
+
+test('stale direction fields and supervisor links count the task on one surface only', () => {
+  const cases = [
+    { id: 'p2-eff-main', overrides: { origin: MAIN, direction_id: D1, effective_direction_id: MAIN }, expected: { main: 1, d1: 0, d2: 0 } },
+    { id: 'p2-eff-d2', overrides: { origin: MAIN, direction_id: D1, effective_direction_id: 'd2' }, expected: { main: 0, d1: 0, d2: 1 } },
+    { id: 'p2-origin-d1-eff-main', overrides: { origin: D1, effective_direction_id: MAIN }, expected: { main: 1, d1: 0, d2: 0 } },
+    { id: 'p2-supervisor-d1', overrides: { origin: MAIN, supervision: { supervisor: D1 } }, expected: { main: 1, d1: 0, d2: 0 } },
+  ];
+  for (const entry of cases) {
+    for (const nonDirectReq of [false, true]) {
+      const todo = needsYouTask(entry.id + (nonDirectReq ? '-req' : ''), entry.overrides);
+      const counts = surfaceNeedsCounts(todo, { nonDirectReq });
+      const label = entry.id + (nonDirectReq ? ' with non-direct request' : ' without request');
+      assert.equal(counts.main, entry.expected.main, label + ' Main');
+      assert.equal(counts.d1, entry.expected.d1, label + ' D1');
+      assert.equal(counts.d2, entry.expected.d2, label + ' D2');
+      assert.equal(counts.main + counts.d1 + counts.d2, 1, label + ' total');
+    }
+  }
+});
+
+test('a home-less needs-you task with a D1 card or plan slot is conserved on Main', () => {
+  for (const membership of ['card', 'plan_slot', 'card_and_plan_slot']) {
+    for (const nonDirectReq of [false, true]) {
+      const id = 'homeless-' + membership + (nonDirectReq ? '-req' : '-none');
+      const todo = needsYouTask(id, { origin: '' });
+      const session = sessionRow('s_' + id, { state: 'needs_you' });
+      const requests = nonDirectReq
+        ? [new TrayRequest(MACHINE, 's_' + id, 'perm-' + id, 'Allow Bash', NOW, false)]
+        : [];
+      const items = membership === 'plan_slot'
+        ? []
+        : [{ id: 'card-' + id, kind: 'task', ref: id, at: AT }];
+      const plans = membership === 'card'
+        ? {}
+        : { p: { id: 'p', conversation: D1, state: 'started', tasks: [{ todo_id: id }] } };
+      const mainRows = assistantTrayRows([todo], [session], [], {}, requests, MANAGER, GROUP, MAIN, MAIN, NOW);
+      const d1Rows = assistantTrayRows([todo], [session], items, plans, requests, MANAGER, GROUP, D1, MAIN, NOW);
+      const d2Rows = assistantTrayRows([todo], [session], [], {}, requests, MANAGER, GROUP, 'd2', MAIN, NOW);
+      const label = membership + (nonDirectReq ? ' with non-direct request' : ' without request');
+      assert.equal(needsTrayCount(mainRows), 1, label + ' Main');
+      assert.equal(needsTrayCount(d1Rows), 0, label + ' D1');
+      assert.equal(needsTrayCount(d2Rows), 0, label + ' D2');
+      assert.equal(needsTrayCount(mainRows) + needsTrayCount(d1Rows) + needsTrayCount(d2Rows), 1, label + ' total');
+    }
+  }
+});
+
+test('a D2-routed parent with a D1 card or slot and non-direct request does not hide its D1 child', () => {
+  for (const membership of ['card', 'plan_slot']) {
+    const parentId = 'parent-p1-' + membership;
+    const childId = 'child-p1-' + membership;
+    const parent = needsYouTask(parentId, {
+      origin: MAIN,
+      direction_id: D1,
+      effective_direction_id: 'd2',
+    });
+    const child = activeTodo(childId, { part_of: parentId });
+    const session = sessionRow('s_' + parentId, { state: 'needs_you' });
+    const request = new TrayRequest(MACHINE, 's_' + parentId, 'perm-' + parentId, 'Allow Bash', NOW, false);
+    const membershipInput = d1Membership(membership, parentId);
+    const d1Rows = assistantTrayRows([parent, child], [session], membershipInput.items, membershipInput.plans, [request], MANAGER, GROUP, D1, MAIN, NOW);
+    assert.equal(d1Rows.some((row) => row.id === parentId), false, membership + ' D1 parent row');
+    const childRow = d1Rows.find((row) => row.id === childId);
+    assert.ok(childRow && childRow.bucket === 'needs' && childRow.uncounted === false, membership + ' D1 child row');
+    assert.equal(needsTrayCount(d1Rows), 1, membership + ' D1 count');
+  }
+});
+
+test('a Main-carried parent folds its D1 child and stays conserved across Main and D1', () => {
+  const cases = [
+    { name: 'conversation-linked-card', overrides: { origin: MAIN, conversation_id: D1 }, membership: 'card' },
+    { name: 'conversation-linked-slot', overrides: { origin: MAIN, conversation_id: D1 }, membership: 'plan_slot' },
+    { name: 'origin-d1-effective-main', overrides: { origin: D1, effective_direction_id: MAIN }, membership: 'none' },
+  ];
+  for (const entry of cases) {
+    const parentId = 'parent-p1-main-' + entry.name;
+    const childId = 'child-p1-main-' + entry.name;
+    const parent = needsYouTask(parentId, entry.overrides);
+    const child = activeTodo(childId, { part_of: parentId });
+    const session = sessionRow('s_' + parentId, { state: 'needs_you' });
+    const membershipInput = d1Membership(entry.membership, parentId);
+    const mainRows = assistantTrayRows([parent, child], [session], [], {}, [], MANAGER, GROUP, MAIN, MAIN, NOW);
+    const d1Rows = assistantTrayRows([parent, child], [session], membershipInput.items, membershipInput.plans, [], MANAGER, GROUP, D1, MAIN, NOW);
+    const mainParent = mainRows.find((row) => row.id === parentId);
+    assert.ok(mainParent && mainParent.bucket === 'needs' && mainParent.uncounted === false, entry.name + ' Main parent');
+    assert.equal(mainRows.some((row) => row.id === childId), false, entry.name + ' Main child folded');
+    assert.equal(needsTrayCount(mainRows), 1, entry.name + ' Main count');
+    assert.equal(d1Rows.some((row) => row.id === parentId), false, entry.name + ' D1 parent');
+    assert.equal(d1Rows.some((row) => row.id === childId), false, entry.name + ' D1 child');
+    assert.equal(needsTrayCount(d1Rows), 0, entry.name + ' D1 count');
+    assert.equal(needsTrayCount(mainRows) + needsTrayCount(d1Rows), 1, entry.name + ' total');
+  }
+});
+
+test('live cross-surface conservation holds across scope fields and D1 memberships', () => {
+  const surfaces = [MAIN, D1, 'd2'];
+  const origins = ['', MAIN, D1, 'd2'];
+  const directions = ['', MAIN, D1, 'd2'];
+  const effectives = ['', MAIN, D1, 'd2'];
+  const conversations = ['', D1];
+  const supervisors = ['', MAIN, D1, 'd2'];
+  const memberships = ['none', 'card', 'plan_slot'];
+  let cases = 0;
+  for (const origin of origins) {
+    for (const direction_id of directions) {
+      for (const effective_direction_id of effectives) {
+        for (const conversation_id of conversations) {
+          for (const supervisor of supervisors) {
+            for (const membership of memberships) {
+              for (const nonDirectReq of [false, true]) {
+                cases++;
+                const id = 'grid-' + cases;
+                const raw = {
+                  id,
+                  manager: MANAGER,
+                  title: 'Grid ' + cases,
+                  origin,
+                  direction_id,
+                  effective_direction_id,
+                  conversation_id,
+                  created_at: AT,
+                  updated_at: AT,
+                  view: { phase: 'needs_you', section: 'needs_you', reason: 'agent_asks', rank: 0 },
+                  agents: [{ machine_id: MACHINE, session_id: 's_' + id, linked_at: AT }],
+                };
+                if (supervisor) raw.supervision = { supervisor };
+                const session = sessionRow('s_' + id, { state: 'needs_you' });
+                const requests = nonDirectReq
+                  ? [new TrayRequest(MACHINE, 's_' + id, 'req-' + id, 'Allow Bash', NOW, false)]
+                  : [];
+                const membershipInput = d1Membership(membership, id);
+                const counts = {};
+                for (const surface of surfaces) {
+                  const items = surface === D1 ? membershipInput.items : [];
+                  const plans = surface === D1 ? membershipInput.plans : {};
+                  counts[surface] = needsTrayCount(
+                    assistantTrayRows([raw], [session], items, plans, requests, MANAGER, GROUP, surface, MAIN, NOW)
+                  );
+                }
+                const expectedHome = (effective_direction_id || direction_id || origin || supervisor || '').trim() || MAIN;
+                const total = counts[MAIN] + counts[D1] + counts['d2'];
+                const label = JSON.stringify({ origin, direction_id, effective_direction_id, conversation_id, supervisor, membership, nonDirectReq });
+                assert.equal(total, 1, 'conservation ' + label + ' ' + JSON.stringify(counts));
+                for (const surface of surfaces) {
+                  assert.equal(counts[surface], surface === expectedHome ? 1 : 0, 'surface ' + surface + ' ' + label + ' ' + JSON.stringify(counts));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(cases >= 2000, 'grid size ' + cases);
+});

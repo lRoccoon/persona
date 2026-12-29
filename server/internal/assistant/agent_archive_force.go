@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -70,7 +71,7 @@ func (s *Service) forceArchiveConfirmation(ctx context.Context, mid, sid string)
 	}
 	closedAt := time.Now().UTC()
 	idleclose.CancelCapturedConfirmations(s.pendingInteractions(), row.MachineID, sid, ixIDs, s.resolve, func(id string, err error) {
-		if !errors.Is(err, errNotPending) {
+		if !errors.Is(err, cardanswer.ErrNotPending) {
 			s.logf("force archive %s: cancel confirmation %s after close: %v", short(sid), id, err)
 		}
 	})
@@ -80,6 +81,7 @@ func (s *Service) forceArchiveConfirmation(ctx context.Context, mid, sid string)
 	}
 	if publishMark != 0 {
 		s.publishListAtArchiveMark(row.MachineID, publishMark)
+		s.refreshDirectionTree(false)
 	}
 	return nil
 }

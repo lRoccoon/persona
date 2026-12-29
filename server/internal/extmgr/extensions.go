@@ -21,7 +21,6 @@ import (
 	"time"
 
 	sdkmail "github.com/nwverse/persona/sdk/go/mailwire"
-	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -736,21 +735,21 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 	h.addStandardBuiltins(reg)
 	reg.Bootstraps = h.opts.BuiltinBootstraps
 	loadErr := reg.Load(ctx)
-	h.tellRecordingPackaged(reg) // before anything asks whether recording is present
 	ps.loadFailed.Store(loadErr != nil)
 	if loadErr != nil {
 		h.logf("plugins: %v", loadErr)
 		// Without every extension read, the computers' Agents would lose the skills of those that were not: none are
 		// sent until the manager starts again (agent_skills.go).
 		ps.agentSkillsState.hold()
-	} else {
-		h.prepareRecordingCandidateTrial(ctx, reg)
 	}
 	h.fixMachineSettings(ctx, reg) // machine names typed into settings become ids (extension_machines.go)
 	ps.mu.Lock()
 	ps.reg = reg
 	sandboxmedia.SweepAll(reg)
 	ps.mu.Unlock()
+	for _, p := range reg.List() { // before any of them starts
+		h.packageChanged(p.Record.ID)
+	}
 	if h.cfg != nil && h.cfg.ExtensionMemoryEngines != nil {
 		ps.memory.ReplaceEngines(h.cfg.ExtensionMemoryEngines)
 	}
@@ -1258,32 +1257,6 @@ func (ps *extensions) reconcileRuntime(ctx context.Context, id string, rollbackF
 	return ps.applyRuntime(ctx, id, rollbackFrom)
 }
 
-// recordingRuntimeEnabled applies the legacy-selection seal even when the stored row says enabled.
-func recordingRuntimeEnabled(id string, storedEnabled bool) bool {
-	return recordingRuntimeEnabledFor(id, storedEnabled, false)
-}
-
-func recordingRuntimeEnabledFor(id string, storedEnabled, candidateSelected bool) bool {
-	if id == recordingExtensionID && !candidateSelected {
-		return false
-	}
-	return storedEnabled
-}
-
-func (h *Manager) recordingCandidateSelected() bool {
-	if h == nil || h.opts.RecordingRuntime == nil {
-		return false
-	}
-	runtime := h.opts.RecordingRuntime
-	return runtime.Enabled() && runtime.SelectionError() == nil && runtime.Selected() == meetingbook.WriterCandidate
-}
-
-// recordingRoutesControlled includes a failed candidate selection. In that state no legacy Layer was constructed, so
-// a missing candidate announcement must produce an explicit unavailable response rather than a native 404/fallback.
-func (h *Manager) recordingRoutesControlled() bool {
-	return h != nil && h.opts.RecordingRuntime != nil && h.opts.RecordingRuntime.RoutesControlled()
-}
-
 func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom *extension.Extension) (*extension.Extension, *hubExtension) {
 	ctx = ps.runtimeContext(ctx)
 	if ps.packageSwapBlocksOldRuntime(id) {
@@ -1343,9 +1316,7 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		// its failure is recorded for watchUpgrade's honest verdict.
 		_ = ps.restoreUpgradeBackup(id, *restore)
 	}
-	if ps.h != nil && id == recordingExtensionID { // the old program has stopped; the slot may have changed
-		ps.h.tellRecordingPackaged(ps.reg)
-	}
+	ps.h.packageChanged(id) // the old program has stopped
 	p, epoch := ps.reg.SnapshotExactWithSettingsEpoch(id)
 	if (id == githubwire.ID || id == mailID) && ps.reg.ModuleHeld(id) {
 		return nil, nil
@@ -1357,10 +1328,9 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		}
 		return nil, nil
 	}
-	// Defense in depth for an enabled recording row or a registry restored before KeepOff: C5b supplies host
-	// transports but does not cut recording traffic over to the candidate. Other extensions keep their stored state.
-	candidateSelected := ps.h != nil && ps.h.recordingCandidateSelected()
-	p.Record.Enabled = recordingRuntimeEnabledFor(id, p.Record.Enabled, candidateSelected)
+	if ps.h.withheld(id) != nil { // its stored switch stays the owner's
+		p.Record.Enabled = false
+	}
 	hp := &hubExtension{id: id, kind: p.Manifest.Kind(), stats: ps.stats.of(id), recordUpdatedAt: p.Record.UpdatedAt, started: p, settingsEpoch: &epoch}
 	if ps.h != nil {
 		hp.seams = ps.h.opts.Runtime

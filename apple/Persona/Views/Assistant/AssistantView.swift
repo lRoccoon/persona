@@ -581,19 +581,16 @@ struct AssistantView: View {
     }
 
     @inline(never) private func applyRoutedTaskChanges(_ base: AnyView) -> AnyView {
-        let fullAgent = TasksStore.shared.fullAgent
-        let detailTask = TasksStore.shared.detailTask
-        let detailAgent = TasksStore.shared.detailAgent
-        // Name the observed values once so the compiler does not re-infer the shared store through each modifier.
-        let observedTasks = (fullAgent: fullAgent, hasDetail: taskDetailByValue && (detailTask != nil || detailAgent != nil))
+        let router = TaskNavigationRouter.shared
+        // Observe the dedicated navigation router instead of TasksStore so feed/data changes do not wake routing (P5).
+        let observedTasks = (fullAgent: router.fullAgent, hasDetail: taskDetailByValue && router.hasPendingDetail)
         return AnyView(base
-            // A task's card in the conversation, or Full Screen in an agent's sheet (TasksStore.expand): its page pushed
-            // here, a drill-down from the conversation in every layout (#9971). In the Sidebar layout too it is pushed, not
-            // made a root (a root is what the sidebar picks, #8359): it has Back to the conversation, and the sidebar's
-            // selection stays on the conversation.
-            .onChange(of: observedTasks.fullAgent, initial: true) { _, key in
-                guard let key else { return }
-                TasksStore.shared.fullAgent = nil
+            // A task's card in the conversation, or Full Screen in an agent's sheet (TaskNavigationRouter.expand): its
+            // page pushed here, a drill-down from the conversation in every layout (#9971). In the Sidebar layout too it
+            // is pushed, not made a root (a root is what the sidebar picks, #8359): it has Back to the conversation, and
+            // the sidebar's selection stays on the conversation.
+            .onChange(of: observedTasks.fullAgent, initial: true) { _, _ in
+                guard let key = router.takeFullAgent() else { return }
                 navPath.wrappedValue.append(key)
                 if !leaving {
                     foldNav?.recordAssistantAgent(key: key, manager: nil, depth: navPath.wrappedValue.count,
@@ -605,7 +602,7 @@ struct AssistantView: View {
             // (`detailPresentation`), a pick in the sidebar replaced the root under it and the page stayed in front.
             .onChange(of: observedTasks.hasDetail,
                       initial: true) { _, asked in
-                guard asked, let route = TasksStore.shared.takeDetail() else { return }
+                guard asked, let route = router.takeDetail() else { return }
                 navPath.wrappedValue.append(route)
             }
             .environment(\.taskDetailByValue, taskDetailByValue))
@@ -1410,8 +1407,7 @@ struct AssistantView: View {
         // back to the root, or to another conversation, takes it away (else the next chat would push it again). A
         // phone's task sheet stays as it was.
         if widthClass == .regular {
-            TasksStore.shared.detailTask = nil
-            TasksStore.shared.detailAgent = nil
+            TaskNavigationRouter.shared.clearDetail()
         }
         #endif
     }
@@ -1845,7 +1841,7 @@ struct AssistantWelcome: View {
     }
 
     @ViewBuilder private var things: some View {
-        if AppStyle.current.usesBeautifulUI {
+        StyleAdaptiveView {
             // BeautifulUI's list card: one row per thing to ask, its mark, what it is and how it is put.
             BUIListSection(String(localized: "Things to Ask")) {
                 ForEach(suggestions, id: \.title) { s in
@@ -1860,22 +1856,24 @@ struct AssistantWelcome: View {
                     .modifier(WelcomeFold.Mark(first: s.title == suggestions.first?.title))
                 }
             }
-        } else if let cardRows {
-            // The shell's few cards are all made, wherever they are (#4073): a lazy grid never makes the ones below the
-            // page, and at the largest text sizes the greeting already fills it, so the fold was never measured and
-            // Needs You took every row it had over the composer.
-            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-                let shown = Array(suggestions.prefix(cardRows * 2))
-                let rows = stride(from: 0, to: shown.count, by: 2).map { Array(shown[$0..<min($0 + 2, shown.count)]) }
-                ForEach(rows, id: \.[0].title) { row in
-                    GridRow {
-                        ForEach(row, id: \.title) { card($0) }
+        } plain: {
+            if let cardRows {
+                // The shell's few cards are all made, wherever they are (#4073): a lazy grid never makes the ones below the
+                // page, and at the largest text sizes the greeting already fills it, so the fold was never measured and
+                // Needs You took every row it had over the composer.
+                Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                    let shown = Array(suggestions.prefix(cardRows * 2))
+                    let rows = stride(from: 0, to: shown.count, by: 2).map { Array(shown[$0..<min($0 + 2, shown.count)]) }
+                    ForEach(rows, id: \.[0].title) { row in
+                        GridRow {
+                            ForEach(row, id: \.title) { card($0) }
+                        }
                     }
                 }
-            }
-        } else {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                ForEach(suggestions, id: \.title) { card($0) }
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    ForEach(suggestions, id: \.title) { card($0) }
+                }
             }
         }
     }
@@ -1958,7 +1956,7 @@ struct TypingIndicator: View {
     @State private var phase = 0.0
 
     var body: some View {
-        if compact { compactStatus } else if AppStyle.current.usesBeautifulUI { shimmer } else { dots }
+        if compact { compactStatus } else { StyleAdaptiveView { shimmer } plain: { dots } }
     }
 
     /// The BeautifulUI style: its thinking header while it works, the sparkle and the words with the shimmer across them.
@@ -2806,7 +2804,7 @@ struct AssistantToolsRow: View {
         let count = steps.reduce(0) { $0 + $1.tools } // a fold counts the calls it stands for
         let running = calls.last.map(\.isRunning) ?? false
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            if AppStyle.current.usesBeautifulUI {
+            StyleAdaptiveView {
                 // BeautifulUI's chip run, as in an agent's chat: one chip per kind of tool (a spinner while one runs).
                 Button(action: toggle) {
                     ToolChipGroup(ToolRunSummary.chips(calls), isOpen: open, isRunning: running)
@@ -2815,7 +2813,7 @@ struct AssistantToolsRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(count) tool calls: \(sources(calls))")
-            } else {
+            } plain: {
                 Button(action: toggle) {
                     HStack(spacing: Theme.Space.sm) {
                         if running {

@@ -246,6 +246,23 @@ func TestRecordStoreAddReplayConflictUndoAndRange(t *testing.T) {
 	}
 }
 
+func TestRecordStoreReadsSavedEmptyItems(t *testing.T) {
+	in, err := New(Options{Store: newRecordTestHub(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.SaveItems(t.Context(), 0, []ItemID{}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := in.Items(t.Context())
+	if err != nil || !state.Saved || state.Revision != 1 || state.Items == nil || len(state.Items) != 0 {
+		t.Fatalf("read saved empty items = %+v, %v", state, err)
+	}
+	if _, err := in.SaveItems(t.Context(), state.Revision, []ItemID{ItemWater}); err != nil {
+		t.Fatalf("re-enable water: %v", err)
+	}
+}
+
 func TestRecordStoreItemsReminderImportAndFinish(t *testing.T) {
 	store := newRecordTestHub(t)
 	ctx := context.Background()

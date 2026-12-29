@@ -45,18 +45,13 @@ func (h *Hub) machineNodeCall(m *Machine) httpauth.MachineNodeCall {
 // machineOpsDeps is the root adapter for the machine operation and list routes in httpauth.
 func (h *Hub) machineOpsDeps() httpauth.MachineOpsDeps {
 	return httpauth.MachineOpsDeps{
-		FullDevice: func(r *http.Request) bool {
-			return principalOf(r.Context()).Role == roleFull
-		},
-		Actor: func(r *http.Request) string {
-			return principalOf(r.Context()).ID
-		},
+		FullDevice: func(r *http.Request) bool { return principalOf(r.Context()).Role == roleFull },
+		Actor:      func(r *http.Request) string { return principalOf(r.Context()).ID },
 		WithMachine: func(fn func(http.ResponseWriter, *http.Request, string, httpauth.MachineNodeCall)) http.HandlerFunc {
-			return h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) {
-				fn(w, r, m.cfg.ID, h.machineNodeCall(m))
-			})
+			return h.withMachine(func(w http.ResponseWriter, r *http.Request, m *Machine) { fn(w, r, m.cfg.ID, h.machineNodeCall(m)) })
 		},
 		Logf:              h.logf,
+		CallBus:           h.callBus,
 		MachineList:       h.machineList,
 		ExtensionManager:  extensionManager,
 		MachineOwner:      h.machineOwner,

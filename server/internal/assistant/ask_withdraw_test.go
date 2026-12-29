@@ -12,6 +12,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -187,9 +188,7 @@ func TestAskUserWithdrawRejectsCrossOriginAndUserOwnedCards(t *testing.T) {
 		{ID: "ix_agent_q", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion, ToolName: "AskUserQuestion", CanCancel: true, Questions: []proto.Question{{Question: "Agent question?"}}, ExpiresAt: time.Now().Add(time.Hour)},
 	}
 	for _, ix := range otherCards {
-		ft.s.fleet.mu.Lock()
-		ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-		ft.s.fleet.mu.Unlock()
+		pendCard(ft.s, cardbooktest.Card{Ix: ix})
 		if _, err := runAskWithdraw(ft.s, "mac", "s1", map[string]any{"interaction_id": ix.ID, "reason": "obsolete"}); err == nil {
 			t.Errorf("withdrawal of %s (%s/%s) succeeded, want rejection", ix.ID, ix.Kind, ix.ToolName)
 		}
@@ -357,7 +356,7 @@ func TestRestartInvalidationDeliversSafeContextForAskUserAndApproval(t *testing.
 			ExpiresAt: time.Now().Add(time.Hour),
 		}
 		done := startPreparedInteraction(t, ft, ix, approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) { return "applied", nil }})
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), ix.ID, "Why?", "owner-restart-summary", nil, nil); err != nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), ix.ID, "Why?", "owner-restart-summary", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		awaitPreparedTest(t, done)

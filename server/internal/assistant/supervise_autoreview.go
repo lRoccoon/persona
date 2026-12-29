@@ -1099,7 +1099,7 @@ func (s *Service) hasPendingSessionInteraction(machine, sid string) bool {
 	if sid == "" {
 		return false
 	}
-	return slices.ContainsFunc(s.fleet.sessionCardViews(sid), func(v fleetstate.ActiveCardView) bool {
+	return slices.ContainsFunc(s.fleet.cards.ViewsOf(sid), func(v fleetstate.ActiveCardView) bool {
 		return !v.Claimed() && s.sameMachine(v.MachineID(), machine)
 	})
 }

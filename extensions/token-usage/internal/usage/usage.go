@@ -57,7 +57,7 @@ func (t *Tokens) add(b store.Bucket) {
 	t.Requests = satAddInt(t.Requests, b.Requests)
 }
 
-// Share is one name's sums: a model, a machine or a launcher.
+// Share is one ranked group's sums. Days use the calendar date as the name.
 type Share struct {
 	Name string `json:"name"`
 	Tokens
@@ -67,6 +67,7 @@ type Share struct {
 type DayTotal struct {
 	Date string `json:"date"`
 	Tokens
+	recorded bool // distinguishes matching zero counts from a gap in the trend
 }
 
 // Filter keeps the buckets a view shows. An empty field keeps all of that kind.
@@ -108,7 +109,6 @@ func Summarize(st *store.State, today time.Time, days int, loc *time.Location, f
 	start := end.AddDate(0, 0, -(days - 1))
 	before := start.AddDate(0, 0, -days)
 	r := Range{Days: days, Trend: make([]DayTotal, days)}
-	recorded := make([]bool, days)
 	for i := range r.Trend {
 		r.Trend[i].Date = start.AddDate(0, 0, i).Format("2006-01-02")
 	}
@@ -124,8 +124,8 @@ func Summarize(st *store.State, today time.Time, days int, loc *time.Location, f
 				continue
 			}
 			if i >= 0 {
-				if !recorded[i] {
-					recorded[i] = true
+				if !r.Trend[i].recorded {
+					r.Trend[i].recorded = true
 					r.RecordedDays++
 				}
 				r.Total.add(b)
@@ -140,6 +140,18 @@ func Summarize(st *store.State, today time.Time, days int, loc *time.Location, f
 	}
 	r.Models, r.Machines, r.Launchers = ranked(models), ranked(machines), ranked(launchers)
 	return r
+}
+
+// DayShares returns only dates with matching buckets, in calendar order.
+// Ranking the copy leaves the complete chart series in place.
+func (r Range) DayShares() []Share {
+	rows := make([]Share, 0, r.RecordedDays)
+	for _, day := range r.Trend {
+		if day.recorded {
+			rows = append(rows, Share{Name: day.Date, Tokens: day.Tokens})
+		}
+	}
+	return rows
 }
 
 // add counts b under name.

@@ -230,8 +230,13 @@ func (d captureDocs) UpdateLive(ctx context.Context, id string, fn func(*docwrit
 
 func (d captureDocs) AppendHubLive(ctx context.Context, id string, sg docwriter.LiveSegment, exact bool, isBack func() bool, assumed ...docwriter.SpokenSpan) (docwriter.Live, int, bool, error) {
 	l, at, back, err := d.Service.AppendHubLive(ctx, id, sg, exact, isBack, assumed...)
-	if at >= 0 {
+	switch {
+	case at >= 0:
 		d.app.onLiveLines(id)
+	case err == nil:
+		// Said with the role off, as in every meeting the web records: the live log and the room get nothing, and
+		// without a live log the explainer reads the hub's transcript.
+		d.app.kickExplainer(id, false)
 	}
 	return l, at, back, err
 }

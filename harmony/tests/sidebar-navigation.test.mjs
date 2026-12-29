@@ -103,15 +103,29 @@ test('Saving mixed aliases deduplicates pages and keeps the assignment under the
 test('Omission removes main, grouped, More and settings entries without changing their saved placements', () => {
   const pages = readSidebarPages(fixture.web);
   const available = ['p:notes/index', ...spaces];
-  const project = (omitted, enabled = allSpaceKeys) =>
-    arrangeHarmonyNavigationPages(available, pages, new Set(), omitted, enabled);
+  const allKeysWithExt = ['p:notes/index', ...allSpaceKeys];
+  const project = (omitted, enabled = allKeysWithExt, v2OptIn = true) =>
+    arrangeHarmonyNavigationPages(available, pages, new Set(), omitted, enabled, v2OptIn);
   const original = project([]);
   assert.deepEqual(project(['schedules', 'p:notes/index', 'kb', 'settings']), {
     shownSpaces: ['overview'], hiddenSpaces: [], orderedCanonicalKeys: ['home']
   });
-  // With empty sidebar_enabled, only non-omitted extension pages remain visible.
+  // Under v2, empty sidebar_enabled hides all built-in and extension pages.
   assert.deepEqual(project([], []), {
+    shownSpaces: [], hiddenSpaces: [], orderedCanonicalKeys: []
+  });
+  // Explicit opt-in enables extension pages, and sidebar_omitted still wins over sidebar_enabled.
+  assert.deepEqual(project([], ['p:notes/index']), {
     shownSpaces: ['p:notes/index'], hiddenSpaces: [], orderedCanonicalKeys: ['p:notes/index']
+  });
+  assert.deepEqual(project(['p:notes/index'], ['p:notes/index']), {
+    shownSpaces: [], hiddenSpaces: [], orderedCanonicalKeys: []
+  });
+  // On pre-v2 hubs (v2OptIn = false), built-in and extension pages stay visible unless omitted.
+  assert.deepEqual(project(['schedules'], [], false), {
+    shownSpaces: ['p:notes/index', 'overview', 'settings'],
+    hiddenSpaces: ['knowledge'],
+    orderedCanonicalKeys: ['p:notes/index', 'kb', 'home', 'settings']
   });
   assert.deepEqual(project([]), original);
   assert.deepEqual(buildNavigationPutPayload({ pages }).pages, fixture.web);
@@ -151,6 +165,7 @@ test('Navigation writes retain sidebar_omitted, sidebar_enabled, and unknown fie
 
 test('Replays shared spec/fixtures/navigation/sidebar-default-hidden.json contract', () => {
   assert.equal(defaultHiddenFixture.capability, SIDEBAR_VISIBILITY_V2_FEATURE);
+  assert.equal(defaultHiddenFixture.cases.length, 5);
   for (const tc of defaultHiddenFixture.cases) {
     const catalog = tc.input?.catalog ?? tc.catalog;
     const record = tc.input?.record ?? tc.record;
@@ -166,6 +181,18 @@ test('Replays shared spec/fixtures/navigation/sidebar-default-hidden.json contra
       );
     }
   }
+  // Pre-v2 hubs (v2OptIn = false) keep both built-in and extension pages visible unless omitted.
+  const preV2Catalog = [
+    { k: 'home' },
+    { k: 'settings' },
+    { k: 'p:markets/watchlist' },
+    { k: 'p:weekly-review/reviews' }
+  ];
+  const preV2Arranged = arrangeSidebarCatalog(preV2Catalog, { sidebar_omitted: ['p:weekly-review/reviews'] }, false);
+  assert.deepEqual(preV2Arranged.visibleKeys, ['home', 'settings', 'p:markets/watchlist']);
+  assert.equal(isSidebarPageVisible('home', [], ['p:weekly-review/reviews'], false), true);
+  assert.equal(isSidebarPageVisible('p:markets/watchlist', [], ['p:weekly-review/reviews'], false), true);
+  assert.equal(isSidebarPageVisible('p:weekly-review/reviews', [], ['p:weekly-review/reviews'], false), false);
 });
 
 test('Replays shared spec/fixtures/ui-placements/behavior.json sidebar contract including omittable settings', () => {
@@ -234,4 +261,21 @@ test('Navigation writes exclude pinned_conversations and conversation_pins_suppo
   assert.equal(merged.conversation_pins_orthogonal, true);
   assert.deepEqual(merged.leaders, ['dir-1']);
   assert.equal(merged.start, 'todos');
+});
+
+test('Harmony projects p:health/home sidebar_enabled and sidebar_omitted onto native health', () => {
+  const spaces = ['overview', 'inbox', 'health', 'settings'];
+  const enabledViaExt = arrangeHarmonyNavigationPages(spaces, undefined, new Set(), [], ['p:health/home'], true);
+  assert.deepEqual(enabledViaExt.shownSpaces, ['health']);
+  const omittedViaExt = arrangeHarmonyNavigationPages(spaces, undefined, new Set(), ['p:health/home'], ['p:health/home'], true);
+  assert.deepEqual(omittedViaExt.shownSpaces, []);
+
+  const rowsEnabled = sidebarLayoutRows({ order: [], shown: [], hidden: [] }, [], ['p:health/home'], true, ['home', 'inbox', 'health', 'settings']);
+  assert.deepEqual(rowsEnabled.pages, ['health']);
+  assert.equal(rowsEnabled.omitted.includes('health'), false);
+
+  const rowsOmitted = sidebarLayoutRows({ order: [], shown: [], hidden: [] }, ['p:health/home'], ['p:health/home'], true, ['home', 'inbox', 'health', 'settings']);
+  assert.deepEqual(rowsOmitted.pages, []);
+  assert.equal(rowsOmitted.omitted.includes('health'), true);
+  assert.equal(rowsOmitted.omitted.includes('p:health/home'), false);
 });

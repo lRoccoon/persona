@@ -75,14 +75,25 @@ func main() {
 	}
 }
 
+// pageService is the page contribution the program serves; *page.Page is the production implementation.
+type pageService interface {
+	Render(context.Context, *ext.UIRequest) (*wire.View, error)
+	RenderCard(context.Context, *ext.UIRequest) (*wire.View, error)
+	Action(context.Context, *ext.UIRequest) (*wire.ActionResult, error)
+	KeepBadge(context.Context, *ext.Hub, time.Duration)
+}
+
 // app holds the connector the hub started the program with and its page (which draws the card too).
 type app struct {
-	page *page.Page
+	page pageService
+	// drain is the program's only package-replacement gate, shared with the connector namespace and the
+	// connector's background loops.
+	drain ext.DrainGate
 }
 
 // program is the extension: the connector namespace (internal/serve) and the page, both on the one connector.
 func program(a *app) ext.Program {
-	prog := serve.Program("github", version, manifest, a.build)
+	prog := serve.Program("github", version, manifest, a.build, &a.drain)
 	connectorInit := prog.Init
 	prog.Init = func(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 		contributes, err := connectorInit(ctx, in, hub)
@@ -114,6 +125,14 @@ func (a *app) renderCard(ctx context.Context, r *ext.UIRequest) (*wire.View, err
 }
 
 func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
+	// Every page action is one unit of work: the page's write paths (comment, review, merge, rerun and the review
+	// mutations) all complete their GitHub requests inside this call, so holding the gate until it returns counts
+	// them. Reads (render) and the read-only background refreshes do not take a unit.
+	finish, ok := a.drain.Begin()
+	if !ok {
+		return nil, &ext.Error{Code: "unavailable", Message: "github is draining for package replacement"}
+	}
+	defer finish()
 	if a.page == nil {
 		return nil, &ext.Error{Code: wire.ErrorCodeNotInitialized, Message: "not initialized"}
 	}

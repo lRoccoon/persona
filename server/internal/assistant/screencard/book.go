@@ -11,13 +11,13 @@ import (
 
 // Book is the one owner of a screen card's occurrence memory: the probes that
 // coalesce its reads, the card answered while its keys settle, and the marks of
-// a card disconnected or handed back to the computer. The session list and the
-// pending-card map stay in the assistant root until the card instance moves;
-// the root calls only the operations here.
+// a card disconnected or handed back to the computer. The session list is the
+// assistant root's and the pending cards are cardbook's; both call only the
+// operations here.
 //
 // mu guards answered, detached and handedBack. Probes keeps its own lock for
-// the reads and looks it coalesces. Lock order when a root section holds the
-// fleet lock too is fleet.mu -> mu -> Probes.mu; the probes-only operations
+// the reads and looks it coalesces. Lock order when the cards'
+// lock is held too is cardbook's -> mu -> Probes.mu; the probes-only operations
 // take Probes.mu alone. Nothing here calls back into the root while a lock is
 // held: the read callback Probes schedules runs without either lock.
 type Book struct {

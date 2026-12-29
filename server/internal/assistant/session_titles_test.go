@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -37,14 +38,9 @@ func TestResolveInteractionSessionTitlePrioritizesRealTitles(t *testing.T) {
 		proto.Session{MachineID: "mac", SessionID: "agent-personal-todo", Cwd: "/work/app", Title: "Claude Code"},
 		proto.Session{MachineID: "mac", SessionID: "untitled-conv", Cwd: "/home/u/.persona/assistant", Title: "assistant", Assistant: true},
 	)
-	b := &s.directions
-	b.mu.Lock()
-	if !s.directionsLocked(ctx) {
-		b.mu.Unlock()
-		t.Fatal("direction records unavailable")
-	}
-	b.m["dir-1"] = &direction{MachineID: "mac", By: directionByUser, At: time.Now(), Name: "Web approval UX", NameBy: directionByUser}
-	b.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["dir-1"] = &directionowner.Direction{MachineID: "mac", By: directionowner.ByUser, At: time.Now(), Name: "Web approval UX", NameBy: directionowner.ByUser}
+	})
 
 	ft.s.todos.mu.Lock()
 	ft.s.todos.loaded = true
@@ -291,18 +287,18 @@ func TestResolveInteractionSessionTitleNilHubAndZeroIOHotPath(t *testing.T) {
 		MainMachineID: "mac",
 		Leaders:       []string{"dir-1", "leader-no-rec", "main-chat"},
 	})), time.Time{})
+	setDirections(t, hot, map[string]*directionowner.Direction{
+		"dir-1": {MachineID: "mac", By: directionowner.ByUser, At: time.Now(), Name: "Cached direction", NameBy: directionowner.ByUser},
+	})
+	storeReads.Store(0) // the records were just put there
 	// Seed the in-memory title book without a store or publish: this hot path must do no IO.
 	hot.titles.Set("mac", "dir-1", "Stored conv title", titleByUser)
-	hot.directions.loaded = true
-	hot.directions.m = map[string]*direction{
-		"dir-1": {MachineID: "mac", By: directionByUser, At: time.Now(), Name: "Cached direction", NameBy: directionByUser},
-	}
 
 	got := hot.withTask(proto.Interaction{ID: "ix_hot", MachineID: "mac", SessionID: "dir-1", SessionTitle: "Persona", Kind: proto.IxPermission, ToolName: "Bash"})
 	if got.SessionTitle != "Cached direction" {
 		t.Fatalf("withTask cached title = %q, want %q", got.SessionTitle, "Cached direction")
 	}
-	// Leader in cfg.Leaders without a directions.m record must not panic in nameOf.
+	// Leader in cfg.Leaders without a record must not panic in ShownName.
 	gotNoRec := hot.withTask(proto.Interaction{ID: "ix_norec", MachineID: "mac", SessionID: "leader-no-rec", Cwd: "/home/u/.persona/assistant", SessionTitle: "Persona", Kind: proto.IxPermission, ToolName: "Bash"})
 	if gotNoRec.SessionTitle != "Persona" {
 		t.Fatalf("withTask leader without record = %q, want Persona", gotNoRec.SessionTitle)
@@ -343,14 +339,9 @@ func TestApprovalMirrorInheritsResolvedDirectionTitle(t *testing.T) {
 	setSettings(t, ft.s, func(v *Settings) {
 		v.Leaders = []string{"side"}
 	})
-	b := &ft.s.directions
-	b.mu.Lock()
-	if !ft.s.directionsLocked(ctx) {
-		b.mu.Unlock()
-		t.Fatal("direction records unavailable")
-	}
-	b.m["side"] = &direction{MachineID: "mac", By: directionByUser, At: time.Now(), Name: "Release reliability", NameBy: directionByUser}
-	b.mu.Unlock()
+	editDirections(t, ft.s, func(m map[string]*directionowner.Direction) {
+		m["side"] = &directionowner.Direction{MachineID: "mac", By: directionowner.ByUser, At: time.Now(), Name: "Release reliability", NameBy: directionowner.ByUser}
+	})
 
 	ix := mirrorTestCard("ix_mirror_dir")
 	ix.SessionTitle = "Persona"

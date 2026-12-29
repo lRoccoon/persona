@@ -19,6 +19,7 @@
 
 | Item | Priority | Kind | Server | Web | iOS | Android | Harmony |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| [mobile-chats-first](#mobile-chats-first) | `P2` | `feature` | `n/a` | `n/a` | `experiment` | `gap` | `experiment` |
 | [inbox-twin-computer-and-retry](#inbox-twin-computer-and-retry) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [workspace-project-groups](#workspace-project-groups) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
 | [orca-bot-rows](#orca-bot-rows) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `gap` |
@@ -98,9 +99,30 @@
 | [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [decision-reply-images](#decision-reply-images) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [partial-plan-dismissal](#partial-plan-dismissal) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
-| [assistant-computer-migration](#assistant-computer-migration) | `P1` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
+| [assistant-computer-migration](#assistant-computer-migration) | `P1` | `feature` | `experiment` | `experiment` | `experiment` | `gap` | `gap` |
 
 ## Item profiles
+
+### mobile-chats-first
+
+**Title:** Mobile Chats first layout trial (follow iOS) · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Offer an opt-in, device-local Chats first toggle in Labs that resumes Main Chat or the last selected conversation, draft and reading position without mutating shared navigation layout, console templates, shared pins or Messages placement.
+   - Open full-width conversation history from the two-stroke history button or leading-edge swipe over a stationary chat, keeping Main Chat separate from Pinned and Recent chats with search and New Chat.
+   - Provide the Chats-to-More bottom strip with up to four editable shortcuts (drag and tap-based editing, Done to commit, Cancel/interruption/owner change to discard), keeping Agents reachable in More and restoring the previous layout when turned off.
+2. **Impact**: Mobile users on Android and HarmonyOS cannot yet try the iOS conversation-first phone layout and editable More shortcut bar, leaving mobile UX trials fragmented across platforms.
+3. **Rollout**: Device-local opt-in Labs trial (default off). Turning it off restores the previous navigation layout without changing server state or shared sidebar preferences.
+4. **Client status**:
+   - **Server** (`n/a`): Device-local mobile shell presentation trial; adds no server routes, wire fields or shared profile writes.
+   - **Web** (`n/a`): Web shipped its own default chat-first home screen and progressive Agents sidebar disclosure separately (#48955); this entry tracks the mobile device-local Chats first trial aligned to iOS.
+   - **iOS** (`experiment`): Opt-in iPhone trial behind Settings › About & Labs › Labs › This Device › Chats first (#42803, #43491): resumes conversations over a stationary chat with full-width history, editable up-to-four-shortcut More strip and reversible rollback.
+   - **Android** (`gap`): Not yet implemented; follow the iOS Chats first contract (#42803, #43491) in `docs/design/DESIGN_SYSTEM.md`.
+   - **Harmony** (`experiment`): Opt-in HarmonyOS compact-phone trial behind Settings › Labs › This Device › Chats first (#49078, following iOS #42803/#43491): scoped chat/draft/reading resume, full-screen stationary-chat history with pinned Unpin-only swipe guard, editable up-to-four-shortcut More strip and lossless rollback. Host/domain tests pass; DevEco API 26 HAP build and device light/dark verification remain pending SDK/device access.
+5. **Exit bar**: Android and HarmonyOS ship the opt-in device-local Chats first trial matching the iOS reference contract (history layer, stationary chat, four-shortcut More bar, reversible rollback) with light/dark verification.
+6. **Evidence**:
+   - Issues: [#42803](https://github.com/nwverse/persona/issues/42803), [#43491](https://github.com/nwverse/persona/issues/43491), [#48955](https://github.com/nwverse/persona/issues/48955), [#49078](https://github.com/nwverse/persona/issues/49078)
+   - Paths: `docs/design/DESIGN_SYSTEM.md`, `apple/Persona/App/PhoneChatResume.swift`, `apple/Persona/DesignSystem/PhoneChats.swift`, `apple/Persona/DesignSystem/ShellTabBar.swift`, `apple/Persona/Views/Settings/LabsSettingsView.swift`, `apple/Persona/Views/Shell/MoreTab.swift`, `apple/Persona/Views/Shell/PhoneBarEditor.swift`, `apple/Persona/Views/Shell/PhoneChatTabs.swift`, `harmony/entry/src/main/ets/core/PhoneChats.ts`, `harmony/entry/src/main/ets/models/PhoneChatsController.ets`, `harmony/entry/src/main/ets/components/settings/PhoneFirstTrialViews.ets`, `harmony/entry/src/main/ets/components/LabsSettingsPage.ets`
 
 ### inbox-twin-computer-and-retry
 
@@ -1736,16 +1758,16 @@
 1. **Client changes** (`feature`):
    - Expose read-only preflight, durable progress, safe retries and conditional rollback through the manager API.
    - Add a lazy Web wizard under Assistant Runs on, with explicit personal-file opt-in and preserved copies on undo.
-   - Add the iOS default-computer selector and native migration wizard in the second slice.
+   - Offer the native migration wizard beside the iOS default computer setting.
 2. **Impact**: Owners can move conversations, scheduled tasks, the Inbox execution computer and selected personal notes without editing internal settings.
-3. **Rollout**: PR1 ships the server and Web surface behind the governed experimental entry; iOS follows in PR2, and Android and HarmonyOS remain later slices.
+3. **Rollout**: Web and iOS ship the experimental entry hidden by default. Android and HarmonyOS remain later slices.
 4. **Client status**:
    - **Server** (`experiment`): Migration batches, snapshots, retries and rollback are implemented for the experimental owner-confirmed flow.
    - **Web** (`experiment`): The lazy settings wizard covers preflight, confirmation, progress, retry and undo behind the governed entry.
-   - **iOS** (`gap`): PR2 will add the default-computer selector and native wizard against the same contract.
+   - **iOS** (`experiment`): Interface Layout enables the native wizard for preview, confirmation, progress, retry and undo.
    - **Android** (`gap`): No migration entry or client flow is implemented yet.
    - **Harmony** (`gap`): No migration entry or client flow is implemented yet.
 5. **Exit bar**: Every supported client presents the same server-computed readiness, failure and rollback states, and the optional entries are explicitly enabled.
 6. **Evidence**:
    - Issues: [#48620](https://github.com/nwverse/persona/issues/48620)
-   - Paths: `server/internal/assistant/settings/migrate/state.go`, `server/internal/assistant/settings/migrate/migrate_rapid_test.go`, `server/internal/assistantwire/migration.go`, `web/src/views/settings-v2/AssistantPage.tsx`, `web/src/views/settings-v2/AssistantMigrationWizard.tsx`, `spec/cross-client-tracking.yaml`
+   - Paths: `apple/Persona/Views/Settings/AssistantMigrationSheet.swift`, `apple/Persona/Views/Settings/AssistantMigrationModel.swift`, `apple/PersonaTests/AssistantMigrationTests.swift`, `server/internal/assistant/settings/migrate/state.go`, `server/internal/assistant/settings/migrate/migrate_rapid_test.go`, `server/internal/assistantwire/migration.go`, `web/src/views/settings-v2/AssistantPage.tsx`, `web/src/views/settings-v2/AssistantMigrationWizard.tsx`, `spec/cross-client-tracking.yaml`

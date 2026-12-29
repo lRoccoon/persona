@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -68,13 +69,9 @@ func mustDirectionJSON(v any) string {
 func TestDirectionReadPlacementOriginOnOwnAndNoFolder(t *testing.T) {
 	e := directionFilingEnv(t, nil)
 	// A folder or project is not placement evidence.
-	e.s.directions.mu.Lock()
-	if !e.s.directionsLocked(context.Background()) {
-		e.s.directions.mu.Unlock()
-		t.Fatal("directions unavailable")
-	}
-	e.s.directions.m["conv_lead_a"].Project = "weather"
-	e.s.directions.mu.Unlock()
+	editDirections(t, e.s, func(m map[string]*directionowner.Direction) {
+		m["conv_lead_a"].Project = "weather"
+	})
 	directionFilingSetSessions(e, proto.Session{MachineID: "server", SessionID: "chat-same-folder", Cwd: "/code/weather",
 		Assistant: true, Status: proto.StatusIdle, Title: "Same folder only"})
 

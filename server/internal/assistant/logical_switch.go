@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/larkagentmodel"
@@ -1180,14 +1181,14 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 		// process, so its policy takes the direction's notes as a send that finds the leader idle would, not the block
 		// the source was last given; the first input keeps that policy (applyPreparedLeadPolicy). The move counts once
 		// the node has the prepared policy or may have it, and is put back when the preparation never went.
-		var notes *notesCarry
-		defer func() { s.notesSendOutcome(ctx, notes, false) }()
+		var notes *directionowner.NotesCarry
+		defer func() { s.directions().SettleNotes(ctx, notes, false) }()
 		if !claimed {
 			pctx := ctx
-			var carry *notesCarry
+			var carry *directionowner.NotesCarry
 			leader := s.supervisionRoleOf(ctx, c.SessionID).IsLeader()
 			if leader {
-				pctx, carry = withNotesCarry(ctx)
+				pctx, carry = directionowner.WithNotesCarry(ctx, "")
 			}
 			policyErr := s.putSupervisionInstructions(pctx, c.MachineID, c.SessionID, instructions)
 			var preparedPolicy string
@@ -1199,7 +1200,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 			if err == nil && won && policyErr == nil {
 				notes = carry
 			} else {
-				s.notesSendOutcome(ctx, carry, false)
+				s.directions().SettleNotes(ctx, carry, false)
 			}
 			if err != nil {
 				return err
@@ -1273,7 +1274,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 				}
 				return s.rejectLogicalSwitchPreparation(ctx, st, c, op, clear, reason, err)
 			}
-			s.notesSendOutcome(ctx, notes, true) // the node runs the prepared policy, or may (in doubt)
+			s.directions().SettleNotes(ctx, notes, true) // the node runs the prepared policy, or may (in doubt)
 			notes = nil
 			if err != nil {
 				_ = st.ResolveConversationPreparation(ctx, c.MachineID, c.SessionID, op.OperationID, "in_doubt", "preparation receipt pending")
@@ -1588,9 +1589,9 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 	notesTaken := false
 	pctx := ctx
 	if h.PreparedSupervision == "" || !s.supervisionRoleOf(ctx, c.SessionID).IsLeader() {
-		var carry *notesCarry
-		pctx, carry = withNotesCarry(ctx)
-		defer func() { s.notesSendOutcome(ctx, carry, notesTaken) }()
+		var carry *directionowner.NotesCarry
+		pctx, carry = directionowner.WithNotesCarry(ctx, "")
+		defer func() { s.directions().SettleNotes(ctx, carry, notesTaken) }()
 	}
 	if err = s.putSupervisionInstructions(pctx, c.MachineID, c.SessionID, queued.Params); err != nil {
 		return err

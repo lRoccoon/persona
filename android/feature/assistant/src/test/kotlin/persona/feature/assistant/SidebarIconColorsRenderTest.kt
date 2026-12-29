@@ -100,6 +100,7 @@ class SidebarIconColorsRenderTest {
                                 sidebarPageSections(
                                     entries = entries,
                                     prefs = showAll,
+                                    sidebarEnabled = showAll.shown,
                                     drawer = true,
                                     merged = false,
                                     moreExpanded = true,
@@ -180,6 +181,8 @@ class SidebarIconColorsRenderTest {
                                     sidebarEnabled = listOf(
                                         "inbox", "todos", "routines", "kb", "health", "settings",
                                         "messages", "machines", "starred",
+                                        "p:example-garden/garden", "p:example-alert/alert",
+                                        "p:example-notes/notes", "p:example-odd/odd", "p:example-selected/sel",
                                     ),
                                     drawer = style == AppStyle.Glass,
                                     merged = false,

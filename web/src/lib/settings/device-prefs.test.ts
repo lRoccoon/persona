@@ -92,7 +92,7 @@ it.each([
   ["device.terminal_watch", "off"],
   ["device.terminal_mouse", "local"],
   ["device.sidebar_terminals", "off"],
-  ["device.sidebar_shell", "on"],
+  ["device.sidebar_shell", "off"],
   ["device.put_in_terminal", "on"],
   ["device.agent_details", "off"],
   ["device.botmux_transcript_mode", "decode"],

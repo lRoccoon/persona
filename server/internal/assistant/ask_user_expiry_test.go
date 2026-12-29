@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mcpserver"
@@ -136,9 +137,7 @@ func TestUserWritingLeavesOtherCardsAlone(t *testing.T) {
 	go func() { _, _ = a.s.toolAskUser(ctx, "mac", "s2", json.RawMessage(askUserArgs)) }()
 	agentQ := proto.Interaction{ID: "ix_agent_q", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion, ToolName: "AskUserQuestion",
 		Questions: []proto.Question{{Question: "Which branch?"}}}
-	a.s.fleet.mu.Lock()
-	a.s.fleet.interactions[agentQ.ID] = &pending{ix: agentQ, done: make(chan proto.Resolution, 1)}
-	a.s.fleet.mu.Unlock()
+	pendCard(a.s, cardbooktest.Card{Ix: agentQ})
 	var otherChat string
 	waitFor(t, "the other cards on the queue", func() bool {
 		for _, q := range a.s.pendingQuestions() {

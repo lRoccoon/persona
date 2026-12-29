@@ -1055,12 +1055,19 @@ describe("Agents advanced groups are single-layer folds", () => {
     expect(host.querySelector('[data-settings-row="agent-details"]')!.closest("[inert]")).toBeNull();
   });
 
-  it("reveals Agent preferences when the sidebar shell switch is off", async () => {
+  it("reveals Agent preferences when the sidebar shell switch is on", async () => {
     Object.assign(getState(), { features: ["sessions_dimensions", "herdr_client", "pane_home_space"] });
-    localStorage.setItem("sidebar.shell", "0");
+    localStorage.setItem("sidebar.shell", "1");
     await renderAgents();
     expect(isOpen("agent-preferences")).toBe(true);
     expect(host.querySelector('[data-settings-row="sidebar-shell"]')!.closest("[inert]")).toBeNull();
+  });
+
+  it("reveals Agent preferences when always show sidebar Agents is on", async () => {
+    localStorage.setItem("sidebar.agents.always_show", "1");
+    await renderAgents();
+    expect(isOpen("agent-preferences")).toBe(true);
+    expect(host.querySelector('[data-settings-row="sidebar-agents-always-show"]')!.closest("[inert]")).toBeNull();
   });
 
   it("reveals Agent preferences when put in terminal is off", async () => {

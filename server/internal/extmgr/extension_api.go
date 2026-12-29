@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
@@ -104,12 +103,8 @@ func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Hand
 		path := r.URL.EscapedPath()
 		recordingRoute := assistantwire.MigratableRecordingRoute(r.Method, path)
 		hp, item := h.extensions.apiRoute(r.Method, path)
-		if recordingRoute && h.recordingRoutesControlled() && (hp == nil || hp.id != recordingExtensionID) {
-			writeErr(w, http.StatusServiceUnavailable, meetingbook.ErrRecordingWriterUnavailable)
-			return
-		}
 		if hp == nil {
-			next.ServeHTTP(w, r)
+			h.enterRuntime(w, r, "", func(r *http.Request) { next.ServeHTTP(w, r) })
 			return
 		}
 		seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/"), "/")
@@ -137,39 +132,18 @@ func (h *Manager) serveExtensionRoute(w http.ResponseWriter, r *http.Request, hp
 	p := principalOf(r.Context())
 	r.Header.Set("X-Persona-Device", p.ID)
 	r.Header.Set("X-Persona-Role", p.Role)
-	needsAdmission := func() bool { return h.recordingCandidateSelected() && hp.id == recordingExtensionID }
-	admitted := false
-	admit := func(r *http.Request) (*http.Request, func(), bool) {
-		if !needsAdmission() {
-			return r, func() {}, true
-		}
-		run, release, ok := h.admitRecordingRequest(w, r, hp)
-		admitted = ok
-		return run, release, ok
-	}
-	next := func(r *http.Request) {
-		// The writer may have been selected while the entry read the body: nothing reaches it uncounted.
-		if !admitted && needsAdmission() {
-			writeErr(w, http.StatusServiceUnavailable, meetingbook.ErrRecordingWriterUnavailable)
-			return
-		}
-		proxy(r)
-	}
-	if h.opts.Runtime != nil {
-		h.opts.Runtime.ServeExtension(w, r, hp.id, host.NewCaller(p.ID, p.Role, p.Extension, p.Role == roleFull), admit, next)
+	h.enterRuntime(w, r, hp.id, proxy)
+}
+
+// enterRuntime hands a request to the module runtime's one entry, which goes on with next or answers it. id is the
+// extension that would serve it, "" when none does.
+func (h *Manager) enterRuntime(w http.ResponseWriter, r *http.Request, id string, next func(*http.Request)) {
+	if h.opts.Runtime == nil {
+		next(r)
 		return
 	}
-	// Nobody can tell who owns an upload without the module runtime: refuse it.
-	if hp.id == recordingSlot.ID && r.Method == http.MethodPut && recordingSlot.ItemID(r.URL.EscapedPath()) != "" {
-		writeUploadClassificationError(w)
-		return
-	}
-	r, release, ok := admit(r)
-	if !ok {
-		return
-	}
-	defer release()
-	next(r)
+	p := principalOf(r.Context())
+	h.opts.Runtime.ServeExtension(w, r, id, host.NewCaller(p.ID, p.Role, p.Extension, p.Role == roleFull), next)
 }
 
 // serveMigratableExtensionSocket hands a transferable assistant WebSocket (the recording audio socket today) to a
@@ -181,10 +155,6 @@ func (h *Manager) serveMigratableExtensionSocket(w http.ResponseWriter, r *http.
 		return false
 	}
 	hp, item := h.extensions.apiRoute(r.Method, path)
-	if h.recordingRoutesControlled() && (hp == nil || hp.id != recordingExtensionID) {
-		http.Error(w, "recording candidate unavailable", http.StatusServiceUnavailable)
-		return true
-	}
 	if hp == nil {
 		return false
 	}
@@ -357,12 +327,4 @@ var ownedPrefixes sync.Map
 func ownsRoute(mux *http.ServeMux, r *http.Request) bool {
 	_, pattern := mux.Handler(r)
 	return pattern != ""
-}
-
-// writeUploadClassificationError is the fail-closed response when no module
-// runtime owns the recording upload route.
-func writeUploadClassificationError(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write([]byte(`{"code":"recording_ownership_unavailable","error":"recording_ownership_unavailable"}`))
 }

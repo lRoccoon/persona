@@ -1,0 +1,84 @@
+{
+  "string": [
+    {
+      "name": "labs_this_device_title",
+      "value": "This Device"
+    },
+    {
+      "name": "labs_phone_chats_title",
+      "value": "Chats first"
+    },
+    {
+      "name": "labs_phone_chats_hint",
+      "value": "On this phone, open Chats first and arrange shortcuts in More. Turn off to restore your layout."
+    },
+    {
+      "name": "labs_phone_chats_scope",
+      "value": "This phone only (compact layout). Wide and unfolded screens stay unchanged."
+    },
+    {
+      "name": "labs_phone_chats_activation",
+      "value": "Takes effect immediately without changing your Hub navigation or shared pins."
+    },
+    {
+      "name": "labs_phone_chats_rollback",
+      "value": "Turn this off anytime to restore your previous layout without losing drafts or reading position."
+    },
+    {
+      "name": "labs_phone_chats_preview_default",
+      "value": "Standard layout"
+    },
+    {
+      "name": "phone_chats_tab_chats",
+      "value": "Chats"
+    },
+    {
+      "name": "phone_chats_history",
+      "value": "Chat History"
+    },
+    {
+      "name": "phone_chats_history_chats",
+      "value": "Chats"
+    },
+    {
+      "name": "phone_chats_edit_tab_bar",
+      "value": "Edit Tab Bar"
+    },
+    {
+      "name": "phone_chats_move_left",
+      "value": "Move Left"
+    },
+    {
+      "name": "phone_chats_move_right",
+      "value": "Move Right"
+    },
+    {
+      "name": "phone_chats_return_to_more",
+      "value": "Return to More"
+    },
+    {
+      "name": "phone_chats_pin_to_bar",
+      "value": "Pin to Tab Bar"
+    },
+    {
+      "name": "phone_chats_put_away",
+      "value": "Put Away"
+    },
+    {
+      "name": "phone_chats_bar_full_hint",
+      "value": "The bar is full. Tap a shortcut to move or remove it."
+    },
+    {
+      "name": "phone_chats_bar_edit_hint",
+      "value": "Tap a card to add it. Tap a shortcut to move or remove it."
+    },
+    {
+      "name": "phone_chats_waiting_for_you",
+      "value": "Waiting for You"
+    },
+    {
+      "name": "phone_chats_needs_you_count",
+      "value": "{count} waiting for you"
+    }
+  ]
+}

@@ -162,9 +162,7 @@ func TestIndependentSupervisorDispatchAndReview(t *testing.T) {
 	g := superviseSignal{Todo: task.ID, Kind: sigReview}
 	failSupervisionIf(t, s.recheckDigestTarget(ctx, cfg, g) != bg, "queue recheck moved review to Main")
 	now := time.Now()
-	s.background.rounds.mu.Lock()
-	s.background.rounds.breaker.authUntil = now.Add(time.Minute)
-	s.background.rounds.mu.Unlock()
+	s.background.Denied(func() time.Time { return now }, "task_review", "", nil)
 	to, held := s.applyBackgroundBreaker(ctx, cfg, bg, g, now)
 	failSupervisionIf(t, to != "" || !held.NotBefore.After(now) || held.Breaker != nil, "a blocked review fell back or was lost")
 	cur := todoNow(s, task.ID)
@@ -815,7 +813,7 @@ func TestBackgroundJobRouteAndCallerShareActiveSeatEligibility(t *testing.T) {
 	cctx := context.WithValue(ctx, toolCallerKey{}, toolCaller{machine: "server", conversation: "bg1"})
 	c := s.JobCaller(cctx)
 	failSupervisionIf(t, !c.Background || c.Session == "", "background caller rejected: %+v", c)
-	s.background.reviewer.Retire("bg1")
+	s.background.MarkRetired("bg1")
 	_, _, private, _ = s.JobRoute(ctx, "bg1")
 	failSupervisionIf(t, !private, "retired background remained routable")
 	failSupervisionIf(t, s.JobCaller(cctx).Session != "", "retired background caller accepted")
@@ -1039,10 +1037,10 @@ func TestAsksOfMainSupervisedTasksUseMainLadder(t *testing.T) {
 	if got := e.pushesOf("ix1"); got != 0 {
 		t.Fatalf("the user was pushed %d times", got)
 	}
-	if _, ok := e.s.routedTo("ix1", "conv1", true); !ok {
+	if _, ok := e.s.fleet.cards.AnswersFrom("ix1", "conv1", true); !ok {
 		t.Fatal("main may not answer its card")
 	}
-	if _, ok := e.s.routedTo("ix1", "lead1", false); ok {
+	if _, ok := e.s.fleet.cards.AnswersFrom("ix1", "lead1", false); ok {
 		t.Fatal("a leader may answer a card of a task that is not its own")
 	}
 	res, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "todo_id": e.todo.ID, "reason": "要推到远端分支，需要你同意", "recommend": "允许"})

@@ -23,6 +23,9 @@ import { useStabilizedActivityOrder } from "../lib/agent-sort";
 import { resetDirectionNames } from "../lib/direction-names";
 import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
 import { writeSidebarDerivedNav } from "../lib/labs";
+import { savePinnedOrder } from "../lib/leader-order-save";
+import { shownManager } from "../lib/manager-choice";
+import { pinnedOrderKey } from "../lib/sidebar-directions";
 import { resetSidebarRowDisplay } from "../lib/sidebar-display";
 import {
   DIRECTIONS_ORDER_KEY,
@@ -266,6 +269,104 @@ describe("Sidebar integration: Directions recent order + stabilized Recent chats
     expect(host.querySelectorAll("[data-direction-drag-handle]").length).toBe(0);
     expect(host.querySelector("[data-directions-overflow-toggle]")).toBeNull();
   });
+
+  it.each([{ derived: false }, { derived: true }])(
+    "sorts merged orthogonal pinned chats and directions by manual savedPinOrder vs recent activity (derived=$derived)",
+    async ({ derived }) => {
+      writeSidebarDerivedNav(derived);
+      const tree: DirectionTree = {
+        directions: [
+          { id: "dir-1", name: "Alpha", counts: { working: 0, needs_you: 0, stuck: 0, review: 0 }, running: false, tasks: [] },
+          {
+            id: "dir-2",
+            name: "Beta",
+            counts: { working: 1, needs_you: 0, stuck: 0, review: 0 },
+            running: true,
+            tasks: [{ id: "t-2", title: "Dir Work", state: "working", agents: [{ machine_id: "mac", session_id: "ag-beta", title: "Worker", state: "working" }] }],
+          },
+        ],
+        conversations: [
+          {
+            id: "chat-1",
+            name: "Chat 1",
+            counts: { working: 1, needs_you: 0, stuck: 0, review: 0 },
+            running: true,
+            tasks: [{ id: "t-c1", title: "Chat Work", state: "working", agents: [{ machine_id: "mac", session_id: "ag-chat1", title: "Worker", state: "working" }] }],
+          },
+        ],
+      };
+
+      const convs = [
+        conversation("main", "Persona"),
+        conversation("dir-1", "Alpha", { updated_at: "2026-12-10T10:00:00Z" }),
+        conversation("dir-2", "Beta", { updated_at: "2026-12-10T07:00:00Z" }),
+        conversation("chat-1", "Chat 1", { updated_at: "2026-12-10T06:00:00Z" }),
+        conversation("chat-2", "Chat 2", { updated_at: "2026-12-10T11:00:00Z" }),
+      ];
+      // Active agents push chat-1 (13:00Z) and dir-2 (12:00Z) above chat-2 (11:00Z) and dir-1 (10:00Z).
+      const sessions = [
+        ...convs,
+        agentSession("ag-beta", "2026-12-10T12:00:00Z", { state: "working", status: "working" }),
+        agentSession("ag-chat1", "2026-12-10T13:00:00Z", { state: "working", status: "working" }),
+      ];
+
+      // Seed a custom manual pinned order before mounting.
+      const savedOrder = ["dir-1", "chat-1", "dir-2", "chat-2"];
+      const pinKey = pinnedOrderKey(shownManager());
+      savePinnedOrder(shownManager(), savedOrder);
+
+      vi.stubGlobal("fetch", vi.fn((url: string) => {
+        const path = new URL(url, "http://x").pathname;
+        const body = path === "/api/v1/assistant"
+          ? {
+            machine_id: "hub",
+            main: "main",
+            conversation_pins_supported: true,
+            conversation_pins_orthogonal: true,
+            leaders: ["dir-1", "dir-2"],
+            pinned_conversations: [
+              { machine_id: "hub", conversation_id: "chat-2" },
+              { machine_id: "hub", conversation_id: "dir-2" },
+              { machine_id: "hub", conversation_id: "chat-1" },
+              { machine_id: "hub", conversation_id: "dir-1" },
+            ],
+            conversations: convs,
+          }
+          : path === "/api/v1/assistant/directions/tree" ? tree
+          : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }, { id: "mac", name: "Mac", online: true }] }
+          : path === "/api/v1/sessions" ? { sessions }
+          : {};
+        return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
+      }));
+
+      await act(async () => { await refresh(); });
+      act(() => {
+        root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      });
+      await flush();
+
+      const pinnedIds = () =>
+        [...host.querySelectorAll<HTMLAnchorElement>('[data-pinned-conversations] a[href^="/persona/"]')]
+          .map((a) => a.getAttribute("href")?.replace("/persona/", ""));
+
+      // Manual mode follows savedPinOrder and keeps drag handles active.
+      expect(pinnedIds()).toEqual(savedOrder);
+      expect(host.querySelectorAll("[data-pinned-conversations] [data-direction-drag-handle]").length).toBe(4);
+
+      // Recent mode sorts all pinned entries (chats + directions) by recent activity and disables drag handles without touching savedPinOrder.
+      act(() => { setDirectionsOrder("recent"); });
+      await flush();
+      expect(pinnedIds()).toEqual(["chat-1", "dir-2", "chat-2", "dir-1"]);
+      expect(host.querySelectorAll("[data-pinned-conversations] [data-direction-drag-handle]").length).toBe(0);
+      expect(JSON.parse(localStorage.getItem(pinKey)!)).toEqual(savedOrder);
+
+      // Switching back to manual restores the exact savedPinOrder and drag handles.
+      act(() => { setDirectionsOrder("manual"); });
+      await flush();
+      expect(pinnedIds()).toEqual(savedOrder);
+      expect(host.querySelectorAll("[data-pinned-conversations] [data-direction-drag-handle]").length).toBe(4);
+    },
+  );
 
   it("stabilizes Recent chats intra-bucket order and settles cross-hour updates after 15s while updating live row status", async () => {
     vi.useFakeTimers();

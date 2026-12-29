@@ -208,6 +208,12 @@ func (v ExecVerdict) Rank() int {
 }
 
 func (r ExecReason) messageKey() string {
+	if r.Code == proto.ReasonChannelUnknown {
+		ch, _ := r.args["channel"].(string)
+		if strings.TrimSpace(ch) == "" {
+			return "assistant-execution.reason_channel_unconfigured"
+		}
+	}
 	if r.Code == proto.ReasonNotAssistantCapable {
 		switch {
 		case r.args["machine"] == "":

@@ -188,11 +188,12 @@ describe("live Settings previews", () => {
     expect(value("reply-motion")).toBe("static");
 
     expect(preview("translation").querySelector("[data-preview-original]")).not.toBeNull();
-    const select = find<HTMLSelectElement>('[data-settings-row="translate-reply-display"] select');
-    act(() => {
-      select.value = "translation";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    const select = find<HTMLButtonElement>('[data-settings-row="translate-reply-display"] [data-settings-select]');
+    act(() => select.click());
+    const translationOnly = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find((el) => el.textContent?.trim() === t("chat-messageactions.translation_only"));
+    if (!translationOnly) throw new Error("Missing translation_only menu item");
+    act(() => translationOnly.click());
     expect(value("translation")).toBe("translation");
     expect(defaultReplyMode()).toBe("translation");
     expect(preview("translation").querySelector("[data-preview-original]")).toBeNull();

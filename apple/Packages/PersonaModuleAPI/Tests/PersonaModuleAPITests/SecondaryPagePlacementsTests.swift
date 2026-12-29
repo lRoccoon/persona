@@ -13,8 +13,8 @@ struct SecondaryPagePlacementsTests {
         let regular = SecondaryPlacementRegion.registrations(on: .iPad)
         #expect(compact.map(\.id) == regular.map(\.id))
         #expect(compact.map(\.entries) == regular.map(\.entries))
-        #expect(compact.map { $0.entries.count } == [1, 7, 6, 5, 3, 3, 8, 9, 13, 8, 1, 8, 10, 6, 6, 2])
-        #expect(Set(compact.flatMap(\.entries)).count == 96)
+        #expect(compact.map { $0.entries.count } == [1, 7, 6, 5, 3, 3, 8, 9, 13, 8, 1, 8, 10, 6, 6, 2, 1])
+        #expect(Set(compact.flatMap(\.entries)).count == 97)
 
         let mac = SecondaryPlacementRegion.registrations(on: .mac)
         #expect(mac.map(\.id) == [SecondaryPlacementRegion.sidebarConversations.id,

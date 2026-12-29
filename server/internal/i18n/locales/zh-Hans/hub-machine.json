@@ -20,5 +20,6 @@
   "node_no_model_run": "更新这台电脑上的 Persona 后，才能用启动器回答模型请求",
   "node_no_task_input": "请更新这台电脑上的 Persona，以便在定时任务中选择文件和技能。",
   "node_no_task_execution": "这台电脑尚不支持任务执行选项，请更新该电脑上的 Persona 后重试。",
-  "node_no_start_goal": "更新这台电脑上的 Persona 后，才能在 Agent 开始时设目标"
+  "node_no_start_goal": "更新这台电脑上的 Persona 后，才能在 Agent 开始时设目标",
+  "node_no_agent_cli_install": "这台电脑上的 Persona 版本较旧，暂不支持自动安装 Agent CLI，请更新后重试或手动安装"
 }

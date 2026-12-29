@@ -174,7 +174,7 @@ func (s *Service) handleSettledSendFact(ev approvaldurable.SendFactEvent) {
 	}
 	now, loc := time.Now().UTC(), s.location(ctx)
 	s.inbox.SettleSentMessage(ctx, record.NewSentMessage(ev, peers, inboxreconcile.FormatInboxSendFactNote(ev.At(), ev.Identity(), ev.OriginKind(), loc)), now)
-	cards := s.fleet.pendingSendCards()
+	cards := approvaldurable.PendingSends(&s.fleet.cards)
 	if len(cards) == 0 {
 		return
 	}
@@ -182,15 +182,11 @@ func (s *Service) handleSettledSendFact(ev approvaldurable.SendFactEvent) {
 	evMachine, evSession := ev.LogicalConversation()
 	actions := s.approvalDurable().ApplySendFactToPendingCards(ev, peers, s.logicalConversationKey(evMachine, evSession), cards, s.lang(ctx), loc, now, s.logicalConversationKey, history.FormatLiveSendCardNotice,
 		func(id string, createdAt time.Time, applyNotice func()) bool {
-			s.fleet.mu.Lock()
-			defer s.fleet.mu.Unlock()
-			p := s.fleet.interactions[id]
-			if p == nil || p.claimed || p.prepared == nil || p.prepared.Terminal || !p.ix.CreatedAt.Equal(createdAt) {
-				return false
+			ix, ok := s.fleet.cards.NoteOnApproval(id, createdAt, applyNotice)
+			if ok {
+				refreshed[id] = ix
 			}
-			applyNotice()
-			refreshed[id] = p.displayInteraction()
-			return true
+			return ok
 		})
 	for _, act := range actions {
 		if ix, ok := refreshed[act.InteractionID()]; ok {

@@ -10,53 +10,47 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func questionPersistenceFixture(t *testing.T) (*fleetTest, *questionFaults, *pending) {
+func questionPersistenceFixture(t *testing.T, left time.Duration) (*fleetTest, *questionFaults, proto.Interaction, *cardbook.Card) {
 	t.Helper()
 	ft := newFleetTest(t)
 	st := &questionFaults{}
 	store := st.store(ft.st)
 	ft.s = New(Options{Hub: ft.f, Store: func() Store { return store }, Logf: t.Logf, Devices: ft.d})
-	ix := proto.Interaction{ID: "triage-durable", Kind: proto.IxQuestion, ToolName: workCardTool, CanCancel: true, ExpiresAt: time.Now().Add(time.Hour)}
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[ix.ID] = p
-	ft.s.fleet.mu.Unlock()
-	return ft, st, p
+	ix := proto.Interaction{ID: "triage-durable", Kind: proto.IxQuestion, ToolName: workCardTool, CanCancel: true, ExpiresAt: time.Now().Add(left)}
+	p := pendCard(ft.s, cardbooktest.Card{Ix: ix})
+	return ft, st, ix, p
 }
 
 func TestQuestionPersistenceFailureKeepsCardForRetry(t *testing.T) {
 	for _, failure := range []string{"insert", "finish", "no update"} {
 		t.Run(failure, func(t *testing.T) {
-			ft, st, p := questionPersistenceFixture(t)
+			ft, st, ix, p := questionPersistenceFixture(t, time.Hour)
 			st.failInsert, st.failFinish, st.skipFinish = failure == "insert", failure == "finish", failure == "no update"
-			ft.s.record(p.ix) // initial insert may fail too
-			if err := ft.s.resolve(p.ix.ID, proto.Resolution{Cancel: true}); err == nil {
+			ft.s.record(ix) // initial insert may fail too
+			if err := ft.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err == nil {
 				t.Fatal("failed durability acknowledged")
 			}
-			ft.s.fleet.mu.Lock()
-			claimed := p.claimed
-			ft.s.fleet.mu.Unlock()
-			if _, pending := ft.s.pendingIx(p.ix.ID); !pending || claimed {
+			if _, pending := ft.s.pendingIx(ix.ID); !pending || cardbooktest.Claimed(&ft.s.fleet.cards, ix.ID) {
 				t.Fatal("failed card cannot be retried")
 			}
-			select {
-			case r := <-p.done:
+			if r, heard := cardbooktest.Heard(t, &ft.s.fleet.cards, p); heard {
 				t.Fatalf("owner received unpersisted answer %+v", r)
-			default:
 			}
 			st.mu.Lock()
 			st.failInsert, st.failFinish, st.skipFinish = false, false, false
 			st.mu.Unlock()
-			if err := ft.s.resolve(p.ix.ID, proto.Resolution{Cancel: true}); err != nil {
+			if err := ft.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
 				t.Fatal(err)
 			}
-			if r := <-p.done; !r.Cancel {
+			if r := cardbooktest.Answer(t, &ft.s.fleet.cards, p); !r.Cancel {
 				t.Fatalf("retry: %+v", r)
 			}
-			status, r, ended := ft.s.outcome(p.ix.ID)
+			status, r, ended := ft.s.outcome(ix.ID)
 			if status != "cancelled" || !ended || !r.Cancel {
 				t.Fatalf("missing durable outcome: %s %+v", status, r)
 			}
@@ -65,13 +59,13 @@ func TestQuestionPersistenceFailureKeepsCardForRetry(t *testing.T) {
 }
 
 func TestQuestionPersistenceHTTPFailureDoesNotAcknowledge(t *testing.T) {
-	ft, st, p := questionPersistenceFixture(t)
-	ft.s.record(p.ix)
+	ft, st, ix, _ := questionPersistenceFixture(t, time.Hour)
+	ft.s.record(ix)
 	st.failFinish = true
 	h := ft.s.fleetHandler(http.NotFoundHandler())
 	request := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+p.ix.ID+"/resolve", strings.NewReader(`{"cancel":true}`)))
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/interactions/"+ix.ID+"/resolve", strings.NewReader(`{"cancel":true}`)))
 		return w
 	}
 	if w := request(); w.Code < 500 {
@@ -89,13 +83,12 @@ func TestQuestionPersistenceHTTPFailureDoesNotAcknowledge(t *testing.T) {
 }
 
 func TestQuestionPersistenceExpiryFailureRemainsRetryable(t *testing.T) {
-	ft, st, p := questionPersistenceFixture(t)
-	p.ix.ExpiresAt = time.Now().Add(-time.Second)
-	ft.s.record(p.ix)
+	ft, st, ix, p := questionPersistenceFixture(t, -time.Second)
+	ft.s.record(ix)
 	entered, release := make(chan struct{}), make(chan struct{})
 	st.entered, st.release, st.failFinish = entered, release, true
 	result := make(chan error, 1)
-	go func() { result <- ft.s.resolve(p.ix.ID, proto.Resolution{Cancel: true}) }()
+	go func() { result <- ft.s.resolve(ix.ID, proto.Resolution{Cancel: true}) }()
 	<-entered
 	finished := make(chan error, 1)
 	go func() { _, err := ft.s.await(context.Background(), p); finished <- err }()
@@ -111,10 +104,10 @@ func TestQuestionPersistenceExpiryFailureRemainsRetryable(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("expired waiter blocked")
 	}
-	if _, pending := ft.s.pendingIx(p.ix.ID); !pending {
+	if _, pending := ft.s.pendingIx(ix.ID); !pending {
 		t.Fatal("expiry removed retryable card")
 	}
-	status, _, _ := ft.st.InteractionOutcome(context.Background(), p.ix.ID)
+	status, _, _ := ft.st.InteractionOutcome(context.Background(), ix.ID)
 	if status != "pending" {
 		t.Fatalf("expiry overwrote outcome: %s", status)
 	}
@@ -123,16 +116,16 @@ func TestQuestionPersistenceExpiryFailureRemainsRetryable(t *testing.T) {
 func TestQuestionPersistenceDisconnectAndConcurrentResolve(t *testing.T) {
 	for _, fail := range []bool{true, false} {
 		t.Run(map[bool]string{true: "failed", false: "saved"}[fail], func(t *testing.T) {
-			ft, st, p := questionPersistenceFixture(t)
-			ft.s.record(p.ix)
+			ft, st, ix, p := questionPersistenceFixture(t, time.Hour)
+			ft.s.record(ix)
 			entered, release := make(chan struct{}), make(chan struct{})
 			st.entered, st.release, st.failFinish = entered, release, fail
 			first := make(chan error, 1)
-			go func() { first <- ft.s.resolve(p.ix.ID, proto.Resolution{Cancel: true}) }()
+			go func() { first <- ft.s.resolve(ix.ID, proto.Resolution{Cancel: true}) }()
 			<-entered
 			duplicate := make(chan error, 1)
 			go func() {
-				duplicate <- ft.s.resolve(p.ix.ID, proto.Resolution{Answers: map[string]string{"Ready?": "Yes"}})
+				duplicate <- ft.s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{"Ready?": "Yes"}})
 			}()
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
@@ -142,8 +135,8 @@ func TestQuestionPersistenceDisconnectAndConcurrentResolve(t *testing.T) {
 			}
 			waiter := make(chan outcome, 1)
 			go func() { r, err := ft.s.await(ctx, p); waiter <- outcome{r, err} }()
-			// Snapshot reads use fleet.mu and must remain responsive during the write.
-			if _, ok := ft.s.pendingIx(p.ix.ID); !ok {
+			// Snapshot reads use the cards' lock and must remain responsive during the write.
+			if _, ok := ft.s.pendingIx(ix.ID); !ok {
 				t.Fatal("write removed pending card")
 			}
 			close(release)
@@ -165,17 +158,17 @@ func TestQuestionPersistenceDisconnectAndConcurrentResolve(t *testing.T) {
 				t.Fatal("disconnected waiter blocked")
 			}
 			if fail {
-				if _, ok := ft.s.pendingIx(p.ix.ID); !ok {
+				if _, ok := ft.s.pendingIx(ix.ID); !ok {
 					t.Fatal("disconnect removed retryable card")
 				}
 				st.mu.Lock()
 				st.failFinish = false
 				st.mu.Unlock()
-				if err := ft.s.resolve(p.ix.ID, proto.Resolution{Cancel: true}); err != nil {
+				if err := ft.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			status, r, ended := ft.s.outcome(p.ix.ID)
+			status, r, ended := ft.s.outcome(ix.ID)
 			if status != "cancelled" || !ended || !r.Cancel || len(r.Answers) != 0 {
 				t.Fatalf("outcome: %s %+v", status, r)
 			}

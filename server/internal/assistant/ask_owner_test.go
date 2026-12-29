@@ -360,7 +360,7 @@ func TestNativeCodexChildCardFollowsDirectionTask(t *testing.T) {
 	if notice := e.noticeWith("lead1", "interaction_id="+ix.ID); !strings.Contains(notice, "session_id="+child.SessionID) || e.pushesOf(ix.ID) != 0 {
 		t.Fatalf("the approval was not held for the leader with the child's full ID: %s", notice)
 	}
-	if todo, routed := e.s.routedTo(ix.ID, "lead1", false); !routed || todo != e.todo.ID {
+	if todo, routed := e.s.fleet.cards.AnswersFrom(ix.ID, "lead1", false); !routed || todo != e.todo.ID {
 		t.Fatalf("route to the leader = (%q, %v), want task %s", todo, routed, e.todo.ID)
 	}
 	if answer("conv2", ix, child.SessionID) == nil || answer("lead1", ix, parent.SessionID) == nil {

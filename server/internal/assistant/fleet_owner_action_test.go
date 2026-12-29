@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -25,9 +26,8 @@ func TestChannelResolveTakesTheActionForItsChannelAndKind(t *testing.T) {
 		}
 		return map[string]any{}, nil
 	})
-	done := make(chan proto.Resolution, 1)
-	putPending(s, &pending{ix: proto.Interaction{ID: "ix_plan", MachineID: "mac", SessionID: "session", Kind: proto.IxPlan},
-		done: done})
+	done := cardbooktest.AnswersTo(t, &s.fleet.cards,
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_plan", MachineID: "mac", SessionID: "session", Kind: proto.IxPlan}}))
 	resolve := func(id string) (map[string]any, error) {
 		var out map[string]any
 		err := s.appCall(context.Background(), AppInteractions, InteractionsResolve, map[string]any{"interaction_id": id,

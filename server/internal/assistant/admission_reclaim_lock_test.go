@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -101,19 +102,10 @@ func TestAdmissionMemoryPressureActiveReclaim(t *testing.T) {
 			Subagents: []proto.Subagent{{ID: "sub1", SessionID: "bg-running@sub1", Running: true}}, UpdatedAt: recent},
 		{SessionID: "user-check", MachineID: "busy", PaneID: "%6", StartedByPersona: true, Status: proto.StatusIdle, UpdatedAt: recent},
 	}
-	s.fleet.mu.Lock()
-	if s.fleet.interactions == nil {
-		s.fleet.interactions = map[string]*pending{}
-	}
-	s.fleet.interactions["ix-pending-1"] = &pending{
-		ix: proto.Interaction{ID: "ix-pending-1", MachineID: "busy", SessionID: "pending-ix", Kind: proto.IxPermission, ExpiresAt: parkUntil},
-	}
-	s.fleet.mu.Unlock()
-	t.Cleanup(func() {
-		s.fleet.mu.Lock()
-		delete(s.fleet.interactions, "ix-pending-1")
-		s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{
+		Ix: proto.Interaction{ID: "ix-pending-1", MachineID: "busy", SessionID: "pending-ix", Kind: proto.IxPermission, ExpiresAt: parkUntil},
 	})
+	t.Cleanup(func() { s.fleet.cards.TakeID("ix-pending-1") })
 	f.sessions["busy"] = sessions
 	d.setSessions("busy", sessions)
 	s.setSessions("busy", sessions)

@@ -27,7 +27,7 @@ internal/ai app-exported-record 6
 internal/ai app-named-primitive 1
 internal/apns app-exported-record 4
 internal/approval app-exported-record 2
-internal/assistant app-exported-record 53
+internal/assistant app-exported-record 52
 internal/assistant app-exported-record ConcernDirection #15068
 internal/assistant app-exported-record ConcernView #15068
 internal/assistant app-exported-record ConcernWord #15068
@@ -42,6 +42,7 @@ internal/assistant/archiverecovery app-exported-record 3
 internal/assistant/archiverecovery app-named-primitive 1
 internal/assistant/attachments app-exported-record 1
 internal/assistant/availability app-exported-record 3
+internal/assistant/conversation/direction app-exported-record 5
 internal/assistant/convswitch app-exported-record 9
 internal/assistant/durablehistory app-exported-record 2
 internal/assistant/feed app-exported-record 2

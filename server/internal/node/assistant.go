@@ -1500,9 +1500,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if guest != nil || visitor || !hasInput || execution.Public {
 		snapc <- contextAnswer{} // guests, visitors and public mentions get no owner state; empty starts leave it for the first real message
 	} else {
-		go func(id, cwd, query, clientMsgID string) {
-			snapc <- n.assistantContextForCwd(id, cwd, query, clientMsgID)
-		}(id, cwd, text, clientID)
+		go func(turn context.Context, id, cwd, query, clientMsgID string) {
+			snapc <- n.assistantContextForCwd(turn, id, cwd, query, clientMsgID)
+		}(ctx, id, cwd, text, clientID)
 	}
 	if id == "" { // a new app-server conversation: the server picks the thread ID
 		if err := preDeliveryErr(); err != nil {
@@ -2078,7 +2078,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		answer := <-snapc
 		timing.Mark("context_received", true)
 		if n.contextOlder(id, answer) { // an overlapping send went first with a newer read (assistant_context.go)
-			answer = n.assistantContextForCwd(id, cwd, text, clientID)
+			answer = n.assistantContextForCwd(ctx, id, cwd, text, clientID)
 		}
 		live, commit = n.turnContext(id, answer)
 		text, commit = p.supervisionInput(text, ctx.Value(supervisionDeliveryKey{}) == true && recovery == nil, commit)

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	titlebook "github.com/nwverse/persona/server/internal/assistant/conversation/titles"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
@@ -120,7 +121,7 @@ func (h archiveHost) ClearCache(ctx context.Context, machine, id string) {
 func (h archiveHost) HandOver(ctx context.Context, id string) { h.s.handOverArchivedSide(ctx, id) }
 
 func (h archiveHost) Direction(ctx context.Context, id string) (outside, known bool) {
-	d, _, known := h.s.directionSnapshot(ctx, id)
+	d, _, known := h.s.directions().Snapshot(ctx, id)
 	return d.Outside != nil, known
 }
 
@@ -898,7 +899,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	}
 	if msg.standalonePermission() {
 		cfg := s.settings(ctx)
-		ix, pending := s.pendingStandalonePermission(to, msg, time.Now())
+		ix, pending := s.fleet.cards.Woken(msg.wake(to), time.Now())
 		if !pending || s.canonical(s.directionMachine(ctx, cfg, to)) != s.canonical(machine) || s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
 			return superviseRoundReply{}, false, errStandalonePermissionStale
 		}
@@ -992,15 +993,7 @@ func (s *Service) relayDeliveredWithLater(ctx context.Context, to string, msg re
 		return
 	}
 	if msg.standalonePermission() {
-		if ix, ok := s.pendingStandalonePermission(to, msg, time.Now()); ok {
-			if msg.CardRouted {
-				s.chainCardDelivered(to, ix.ID, msg.At) // a chain card's rung holds it from now
-			}
-			s.fleet.mu.Lock()
-			if p := s.fleet.interactions[ix.ID]; p != nil && p.route != nil {
-				p.route.MarkDeliveredAt(msg.At, msg.CardRouted)
-			}
-			s.fleet.mu.Unlock()
+		if ix, ok := s.fleet.cards.NoteDelivered(msg.wake(to), time.Now()); ok { // a chain card's rung holds it from now
 			s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_delivered", map[string]any{"id": ix.ID, "to": to})
 		}
 		return
@@ -1289,7 +1282,7 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		if c.Tags != nil && len(*c.Tags) > 0 {
 			fmt.Fprintf(&b, " · tags: %s", strings.Join(*c.Tags, ", "))
 		}
-		if p := s.directions.projects.Project(ctx, s.store(), c.SessionID); p != "" {
+		if p := s.convProjects.Project(ctx, s.store(), c.SessionID); p != "" {
 			fmt.Fprintf(&b, " · project: %s", p)
 		}
 		if !c.UpdatedAt.IsZero() {
@@ -1368,7 +1361,7 @@ func (s *Service) toolConversationRename(ctx context.Context, self string, args 
 		return "", errors.New("the main conversation is always shown as 主对话: it has no title to change")
 	}
 	if seat, _ := s.activeSupervisor(ctx, c.SessionID); seat.IsDirection() {
-		if d := s.directionOf(c.SessionID); d != nil && d.NameBy == directionByUser && !a.UserAsked {
+		if d := s.directions().Of(c.SessionID); d != nil && d.NameBy == directionowner.ByUser && !a.UserAsked {
 			return "", errors.New("the user named this direction themselves: rename it only when they ask you to, and then pass user_asked")
 		}
 		name := strings.TrimSpace(a.Name)

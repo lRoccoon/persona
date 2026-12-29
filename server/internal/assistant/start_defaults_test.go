@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1448,15 +1449,11 @@ func TestStartDefaultsDirectionAndProjectMatching(t *testing.T) {
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "conv1", []string{"lead-arch", "lead-docs", "lead-ended"} })
 	now := time.Now().UTC()
-	s.directions.mu.Lock()
-	if !s.directionsLocked(ctx) {
-		s.directions.mu.Unlock()
-		t.Fatal("directions unreadable")
-	}
-	s.directions.m["lead-arch"] = &direction{Project: "core-arch", By: directionByUser}
-	s.directions.m["lead-docs"] = &direction{Project: "docs-site", By: directionByUser}
-	s.directions.m["lead-ended"] = &direction{Project: "core-arch", By: directionByUser, EndedAt: &now}
-	s.directions.mu.Unlock()
+	editDirections(t, s, func(m map[string]*directionowner.Direction) {
+		m["lead-arch"] = &directionowner.Direction{Project: "core-arch", By: directionowner.ByUser}
+		m["lead-docs"] = &directionowner.Direction{Project: "docs-site", By: directionowner.ByUser}
+		m["lead-ended"] = &directionowner.Direction{Project: "core-arch", By: directionowner.ByUser, EndedAt: &now}
+	})
 
 	// Legacy policy without directions/projects omits those keys on GET; invalid/ext-no-expiry writes return 400.
 	if code, _ := putStartDefaults(t, s, roleFull, "", `{"start_defaults":{"rules":[{"applies_when":{"role":"worker"},"then":{"effort":"high"}}]}}`); code != http.StatusOK {

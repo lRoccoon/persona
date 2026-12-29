@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +11,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +37,6 @@ type client struct {
 	token   string
 	http    *http.Client
 	err     error
-	secrets []string
 }
 
 func newClient(base, token string) *client {
@@ -59,18 +55,10 @@ func newClient(base, token string) *client {
 		}
 	}
 	if cleanToken != "" {
-		appendSecrets(&c.secrets, cleanToken, url.QueryEscape(cleanToken), url.PathEscape(cleanToken), base64.StdEncoding.EncodeToString([]byte(cleanToken+":")))
 		if err := validAccessToken(cleanToken); err != nil && c.err == nil {
 			c.err = err
 		}
 	}
-	if c.baseURL != nil {
-		if envProxy, err := http.ProxyFromEnvironment(&http.Request{URL: c.baseURL}); err == nil && envProxy != nil {
-			addProxySecrets(&c.secrets, envProxy)
-		}
-	}
-	addEnvProxySecrets(&c.secrets)
-	slices.SortFunc(c.secrets, func(a, b string) int { return len(b) - len(a) })
 	return c
 }
 
@@ -148,60 +136,6 @@ func validAccessToken(token string) error {
 	return nil
 }
 
-func appendSecrets(dst *[]string, values ...string) {
-	for _, v := range values {
-		if v == "" || slices.Contains(*dst, v) {
-			continue
-		}
-		*dst = append(*dst, v)
-	}
-}
-
-func addProxySecrets(dst *[]string, p *url.URL) {
-	if p == nil || p.User == nil {
-		return
-	}
-	user := p.User.Username()
-	pw, hasPW := p.User.Password()
-	appendSecrets(dst, p.User.String())
-	if hasPW && pw != "" {
-		appendSecrets(dst,
-			pw,
-			url.PathEscape(pw),
-			url.QueryEscape(pw),
-			user+":"+pw,
-			base64.StdEncoding.EncodeToString([]byte(user+":"+pw)),
-		)
-		if user != "" {
-			appendSecrets(dst, user+":", url.PathEscape(user)+":")
-		}
-		return
-	}
-	if user != "" {
-		appendSecrets(dst,
-			user,
-			url.PathEscape(user),
-			url.QueryEscape(user),
-			base64.StdEncoding.EncodeToString([]byte(user+":")),
-		)
-	}
-}
-
-func addEnvProxySecrets(dst *[]string) {
-	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
-		raw := strings.TrimSpace(os.Getenv(name))
-		if raw == "" {
-			continue
-		}
-		if !strings.Contains(raw, "://") {
-			raw = "http://" + raw
-		}
-		if u, err := url.Parse(raw); err == nil && u != nil {
-			addProxySecrets(dst, u)
-		}
-	}
-}
-
 func (c *client) close() {
 	if c == nil || c.http == nil {
 		return
@@ -222,61 +156,6 @@ func (c *client) ready() error {
 		return errors.New("GitLab instance URL must be a clean absolute address")
 	}
 	return nil
-}
-
-func (c *client) redact(text string) string {
-	if text == "" {
-		return ""
-	}
-	out := scrubURLUserinfo(text)
-	var extra []string
-	if c != nil {
-		extra = append(extra, c.secrets...)
-		if c.baseURL != nil {
-			if envProxy, err := http.ProxyFromEnvironment(&http.Request{URL: c.baseURL}); err == nil && envProxy != nil {
-				addProxySecrets(&extra, envProxy)
-			}
-		}
-	}
-	addEnvProxySecrets(&extra)
-	slices.SortFunc(extra, func(a, b string) int { return len(b) - len(a) })
-	for _, s := range extra {
-		if s != "" {
-			out = strings.ReplaceAll(out, s, "[redacted]")
-		}
-	}
-	return out
-}
-
-func scrubURLUserinfo(text string) string {
-	var b strings.Builder
-	i := 0
-	for i < len(text) {
-		idx := strings.Index(text[i:], "://")
-		if idx < 0 {
-			b.WriteString(text[i:])
-			break
-		}
-		schemeEnd := i + idx + 3
-		b.WriteString(text[i:schemeEnd])
-		authEnd := schemeEnd
-		for authEnd < len(text) {
-			ch := text[authEnd]
-			if ch == '/' || ch == '?' || ch == '#' || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '"' || ch == '\'' || ch == ')' || ch == ']' {
-				break
-			}
-			authEnd++
-		}
-		authority := text[schemeEnd:authEnd]
-		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-			b.WriteString("[redacted]@")
-			b.WriteString(authority[at+1:])
-		} else {
-			b.WriteString(authority)
-		}
-		i = authEnd
-	}
-	return b.String()
 }
 
 func (c *client) do(ctx context.Context, method, path string, query url.Values, in, out any) (http.Header, error) {
@@ -315,16 +194,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 		if errors.Is(err, errBlockedAddress) {
 			return nil, errBlockedAddress
 		}
-		if cerr := ctx.Err(); cerr != nil {
-			return nil, fmt.Errorf("%w: %w", errUnavailable, cerr)
-		}
-		if errors.Is(err, context.Canceled) {
-			return nil, fmt.Errorf("%w: %w", errUnavailable, context.Canceled)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
-		}
-		return nil, fmt.Errorf("%w: %s", errUnavailable, clipText(c.redact(err.Error()), 300))
+		return nil, sanitizeTransportError(ctx, err, c.token)
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 && res.StatusCode < 400 {

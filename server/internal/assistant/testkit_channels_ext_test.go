@@ -17,9 +17,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/infoaccess"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -711,7 +714,7 @@ func externalSourceHTTPFixture(t *testing.T) (*Service, *repositorystore.Store) 
 	if err := store.CreateTodo(t.Context(), db.TodoRow{ID: "todo_source", Title: "Work", CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PutSetting(t.Context(), directionsKey, map[string]*direction{"dir_source": {At: now, By: directionByUser}}); err != nil {
+	if err := store.PutSetting(t.Context(), settings.DirectionsKey, map[string]*directionowner.Direction{"dir_source": {At: now, By: directionowner.ByUser}}); err != nil {
 		t.Fatal(err)
 	}
 	s := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return store }, Logf: testLogf(t)})
@@ -833,7 +836,6 @@ func newBoardEnvOn(t *testing.T, st *memStore) *boardEnv {
 	e.d.setSessions("server", []proto.Session{{SessionID: "asm", Cwd: "/home/u/.persona/assistant"}})
 	e.d.setSessions("box", []proto.Session{{SessionID: "ag1", Cwd: "/code", PaneID: "%1", Title: "登录修复"}, {SessionID: "ag2", Cwd: "/code2", PaneID: "%2"}})
 	e.s = withSettings(t, e.f, New(Options{Hub: e.f, Store: func() Store { return e.st }, Logf: testLogf(t), Devices: e.d}))
-	e.s.fleet.interactions = map[string]*pending{}
 	e.s.todos.loaded, e.s.todos.todos, e.s.todos.activeBySession = true, map[string]*Todo{}, map[[2]string]string{}
 	e.s.setBoardTimer(t, e.clk.Now, e.clk.After)
 	e.s.fleetUp.Store(true) // the fleet is up; the tests of a start before it say otherwise
@@ -878,15 +880,11 @@ func (e *boardEnv) card(id, machine, session, question string, age time.Duration
 }
 
 func (e *boardEnv) add(ix proto.Interaction) {
-	e.s.fleet.mu.Lock()
-	e.s.fleet.interactions[ix.ID] = &pending{ix: ix}
-	e.s.fleet.mu.Unlock()
+	pendCard(e.s, cardbooktest.Card{Ix: ix})
 }
 
 func (e *boardEnv) answer(ix proto.Interaction) {
-	e.s.fleet.mu.Lock()
-	delete(e.s.fleet.interactions, ix.ID)
-	e.s.fleet.mu.Unlock()
+	e.s.fleet.cards.TakeID(ix.ID)
 }
 
 func (e *boardEnv) announce(ix proto.Interaction) {
@@ -1353,7 +1351,6 @@ func hookDevs(d *fleetDevs, r *nudgeRig) *devsOver {
 // service is a manager on r's hub, database and computer.
 func (r *nudgeRig) service() *Service {
 	s := withSettings(r.t, r.f, New(Options{Hub: r.f, Store: func() Store { return r.st }, Logf: testLogf(r.t), Devices: hookDevs(r.d, r)}))
-	s.fleet.interactions = map[string]*pending{}
 	s.setLarkNow(func() time.Time { return *r.now.Load() })
 	return s
 }
@@ -1387,9 +1384,7 @@ func (r *nudgeRig) ask(s *Service, id, chat string) proto.Interaction {
 
 func (r *nudgeRig) askWith(s *Service, ix proto.Interaction, chat string) proto.Interaction {
 	r.t.Helper()
-	s.fleet.mu.Lock()
-	s.fleet.interactions[ix.ID] = &pending{ix: ix}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix})
 	thread := "om_run"
 	keepChatCard(s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: thread, ChatID: chat, Ix: ix, At: *r.now.Load()})
 	return ix
@@ -1422,9 +1417,7 @@ func wantNudges(t *testing.T, r *nudgeRig, want int, when string) []map[string]a
 
 // askWithoutCard puts ix back among the pending ones of s, whose card is only in the database (a restart).
 func (r *nudgeRig) askWithoutCard(s *Service, ix proto.Interaction) {
-	s.fleet.mu.Lock()
-	s.fleet.interactions[ix.ID] = &pending{ix: ix}
-	s.fleet.mu.Unlock()
+	pendCard(s, cardbooktest.Card{Ix: ix})
 }
 
 // serviceWithLarkOff is a manager whose `modules` setting switched the lark module off; in a build without it (-tags

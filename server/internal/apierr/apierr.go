@@ -233,7 +233,7 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"], body["delivered"] = true, "none"
 	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel, "codex_default_model_unavailable": // refused before anything was typed; fixing Codex auth, config.toml, or launcher catalog/model clears it
 		body["retryable"], body["delivered"] = false, "none"
-	case proto.CodeClaudeNotLoggedIn: // the pre-start `claude auth status` gate refused before a tab or first message (#22966)
+	case proto.CodeClaudeNotLoggedIn, proto.CodeClaudeMissing: // the pre-start `claude auth status` gate or missing CLI refused before anything ran (#22966)
 		body["retryable"], body["delivered"] = false, "none"
 	case proto.CodeAgyNotLoggedIn: // Antigravity refused start or session/resume before execution because sign-in is required (#33481)
 		body["retryable"], body["delivered"] = false, "none"

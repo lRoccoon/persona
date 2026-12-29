@@ -70,9 +70,7 @@ public final class TaskWorkspaceStore {
             confirmedDirections.removeAll()
         } catch {
             guard boardRequest == request else { return }
-            board = Task.isCancelled || error is CancellationError
-                ? previous.map(TaskLoadState.loaded) ?? .idle
-                : .failed(error, previous: previous)
+            board = resolved(error, previous: previous)
         }
     }
 
@@ -97,7 +95,7 @@ public final class TaskWorkspaceStore {
         } catch {
             guard writeRequest == request else { return }
             pendingDirections.removeAll()
-            reorganization = Task.isCancelled || error is CancellationError ? .idle : .failed(error, previous: nil)
+            reorganization = resolved(error, previous: nil)
         }
     }
 
@@ -108,5 +106,11 @@ public final class TaskWorkspaceStore {
         reorganization = .idle
         pendingDirections.removeAll()
         confirmedDirections.removeAll()
+    }
+
+    private func resolved<T: Sendable>(_ error: any Error, previous: T?) -> TaskLoadState<T> {
+        Task.isCancelled || error is CancellationError
+            ? previous.map(TaskLoadState.loaded) ?? .idle
+            : .failed(error, previous: previous)
     }
 }

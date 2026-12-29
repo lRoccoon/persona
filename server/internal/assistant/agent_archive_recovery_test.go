@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -137,7 +138,7 @@ func TestForceArchiveRecoveryDistinguishesQuestionAndIdle(t *testing.T) {
 	t.Run("question", func(t *testing.T) {
 		ft, row := closeTestService(t, func(s *proto.Session) { s.Status, s.State = proto.StatusBlocked, proto.StateNeedsYou })
 		ix := proto.Interaction{ID: "keep-question", MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxQuestion}
-		ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix}
+		pendCard(ft.s, cardbooktest.Card{Ix: ix})
 		_, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID, "force": true})
 		if err == nil || !strings.Contains(err.Error(), "pending question") || strings.Contains(err.Error(), "without clos") {
 			t.Fatalf("question advice: %v", err)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance/acceptancetest"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
@@ -129,13 +130,8 @@ func u8Later(t *testing.T, s *Service, taskID string, asked time.Time) {
 // u8SeedCards puts cards in the fleet's pending cards as they are, Delegating included: a card raised through the service
 // has it set by the card's routing.
 func u8SeedCards(e *todoEventEnv, cards ...proto.Interaction) {
-	e.s.fleet.mu.Lock()
-	defer e.s.fleet.mu.Unlock()
-	if e.s.fleet.interactions == nil {
-		e.s.fleet.interactions = map[string]*pending{}
-	}
 	for _, ix := range cards {
-		e.s.fleet.interactions[ix.ID] = &pending{ix: ix}
+		pendCard(e.s, cardbooktest.Card{Ix: ix})
 	}
 }
 
@@ -557,15 +553,10 @@ func TestU8HeldOnlySessionProjectsAsWorking(t *testing.T) {
 	sess := proto.Session{MachineID: "mac", SessionID: "s-held-only", Title: "Held worker", Status: proto.StatusBlocked,
 		State: proto.StateNeedsYou, StateSince: recent, UpdatedAt: recent, PendingInteractions: 1}
 	e.f.setSessions("mac", sess)
-	e.s.fleet.mu.Lock()
-	if e.s.fleet.interactions == nil {
-		e.s.fleet.interactions = map[string]*pending{}
-	}
-	e.s.fleet.interactions["ix-held-only"] = &pending{ix: proto.Interaction{
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{
 		ID: "ix-held-only", MachineID: "mac", SessionID: "s-held-only", Kind: proto.IxPermission, ToolName: "Bash",
 		Delegating: true, CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}}
-	e.s.fleet.mu.Unlock()
+	}})
 	id := e.task("Supervisor-held work", func(td *Todo) {
 		td.CreatedAt, td.UpdatedAt = recent, recent
 		td.DirectionID = "conv_lead_a"
@@ -625,9 +616,10 @@ func TestU8HeldOnlySessionProjectsAsWorking(t *testing.T) {
 		}
 	}
 	// A supervisor-held card and a handed-over (delegating=false) card on the same session: the owner card wins.
-	e.s.fleet.mu.Lock()
-	e.s.fleet.interactions["ix-held-only"].ix.Delegating = false
-	e.s.fleet.mu.Unlock()
+	handed, _ := e.s.fleet.cards.View("ix-held-only")
+	if !e.s.fleet.cards.Undelegate(handed.Ix()) {
+		t.Fatal("the held card could not be handed over")
+	}
 	if held := e.s.heldOnlySessions(); held[[2]string{"mac", "s-held-only"}] {
 		t.Error("handed-over card must leave the held-only set")
 	}

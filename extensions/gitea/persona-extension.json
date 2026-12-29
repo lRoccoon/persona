@@ -2,13 +2,21 @@
   "manifest_version": 1,
   "id": "gitea",
   "name": "Gitea 评审",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "icon": "assets/icon.png",
-  "description": "在 Persona 里处理自建 Gitea 的代码评审：查看仓库中的开放 PR、描述和讨论；发表评论或提交 APPROVED 评审前在手机上确认。API token 加密存在 hub，不合并、不拒绝、不删除 PR，不管理仓库。",
+  "description": "在 Persona 里处理自建 Gitea 的代码评审：查看仓库中的开放 PR、描述和讨论；只读汇总聚焦 PR，列表页按全部/待评审/草稿快捷筛选，详情页导出可复制 Markdown 评审简报；发表评论或提交 APPROVED 评审会修改远端 Gitea 数据，并列入 confirm_always，是否弹出确认由运行时编排档位与 hub gate 决定。API token 加密存在 hub，不合并、不拒绝、不删除 PR，不管理仓库。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/gitea/README.md",
-  "tags": ["Gitea", "代码评审", "PR", "自托管"],
-  "engines": {"persona": ">=202612280452", "plugin_protocol": 1},
+  "tags": [
+    "Gitea",
+    "代码评审",
+    "PR",
+    "自托管"
+  ],
+  "engines": {
+    "persona": ">=202612280452",
+    "plugin_protocol": 1
+  },
   "runtime": {
     "command": {
       "linux-amd64": "bin/gitea-linux-amd64",
@@ -18,27 +26,78 @@
     }
   },
   "contributes": {
-    "connectors": [{
-      "id": "gitea", "name": "Gitea", "capabilities": ["status", "tools", "actions"],
-      "hosts": [], "agent_tools": ["gitea_*"],
-      "confirm_always": ["gitea_approve", "gitea_comment"]
-    }],
-    "ui": [{"id": "gitea", "title": "代码评审", "placement": "nav_page", "icon": "pull_request"}],
-    "repository_providers": [{
-      "id": "gitea", "name": "Gitea", "hosts": ["config:instance_url"], "capabilities": ["pr_status"]
-    }]
+    "connectors": [
+      {
+        "id": "gitea",
+        "name": "Gitea",
+        "capabilities": [
+          "status",
+          "tools",
+          "actions"
+        ],
+        "hosts": [],
+        "agent_tools": [
+          "gitea_*"
+        ],
+        "confirm_always": [
+          "gitea_approve",
+          "gitea_comment"
+        ]
+      }
+    ],
+    "ui": [
+      {
+        "id": "gitea",
+        "title": "代码评审",
+        "placement": "nav_page",
+        "icon": "pull_request"
+      }
+    ],
+    "repository_providers": [
+      {
+        "id": "gitea",
+        "name": "Gitea",
+        "hosts": [
+          "config:instance_url"
+        ],
+        "capabilities": [
+          "pr_status"
+        ]
+      }
+    ],
+    "skills": [
+      {
+        "id": "gitea",
+        "title": "Gitea pull request reviews",
+        "dir": "skills/gitea"
+      }
+    ]
   },
   "configuration": {
     "type": "object",
-    "required": ["instance_url"],
+    "required": [
+      "instance_url"
+    ],
     "properties": {
-      "instance_url": {"type": "string", "title": "Gitea 实例地址", "description": "你的 Gitea HTTPS 地址；同一台机器上的实例可写 http://127.0.0.1。换成别的地址会删除已保存的令牌并关闭扩展，填好新令牌后重新打开", "format": "uri"}
+      "instance_url": {
+        "type": "string",
+        "title": "Gitea 实例地址",
+        "description": "你的 Gitea HTTPS 地址；同一台机器上的实例可写 http://127.0.0.1。换成别的地址会删除已保存的令牌并关闭扩展，填好新令牌后重新打开",
+        "format": "uri"
+      }
     }
   },
-  "secrets": [{
-    "name": "access_token", "title": "Gitea 个人访问令牌",
-    "description": "在 Gitea 的应用访问令牌设置中创建，需要读取仓库和提交评审的权限；只作为 Authorization: token 发往配置的实例",
-    "required": true
-  }],
-  "permissions": {"network": ["config:instance_url"]}
+  "secrets": [
+    {
+      "name": "access_token",
+      "title": "Gitea 个人访问令牌",
+      "description": "在 Gitea 的应用访问令牌设置中创建，需要读取仓库和提交评审的权限；只作为 Authorization: token 发往配置的实例",
+      "required": true
+    }
+  ],
+  "permissions": {
+    "network": [
+      "config:instance_url"
+    ]
+  }
 }

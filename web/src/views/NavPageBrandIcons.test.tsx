@@ -47,6 +47,7 @@ import { initI18n } from "../i18n";
 import { setToken } from "../lib/api";
 import { setSidebarCollapsed } from "../lib/layout";
 import { resetManagerChoice } from "../lib/manager-choice";
+import { resetLocalEnabledNavPages, restoreLocalEnabledNavPages } from "../lib/sidebar-display";
 import { setSidebarIconMode } from "../lib/sidebar-icons";
 import { resetSidebarPrefs, setPageShown } from "../lib/sidebar-pages";
 import { reset } from "../lib/store";
@@ -140,6 +141,17 @@ function expectTemplateGlyph(el: HTMLElement, expectedPx: number) {
 beforeEach(async () => {
   await initI18n("en");
   localStorage.clear();
+  resetLocalEnabledNavPages();
+  restoreLocalEnabledNavPages([
+    "p:example-brand/home",
+    "p:example-plain/notes",
+    "p:-pages/index",
+    "p:example-stale/legacy",
+    "p:example-fail/missing",
+    "p:example-corrupt/corrupt",
+    "p:example-color/color",
+    "p:example-hidden/more",
+  ]);
   resetSidebarPrefs();
   resetManagerChoice();
   setSidebarCollapsed(false);

@@ -76,7 +76,7 @@ func (s *Service) handoffCandidates(ctx context.Context, cfg Settings, todoID st
 		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor {
 			continue
 		}
-		d := s.directionOf(id)
+		d := s.directions().Of(id)
 		if d != nil && d.Outside != nil {
 			continue
 		}
@@ -97,7 +97,7 @@ func (s *Service) handoffCandidates(ctx context.Context, cfg Settings, todoID st
 				machine, isMain := cfg.MachineID, sid == cfg.Main
 				if isMain {
 					machine = cfg.mainRouteMachine()
-				} else if d := s.directionOf(sid); d != nil && d.MachineID != "" {
+				} else if d := s.directions().Of(sid); d != nil && d.MachineID != "" {
 					machine = d.MachineID
 				}
 				add(handoffCandidate{machine: machine, session: sid, role: handoffRoleTask, title: t.Title, main: isMain})

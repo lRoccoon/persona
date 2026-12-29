@@ -89,3 +89,48 @@ test('R4-3: Colors.secondarySymbol(dark) matches base/dark persona_secondary ver
   assert.doesNotMatch(modeChip, /SymbolGlyph\([^)]+\)[\s\S]{0,120}\.fontColor\(\[[^\]]*Colors\.secondary\b(?!Symbol)/,
     'SessionComposerModeChip must not pass static Colors.secondary directly to SymbolGlyph');
 });
+
+function compositeOver(fgHex, bgHex) {
+  const clean = fgHex.replace('#', '');
+  const a = clean.length === 8 ? parseInt(clean.slice(0, 2), 16) / 255 : 1;
+  const frgb = clean.length === 8 ? clean.slice(2) : clean;
+  const brgb = bgHex.replace('#', '').slice(-6);
+  const out = [0, 2, 4].map((o) => {
+    const f = parseInt(frgb.slice(o, o + 2), 16);
+    const b = parseInt(brgb.slice(o, o + 2), 16);
+    return Math.round(f * a + b * (1 - a)).toString(16).padStart(2, '0');
+  });
+  return '#' + out.join('');
+}
+
+test('R5-1 & R5-2: Fleet Pulse session rows lead with flexShrink(0) status using contrast-safe Colors.secondary before truncatable machine name, and Resources CPU/MEM labels align progress tracks', () => {
+  const inspector = readEts('components/FoldInspectorPanel.ets');
+  const fleetStart = inspector.indexOf('@Builder fleetPulseCard()');
+  const fleetEnd = inspector.indexOf('@Builder xiaoYiChip()', fleetStart);
+  assert.ok(fleetStart > 0 && fleetEnd > fleetStart);
+  const fleet = inspector.slice(fleetStart, fleetEnd);
+
+  assert.match(
+    fleet,
+    /Row\(\{\s*space:\s*Tokens\.spaceXs\s*\}\)\s*\{\s*Text\(tr\(this\.stateLabelKey\(this\.normalizedRowState\(row\)\)\)\)[\s\S]{0,520}\.fontColor\(Colors\.secondary\)[\s\S]{0,80}\.flexShrink\(0\)[\s\S]{0,200}Text\('· ' \+ \(this\.model\.machineName\(row\.machine\) \|\| row\.machine\)\)[\s\S]{0,420}\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)\s*\.layoutWeight\(1\)/,
+    'Fleet Pulse row subtitle must pin status first with flexShrink(0) and contrast-safe Colors.secondary before ellipsized machine name'
+  );
+
+  // Verify composited WCAG AA >= 4.5:1 across Glass, Light Clay (#F2F2F2) and Dark OLED
+  const lightColors = Object.fromEntries(readJson('base/element/color.json').color.map((c) => [c.name, c.value]));
+  const darkColors = Object.fromEntries(readJson('dark/element/color.json').color.map((c) => [c.name, c.value]));
+  for (const [label, fg, bg] of [
+    ['Light Glass control', lightColors['persona_secondary'], lightColors['persona_control']],
+    ['Light Glass needsWash', lightColors['persona_secondary'], compositeOver(lightColors['persona_needs_wash'], lightColors['persona_surface'])],
+    ['Light Clay needsWash', lightColors['persona_secondary'], compositeOver(lightColors['persona_needs_wash'], '#F2F2F2')],
+    ['Dark OLED control', darkColors['persona_secondary'], darkColors['persona_control']],
+    ['Dark OLED needsWash', darkColors['persona_secondary'], compositeOver(darkColors['persona_needs_wash'], darkColors['persona_surface'])]
+  ]) {
+    const ratio = contrastRatio(fg, bg);
+    assert.ok(ratio >= 4.5, `${label} contrast ${ratio.toFixed(2)}:1 must be >= 4.5:1`);
+  }
+
+  const resources = readEts('components/ResourcesPage.ets');
+  assert.match(resources, /Text\('CPU'\)[^\n]*\.constraintSize\(\{\s*minWidth:\s*30\s*\}\)\.flexShrink\(0\)/);
+  assert.match(resources, /Text\('MEM'\)[^\n]*\.constraintSize\(\{\s*minWidth:\s*30\s*\}\)\.flexShrink\(0\)/);
+});

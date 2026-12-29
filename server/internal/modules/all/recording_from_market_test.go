@@ -71,6 +71,17 @@ type marketRecordingStore struct {
 	markets map[string]extension.MarketRecord
 }
 
+// SettingWithRevision and CompareSettingRevision are the revisioned settings the recording writer is saved in.
+func (s *marketRecordingStore) SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error) {
+	revisions, err := s.SettingsWithRevisions(ctx, map[string]any{key: out})
+	return revisions[key], revisions[key] != 0, err
+}
+
+func (s *marketRecordingStore) CompareSettingRevision(ctx context.Context, key string, expected int64, value any) (int64, bool, error) {
+	revisions, swapped, err := s.CompareSettingsRevisions(ctx, map[string]int64{key: expected}, map[string]any{key: value})
+	return revisions[key], swapped, err
+}
+
 func (s *marketRecordingStore) Extensions(context.Context) ([]extension.Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -152,6 +163,8 @@ type marketRecording struct {
 	srv   *httptest.Server
 	svc   *assistant.Service
 	stop  func()
+
+	restarts chan struct{} // the restarts a writer switch asked for
 }
 
 // newMarketRecording has the official market's catalog with the recording package, signed with the test's key.
@@ -163,7 +176,7 @@ func newMarketRecording(t *testing.T, change func(manifest map[string]any)) *mar
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	m := &marketRecording{t: t, dir: dir, ca: filepath.Join(dir, "ca.pem"), stop: func() {},
+	m := &marketRecording{t: t, restarts: make(chan struct{}, 1), dir: dir, ca: filepath.Join(dir, "ca.pem"), stop: func() {},
 		store: &marketRecordingStore{rows: map[string]extension.Record{}, markets: map[string]extension.MarketRecord{}}}
 	if err := m.store.PutSetting(t.Context(), settings.ProfileKey, assistant.Settings{MachineID: "m1", Main: "main"}); err != nil {
 		t.Fatal(err)
@@ -271,13 +284,14 @@ func (m *marketRecording) restart() {
 	switches := settings.NewModuleChanges(nil)
 	opts := extmgr.Options{
 		Dir: filepath.Join(m.dir, "m"), Config: config, Modules: moduleswitch.Off(off...), Store: m.store,
+		ManagerID: assistantwire.AssistantID, RestartManager: func() { m.restarts <- struct{}{} },
 		Lang: func() i18n.Lang { return i18n.En }, Logf: logf,
-		EnableModule:    func(ctx context.Context, id string) error { return switches.Enable(ctx, m.store, id) },
-		RecordingBridge: svc.RecordingBridge, RecordingRuntime: svc.RecordingRuntime(),
+		EnableModule:     func(ctx context.Context, id string) error { return switches.Enable(ctx, m.store, id) },
+		RecordingBridge:  svc.RecordingBridge,
 		RecordingCapture: func() any { return svc.RecordingCapture() },
 	}
 	var manager *extmgr.Manager
-	opts.Runtime = managerhost.NewRecordingRuntime(opts, func() *extmgr.Manager { return manager })
+	managerhost.AttachRecording(&opts, svc.RecordingRuntime(), func() *extmgr.Manager { return manager })
 	manager = extmgr.New(opts)
 	svc.SetExtensions(manager)
 	m.svc = svc
@@ -293,12 +307,13 @@ func (m *marketRecording) restart() {
 		t.Fatal("the manager did not start")
 	}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/assistant") || strings.HasPrefix(r.URL.Path, "/api/v1/kb/") ||
+		if strings.HasPrefix(r.URL.Path, "/api/v1/assistant") || strings.HasPrefix(r.URL.Path, "/api/v1/kb") ||
 			assistantwire.CoreReservedRecordingRoute(r.Method, r.URL.Path) { // the assistant's own, as the hub relays them
 			svc.ServeHTTP(w, r)
 			return
 		}
 		r.Header.Set(extwire.HeaderRole, "full")
+		r.Header.Set(extwire.HeaderOwner, "1")
 		manager.ServeHTTP(w, r)
 	}))
 	m.stop = func() {
@@ -698,4 +713,58 @@ func TestBuiltInRecordingOffByDefaultSaysToTurnItOn(t *testing.T) {
 		t.Fatalf("the refused preview changed the switch: %+v", sw)
 	}
 	m.absent("off by default")
+}
+
+// An owner goes back to the earlier writer: the extension is stopped and stays off, and the recordings it wrote are
+// still listed, opened and found, by the assistant's own routes.
+func TestRecordingsStayReadableAfterGoingBackToTheEarlierWriter(t *testing.T) {
+	if !meetingbook.RecordingCompiled() {
+		t.Skip("this build has no built-in recording program")
+	}
+	m := newMarketRecording(t, nil)
+	m.save(db.ModuleSwitch{Enabled: []string{"recording"}})
+	m.restart()
+	m.answers("the default writer")
+	if code, out := m.call("PUT", "/api/v1/recordings/"+marketMeeting, fmt.Sprintf(`{"revision":2,"started_at":%q,"duration":2,"language":"en-US",
+		"device":"phone","title":"Quarterly walrus budget","bookmarks":[],"segments":[{"start":0,"end":2,"text":"the walrus budget is approved"}],
+		"complete":true,"kind":"meeting","room":{"attendance":"off"},"private":false,"timeline":{"roles":[],"speaking":[]}}`,
+		time.Now().UTC().Format(time.RFC3339))); code != http.StatusOK {
+		t.Fatalf("the finished recording: %d %v", code, out)
+	}
+	const toLegacy = `{"extension_ids":["recording"],"recording_writer":"legacy"}`
+	if code, out := m.call("POST", "/api/v1/extensions/-/drain?manager=m2", toLegacy); code != http.StatusBadRequest {
+		t.Fatalf("a switch for another manager: %d %v", code, out)
+	}
+	var out map[string]any
+	for deadline := time.Now().Add(30 * time.Second); out["recording_trial"] == nil; { // refused while its minutes are written
+		if time.Now().After(deadline) {
+			t.Fatalf("the switch: %v", out)
+		}
+		_, out = m.call("POST", "/api/v1/extensions/-/drain?manager="+assistantwire.AssistantID, toLegacy)
+	}
+	if code, out := m.upload(); code != http.StatusServiceUnavailable {
+		t.Fatalf("an upload before the restart: %d %v, want 503", code, out)
+	}
+	<-m.restarts
+	readable := func(when string) {
+		t.Helper()
+		m.resident(when, http.StatusOK)
+		if code, out := m.call("GET", "/api/v1/kb/recordings/"+marketMeeting, ""); code != http.StatusOK || !strings.Contains(fmt.Sprint(out), "walrus") {
+			t.Fatalf("%s: opening it: %d %v", when, code, out)
+		}
+		for _, path := range []string{"/api/v1/kb/recordings", "/api/v1/kb-search?q=walrus"} {
+			if code, out := m.call("GET", path, ""); code != http.StatusOK || !strings.Contains(fmt.Sprint(out), marketMeeting) {
+				t.Fatalf("%s: GET %s: %d %v", when, path, code, out)
+			}
+		}
+	}
+	readable("before the restart")
+	m.restart()
+	readable("after the restart")
+	if code, out := m.call("PUT", "/api/v1/extensions/recording/-/enabled", `{"enabled":true}`); code == http.StatusOK {
+		t.Fatalf("the extension was switched on beside the earlier writer: %v", out)
+	}
+	if m.svc.RecordingRuntime().Ready() {
+		t.Fatal("the recording extension opened recording")
+	}
 }

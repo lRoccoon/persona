@@ -121,7 +121,7 @@ func (s *Service) clearOwnerActionCardWait(ix proto.Interaction) {
 // hasPendingOwnerOnlyCard reports whether there is already an active (unclaimed) owner-only timed
 // card pending for todo or sessionID, in which case the user already has a card to act on.
 func (s *Service) hasPendingOwnerOnlyCard(todo *Todo, sessionID string) bool {
-	for _, v := range s.fleet.activeCardViews() {
+	for _, v := range s.fleet.cards.Views() {
 		if v.Claimed() {
 			continue
 		}

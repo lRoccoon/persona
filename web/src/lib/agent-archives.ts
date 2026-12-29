@@ -25,6 +25,7 @@ export {
   noteArchivedList,
   offerSessionDelete,
   useArchived,
+  useArchivedRev,
   type ArchiveOffer,
   type CloseResult,
 } from "./agent-archive-state";

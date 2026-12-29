@@ -8,7 +8,7 @@
     { "name": "navigation_pages_section", "value": "侧边栏页面" },
     { "name": "navigation_sidebar_scope", "value": "侧栏更改会同步到其他设备。隐藏入口后，仍可通过链接和通知打开页面。" },
     { "name": "navigation_hidden_entries", "value": "侧栏已隐藏入口" },
-    { "name": "navigation_no_shown_entries", "value": "暂无显示的内置侧栏入口" },
+    { "name": "navigation_no_shown_entries", "value": "暂无显示的侧栏入口" },
     { "name": "navigation_no_hidden_entries", "value": "没有已隐藏的入口" },
     { "name": "navigation_restore_entry", "value": "恢复" },
     { "name": "navigation_hide_entry", "value": "隐藏" },

@@ -33,6 +33,15 @@ const (
 	ReadonlyPluginName = "persona-readonly-hooks"
 )
 
+// EnforcedReadonlyMode selects the wire mode for both starts and follow-up sends.
+// Antigravity and launchers without plan use a separate gate in default mode.
+func EnforcedReadonlyMode(agent string, modes proto.PermissionModeSet) string {
+	if agent != "agy" && modes.Has(proto.ModePlan) {
+		return proto.ModePlan
+	}
+	return proto.ModeDefault
+}
+
 // IsAllowedReadonlyBuiltin reports whether toolName is a known non-mutating Claude Code built-in
 // that a readonly dispatch may run without command inspection.
 // Tools omitted here — including delegating tools (Skill, Task, Agent), local task-state tools

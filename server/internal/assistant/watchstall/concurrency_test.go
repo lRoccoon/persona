@@ -66,11 +66,11 @@ func newPureScenario() *pureScenario {
 	sc := &pureScenario{
 		now:    now,
 		parkAt: parkAt,
-		cfg: Settings{
+		cfg: Settings{stored{
 			WatchMaxWaitMinutes:       intPtr(240),
 			WatchStallAfterMinutes:    intPtr(90),
 			WatchStallEscalateMinutes: intPtr(30),
-		},
+		}},
 		watch: db.ParkWatchCondition{MaxWaitS: 4 * 3600, StallAfterS: 3600},
 		obs: db.ParkWatchObservation{
 			CheckedAt:    lastChange.Add(time.Minute),
@@ -80,15 +80,15 @@ func newPureScenario() *pureScenario {
 				Summary:    "latest reading",
 			},
 		},
-		baseDst: Settings{
+		baseDst: Settings{stored{
 			WatchMaxWaitMinutes:       intPtr(60),
 			WatchStallAfterMinutes:    intPtr(30),
 			WatchStallEscalateMinutes: intPtr(10),
-		},
-		patch: Settings{
+		}},
+		patch: Settings{stored{
 			WatchMaxWaitMinutes:       intPtr(120),
 			WatchStallEscalateMinutes: intPtr(15),
-		},
+		}},
 		steps: []ParkStep{
 			NewParkStep(now.Add(-6*time.Hour), true),
 			NewParkStep(now.Add(-4*time.Hour), false),
@@ -110,7 +110,7 @@ func (sc *pureScenario) run() pureScenarioResult {
 	out.evalWatch, out.evalWatchOK = EvaluateWatch(sc.cfg, false, "watch", &sc.watch, &sc.obs, sc.parkAt, until, sc.now)
 	out.boundsMax, out.boundsStall = Bounds(sc.cfg, sc.watch)
 	out.projection = Projection(sc.cfg)
-	out.validation = ValidateWrite(intPtr(1441), nil, nil)
+	out.validation = settingsFromPointers(intPtr(1441), nil, nil).Invalid()
 	for _, name := range IntNames {
 		out.intValues = append(out.intValues, IntValue(sc.cfg, name))
 	}
@@ -157,11 +157,11 @@ func TestConcurrentPureCallsShareNoState(t *testing.T) {
 		t.Fatalf("baseline fixture did not exercise all branches: %+v", baseline)
 	}
 
-	cfgMax := *sc.cfg.WatchMaxWaitMinutes
-	cfgStall := *sc.cfg.WatchStallAfterMinutes
-	cfgEsc := *sc.cfg.WatchStallEscalateMinutes
-	patchMax := *sc.patch.WatchMaxWaitMinutes
-	patchEsc := *sc.patch.WatchStallEscalateMinutes
+	cfgMax := *sc.cfg.v.WatchMaxWaitMinutes
+	cfgStall := *sc.cfg.v.WatchStallAfterMinutes
+	cfgEsc := *sc.cfg.v.WatchStallEscalateMinutes
+	patchMax := *sc.patch.v.WatchMaxWaitMinutes
+	patchEsc := *sc.patch.v.WatchStallEscalateMinutes
 	recordedBefore := len(sc.recorded)
 
 	const workers = 8
@@ -195,9 +195,9 @@ func TestConcurrentPureCallsShareNoState(t *testing.T) {
 		}
 	}
 
-	if sc.cfg.WatchStallGuard != nil || *sc.cfg.WatchMaxWaitMinutes != cfgMax ||
-		*sc.cfg.WatchStallAfterMinutes != cfgStall || *sc.cfg.WatchStallEscalateMinutes != cfgEsc ||
-		*sc.patch.WatchMaxWaitMinutes != patchMax || *sc.patch.WatchStallEscalateMinutes != patchEsc ||
+	if sc.cfg.v.WatchStallGuard != nil || *sc.cfg.v.WatchMaxWaitMinutes != cfgMax ||
+		*sc.cfg.v.WatchStallAfterMinutes != cfgStall || *sc.cfg.v.WatchStallEscalateMinutes != cfgEsc ||
+		*sc.patch.v.WatchMaxWaitMinutes != patchMax || *sc.patch.v.WatchStallEscalateMinutes != patchEsc ||
 		len(sc.recorded) != recordedBefore {
 		t.Fatal("shared read-only inputs were mutated by concurrent calls")
 	}

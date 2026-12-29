@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -40,11 +41,7 @@ func (s *Service) approveStandingInteraction(ix proto.Interaction) bool {
 		return false
 	}
 	// Runtime-owned local dialogs cannot atomically persist their node-side effect with the manager's decision.
-	s.fleet.mu.Lock()
-	p := s.fleet.interactions[ix.ID]
-	eligible := p != nil && !p.claimed && !p.told && p.local == nil && p.ix.CreatedAt.Equal(ix.CreatedAt)
-	s.fleet.mu.Unlock()
-	if !eligible {
+	if !s.fleet.cards.StandingFor(ix) {
 		return false
 	}
 	store, ok := s.store().(standingInteractionStore)
@@ -209,7 +206,7 @@ func (s *Service) standingConditions(ctx context.Context, machine, cwd, action, 
 	return true
 }
 
-func (s *Service) persistStandingInteraction(p *pending, r proto.Resolution, a *standingResolution) error {
+func (s *Service) persistStandingInteraction(card *cardbook.Card, ix proto.Interaction, r proto.Resolution, a *standingResolution) error {
 	st, ok := s.store().(standingInteractionStore)
 	var err error
 	if !ok {
@@ -217,9 +214,10 @@ func (s *Service) persistStandingInteraction(p *pending, r proto.Resolution, a *
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), historyTimeout)
 		defer cancel()
-		err = st.FinishStandingInteraction(ctx, standingAuthorizationsKey, a.grant.ID, p.ix, r, a.decision, a.taskUpdatedAt)
+		err = st.FinishStandingInteraction(ctx, standingAuthorizationsKey, a.grant.ID, ix, r, a.decision, a.taskUpdatedAt)
 	}
-	return s.finishQuestionPersistence(p, err)
+	s.fleet.cards.Saved(card, err)
+	return err
 }
 
 func standingTaskForbids(text, action string) bool {

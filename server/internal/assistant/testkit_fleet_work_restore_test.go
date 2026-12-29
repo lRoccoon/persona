@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/codexq/codexqtest"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -177,7 +178,7 @@ func alwaysIx(id, session string, keys ...string) proto.Interaction {
 }
 
 // answerFleet is a manager with one agent session whose question waits for an answer; done is what its hook hears.
-func answerFleet(t *testing.T) (*fleetTest, proto.Interaction, chan proto.Resolution) {
+func answerFleet(t *testing.T) (*fleetTest, proto.Interaction, <-chan proto.Resolution) {
 	t.Helper()
 	ft := newFleetTest(t)
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "abcdef12-agent", Title: "修登录", Cwd: "/code/app", Status: proto.StatusWorking,
@@ -187,10 +188,7 @@ func answerFleet(t *testing.T) (*fleetTest, proto.Interaction, chan proto.Resolu
 		Questions: []proto.Question{{Question: "发吗？", Options: []proto.QuestionOption{{Label: "发"}, {Label: "不发"}}}},
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Hour).UTC(),
 	}
-	done := make(chan proto.Resolution, 1)
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, done: done}
-	ft.s.fleet.mu.Unlock()
+	done := cardbooktest.AnswersTo(t, &ft.s.fleet.cards, pendCard(ft.s, cardbooktest.Card{Ix: ix}))
 	if err := ft.st.InsertInteraction(context.Background(), ix); err != nil {
 		t.Fatal(err)
 	}
@@ -330,12 +328,6 @@ func planFleet(t *testing.T, store bool, read func(int) ([]proto.Item, bool, err
 	}
 	ft.d.mu.Unlock()
 	return ft
-}
-
-func putPending(s *Service, p *pending) {
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[p.ix.ID] = p
-	s.fleet.mu.Unlock()
 }
 
 // shortScreenUpgrade has s's screen cards made without a dialog look again every 50 ms for a second
@@ -576,9 +568,7 @@ func (m *slowEndMem) written() []string {
 
 // hold registers card ix as pending, not told yet (as a card the assistant or a supervisor holds).
 func (ft *fleetTest) hold(ix proto.Interaction) {
-	ft.s.fleet.mu.Lock()
-	ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	ft.s.fleet.mu.Unlock()
+	pendCard(ft.s, cardbooktest.Card{Ix: ix})
 }
 
 // summaryIn is the entry of list with the id canon: how a fake's Summary answers from its List.

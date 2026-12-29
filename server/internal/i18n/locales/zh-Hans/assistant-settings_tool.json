@@ -893,6 +893,7 @@
   "title_feature_channel": "功能更新通道",
   "change_feature_channel": "功能更新通道：{before} → {after}",
   "title_timezone": "助手时区",
+  "title_owner_aliases": "别人怎么称呼你",
   "change_timezone": "助手时区：{before} → {after}",
   "title_next_suggestions": "下一步回复建议",
   "change_next_suggestions": "下一步回复建议：{before} → {after}",

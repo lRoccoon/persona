@@ -170,7 +170,7 @@
   "start_page_footer_local": "仅保存在当前浏览器；此 Persona 服务器暂不支持跨设备同步。",
   "start_page_failed": "未能保存启动页设置：{error}",
   "sidebar_pages": "侧边栏页面",
-  "sidebar_pages_footer": "可为每个页面选择显示在「侧边栏」「更多」或「隐藏」。拖动或用箭头调整可见页面顺序与分组；隐藏页面仍可通过快速搜索和链接打开。侧边栏默认最多自动显示 {cap} 个带分组的扩展页面。",
+  "sidebar_pages_footer": "所有侧边栏页面（含内置页与扩展页）默认隐藏，可为每个页面选择显示在「侧边栏」「更多」或「隐藏」。拖动或用箭头调整可见页面顺序与分组；隐藏页面仍可通过快速搜索和链接打开。开启后最多 {cap} 个带分组的扩展页面会自动归入侧边栏。",
   "sidebar_pages_reset": "恢复默认",
   "sidebar_pages_reset_done": "侧边栏页面已恢复默认",
   "sidebar_pages_drag": "拖动排序",

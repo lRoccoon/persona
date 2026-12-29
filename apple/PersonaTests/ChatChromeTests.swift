@@ -83,4 +83,29 @@ import Testing
         one.lift = 58 // one row only: nothing is left to fold
         #expect(one.maxCollapse == 0 && one.shownHeight == 0)
     }
+
+    @Test func maxCollapseAndSettledHeightAlwaysTargetSlimBar() {
+        let unmeasured = ChatChrome()
+        #expect(unmeasured.maxCollapse == 0)
+        #expect(unmeasured.settledHeight == ChatChrome.compactHeight)
+
+        let short = ChatChrome()
+        short.height = ChatChrome.compactHeight - 4
+        #expect(short.maxCollapse == 0)
+        #expect(short.settledHeight == ChatChrome.compactHeight)
+
+        let tall = ChatChrome()
+        tall.height = ChatChrome.compactHeight + 64
+        #expect(tall.maxCollapse == 64)
+        #expect(tall.settledHeight == ChatChrome.compactHeight)
+        tall.fold(to: tall.maxCollapse)
+        #expect(tall.shownHeight == ChatChrome.compactHeight)
+
+        let lifted = ChatChrome()
+        lifted.lift = ChatChrome.compactHeight + 10
+        lifted.height = 52
+        #expect(lifted.slimHeight == 0)
+        #expect(lifted.maxCollapse == 52)
+        #expect(lifted.settledHeight == 0)
+    }
 }

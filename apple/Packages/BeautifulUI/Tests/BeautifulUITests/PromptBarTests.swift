@@ -44,4 +44,32 @@ import Testing
         #expect(PromptToken.parse("看 @ios")?.kind == .mention)
         #expect(PromptToken.parse("/继")?.query == "继")
     }
+
+    @Test func levelBarsPauseWhenOffscreenInactiveOrReducedMotion() {
+        #expect(!PromptBarLevelBars.isPaused(eligible: true, reduceMotion: false, paused: false))
+        #expect(PromptBarLevelBars.isPaused(eligible: false, reduceMotion: false, paused: false))
+        #expect(PromptBarLevelBars.isPaused(eligible: true, reduceMotion: true, paused: false))
+        #expect(PromptBarLevelBars.isPaused(eligible: true, reduceMotion: false, paused: true))
+
+        var visibility = BUIVisibleWorkState()
+        #expect(PromptBarLevelBars.isPaused(eligible: visibility.eligible(tabActive: true, sceneActive: true), reduceMotion: false))
+        visibility.mounted = true
+        #expect(!PromptBarLevelBars.isPaused(eligible: visibility.eligible(tabActive: true, sceneActive: true), reduceMotion: false))
+        #expect(PromptBarLevelBars.isPaused(eligible: visibility.eligible(tabActive: false, sceneActive: true), reduceMotion: false))
+        #expect(PromptBarLevelBars.isPaused(eligible: visibility.eligible(tabActive: true, sceneActive: false), reduceMotion: false))
+        visibility.onScreen = false
+        #expect(PromptBarLevelBars.isPaused(eligible: visibility.eligible(tabActive: true, sceneActive: true), reduceMotion: false))
+    }
+
+    @Test func levelBarsUseStaticRestHeightsWhenPausedAndBounceWhenActive() {
+        let pausedScales = (0..<3).map { PromptBarLevelBars.barScale(index: $0, elapsed: 0.45, paused: true) }
+        let pausedLater = (0..<3).map { PromptBarLevelBars.barScale(index: $0, elapsed: 5.2, paused: true) }
+        #expect(pausedScales == pausedLater)
+        #expect(pausedScales.allSatisfy { $0 >= 0.35 && $0 <= 1.0 })
+
+        let atStart = PromptBarLevelBars.barScale(index: 0, elapsed: 0.0, paused: false)
+        let atPeak = PromptBarLevelBars.barScale(index: 0, elapsed: 0.45, paused: false)
+        #expect(abs(atStart - 0.35) < 0.001)
+        #expect(abs(atPeak - 1.0) < 0.001)
+    }
 }

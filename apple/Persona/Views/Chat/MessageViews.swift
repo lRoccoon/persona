@@ -1232,7 +1232,11 @@ struct ThinkingRow: View {
         #if DEBUG || PERF_SIGNPOST
         let _ = PerfTrace.body("ThinkingRow")
         #endif
-        if !AppStyle.current.usesBeautifulUI { plain } else if compact { chipRow } else { trace }
+        StyleAdaptiveView {
+            if compact { chipRow } else { trace }
+        } plain: {
+            plain
+        }
     }
 
     /// Persona' own: the memory mark, the first line, a chevron; opened, the text beside a rule.
@@ -1384,10 +1388,7 @@ struct ModeChangeLine: View {
     var session: Session?
 
     private var rule: some View {
-        let beautiful = AppStyle.current.usesBeautifulUI
-        return Rectangle().fill(beautiful ? Theme.cardStroke : Color(uiColor: .separator))
-            .frame(height: beautiful ? Theme.Size.line : Theme.Size.hairline)
-            .frame(minWidth: Theme.Space.l, maxWidth: .infinity)
+        ThemedRule(minWidth: Theme.Space.l)
     }
 
     var body: some View {
@@ -1431,10 +1432,7 @@ struct CompactDivider: View {
     }
 
     private var rule: some View {
-        let beautiful = AppStyle.current.usesBeautifulUI
-        return Rectangle().fill(beautiful ? Theme.cardStroke : Color(uiColor: .separator))
-            .frame(height: beautiful ? Theme.Size.line : Theme.Size.hairline)
-            .frame(maxWidth: .infinity)
+        ThemedRule()
     }
 
     var body: some View {

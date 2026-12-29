@@ -586,7 +586,7 @@ func (s *Service) taskDirectionAndProject(ctx context.Context, t *PlanTask) (dir
 		func(id string) bool { return s.agentSupervised(todos[id]) },
 		func(id string) bool { return s.isLeader(ctx, id) },
 		func(id string) (bool, bool, string) {
-			d := s.directionOf(id)
+			d := s.directions().Of(id)
 			if d == nil {
 				return false, false, ""
 			}

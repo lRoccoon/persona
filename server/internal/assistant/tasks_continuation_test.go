@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -409,6 +410,14 @@ func TestContinuationAfterMainHandoverRetiresFormerConversationBinding(t *testin
 			previous, err := e.s.loadPlan(ctx, original.ID)
 			if err != nil || previous.Tasks[0].TodoID != "" {
 				t.Fatalf("the former conversation's execution binding was not retired: %+v (%v)", previous, err)
+			}
+			// Its feed never names the plan that took over, so the apps tell this from a start still under way by what stays
+			// (spec/fixtures/plan-continuation).
+			if kept := previous.Tasks[0]; kept.TodoWriteSeq == 0 || kept.ReservedTodoID != id {
+				t.Fatalf("the retired binding lost its mark %d or kept id %q", kept.TodoWriteSeq, kept.ReservedTodoID)
+			}
+			if _, plans, err := e.s.feed(ctx, "m1", time.Time{}); err != nil || plans[original.ID] == nil || plans[plan.ID] != nil {
+				t.Fatalf("the former conversation's feed names %d plans (%v)", len(plans), err)
 			}
 			current := todoNow(e.s, id)
 			replacement := current.Agents[1]

@@ -15,7 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -133,13 +133,13 @@ func TestOpGuardDoesNotPolluteNodeOrExtensionProcesses(t *testing.T) {
 	fakeProgram(t, filepath.Join(realBin, "op"), `printf 'REAL_OP\n'`)
 	t.Setenv("PATH", realBin+":"+os.Getenv("PATH"))
 
-	pluginsDir := filepath.Join(nodeDir, nodePluginsDir)
-	ph := &pluginHost{dir: pluginsDir, running: map[string]*pluginRun{}, uploads: map[string]*pluginUpload{}, logf: func(string, ...any) {}, now: time.Now}
-	extDir := ph.versionDir("onepassword", "0.4.6")
+	pluginsDir := filepath.Join(nodeDir, program.DirName)
+	ph := program.Acquire(nodeDir, func(string, ...any) {}, nil, pluginBuiltins{})
+	extDir := filepath.Join(pluginsDir, "onepassword", "0.4.6")
 	if err := os.MkdirAll(extDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(pluginsDir, "onepassword", pluginOwnMark), "ok")
+	writeFile(t, filepath.Join(pluginsDir, "onepassword", ".persona-node"), "ok")
 	writeFile(t, filepath.Join(extDir, ".persona-digest"), "ok")
 	envDump := filepath.Join(t.TempDir(), "ext-env.txt")
 	prog := filepath.Join(extDir, "ext-probe")
@@ -154,15 +154,16 @@ sleep 30
 `)
 	initRaw, _ := json.Marshal(extension.InitializeParams{})
 	spec := proto.PluginNodeStart{
-		ID: "onepassword", Version: "0.4.6", Revision: 1, Keep: extension.KeepAlways,
+		ID: "onepassword", Version: "0.4.6", Keep: extension.KeepAlways,
 		Command: "ext-probe", Init: proto.PluginNodeInitPayload(initRaw),
 	}
-	run, err := ph.run(spec, nodekit.PluginSpecSum(spec))
-	if err != nil {
-		t.Fatalf("pluginHost.run: %v", err)
+	startRaw, _ := json.Marshal(spec)
+	if _, err := ph.Handle(context.Background(), "plugin.node.start", startRaw, nil); err != nil {
+		t.Fatalf("plugin.node.start: %v", err)
 	}
-	t.Cleanup(func() { ph.stop("onepassword") })
-	_ = run
+	t.Cleanup(func() {
+		_, _ = ph.Handle(context.Background(), "plugin.node.stop", json.RawMessage(`{"id":"onepassword"}`), nil)
+	})
 
 	var dumped string
 	waitFor(t, "extension probe environment", func() bool {

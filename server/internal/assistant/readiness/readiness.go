@@ -296,6 +296,31 @@ func (c *Component) StartRefused(ctx context.Context, machine, launcher string, 
 	}
 }
 
+// InvalidateMachine drops cached Claude Code version, sign-in status and launcher inventory
+// for machine (all machines when empty), and clears any remembered claude_missing start refusal
+// on that machine so the next Assess re-probes immediately (for example, right after an
+// allowlisted agent CLI finishes installing).
+func (c *Component) InvalidateMachine(ctx context.Context, machine string) {
+	b := &c.ready
+	b.mu.Lock()
+	if machine == "" {
+		b.claude = nil
+		b.auth = nil
+	} else {
+		delete(b.claude, machine)
+		for target := range b.auth {
+			if target.machine == machine {
+				delete(b.auth, target)
+			}
+		}
+	}
+	b.mu.Unlock()
+	c.host.Models().InvalidateLauncherListCache(machine)
+	if cur := c.RecordNow(ctx).Start; cur != nil && (machine == "" || cur.Machine == machine) && cur.Code == proto.CodeClaudeMissing {
+		c.clearStart(ctx, *cur)
+	}
+}
+
 // clearStart forgets the remembered refusal st (when it is still the one kept).
 func (c *Component) clearStart(ctx context.Context, st readinessStart) {
 	if err := c.Update(ctx, func(r *Record) {

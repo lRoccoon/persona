@@ -60,7 +60,7 @@ func (s *Service) serveDirectionRead(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.settings(ctx)
 	current := id != "" && id != cfg.Main && slices.Contains(cfg.Leaders, id)
-	record, known, ok := s.directionSnapshot(ctx, id)
+	record, known, ok := s.directions().Snapshot(ctx, id)
 	if !ok {
 		directionFilingRefusal(w, r, http.StatusServiceUnavailable, "direction_unavailable", errDirectionUnavailable)
 		return
@@ -75,7 +75,7 @@ func (s *Service) serveDirectionRead(w http.ResponseWriter, r *http.Request) {
 		directionFilingRefusal(w, r, http.StatusServiceUnavailable, "direction_unavailable", errDirectionUnavailable)
 		return
 	}
-	record.Project = cmp.Or(record.Project, s.directions.projects.Project(ctx, s.store(), id))
+	record.Project = cmp.Or(record.Project, s.convProjects.Project(ctx, s.store(), id))
 	projects, projectsOK := s.projectNames(ctx, record.Project)
 	all := s.treeTodos()
 	if ext && len(all) > 0 {
@@ -88,7 +88,7 @@ func (s *Service) serveDirectionRead(w http.ResponseWriter, r *http.Request) {
 	}
 	tb := s.directionOwners(all)
 	dirs := tb.resolveEffectiveDirections(all, s.directionNames(ctx, cfg, titles, true))
-	out := convpins.NewDirectionRead(id, nameOf(&record, titles[id].Title(), projects, projectsOK), record.Project, record.EndedAt, record.Notes, record.NotesAt, record.AutoReviewPolicy, record.Progress, []directionSession{})
+	out := convpins.NewDirectionRead(id, record.ShownName(titles[id].Title(), projects, projectsOK), record.Project, record.EndedAt, record.Notes, record.NotesAt, record.AutoReviewPolicy, record.Progress, []directionSession{})
 	for _, row := range tb.todos {
 		if dirs[row.ID] == id && (row.CancelledAt != nil || row.DoneAt != nil && row.closedForGood()) {
 			out.AddEnded(row.ID, row.Title, row.DoneAt, row.CancelledAt, row.Cancelled())
@@ -206,7 +206,7 @@ func (tb *treeBuild) treeConversationNames(ctx context.Context, cfg Settings, or
 		machines = append(machines, origins[id].MachineID, titles[id].MachineID())
 	}
 	for _, id := range tb.leads {
-		if d := tb.s.directionOf(id); d != nil && d.Outside == nil {
+		if d := tb.s.directions().Of(id); d != nil && d.Outside == nil {
 			machines = append(machines, d.MachineID)
 		}
 	}
@@ -470,7 +470,7 @@ func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.R
 	if err != nil {
 		return "", err
 	}
-	d, known, ok := s.directionSnapshot(ctx, id)
+	d, known, ok := s.directions().Snapshot(ctx, id)
 	if !ok {
 		return "", errDirectionUnavailable
 	}
@@ -486,7 +486,7 @@ func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.R
 		return "", err
 	}
 	names := s.todoDirectionLabels(ctx, cfg)
-	project := cmp.Or(d.Project, s.directions.projects.Project(ctx, s.store(), id))
+	project := cmp.Or(d.Project, s.convProjects.Project(ctx, s.store(), id))
 	name := cmp.Or(names[id], s.leaderNames(ctx, []string{id})[id])
 	out := convpins.NewDirectionOverview(id, name, project, d.Notes, d.AutoReviewPolicy, d.EndedAt)
 	out.SetProgress(d.Progress)

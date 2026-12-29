@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -318,12 +320,7 @@ func TestIdleArchiveHardRefusesProtectedAndBusySessions(t *testing.T) {
 
 	t.Run("live pending interaction even when row count stale", func(t *testing.T) {
 		ft, _, row := idleArchiveTestSetup(t, now, nil)
-		ft.s.fleet.mu.Lock()
-		if ft.s.fleet.interactions == nil {
-			ft.s.fleet.interactions = map[string]*pending{}
-		}
-		ft.s.fleet.interactions["ix_open"] = &pending{ix: proto.Interaction{ID: "ix_open", MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxPermission}}
-		ft.s.fleet.mu.Unlock()
+		pendCard(ft.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_open", MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxPermission}})
 		expectIdleCode(t, postIdleArchive(ft.s, "mac", row.SessionID, roleExtension, "guardrail-ext", `{"idle_minutes":10}`), http.StatusConflict, idleArchiveCodeUnresolvedInteraction)
 	})
 
@@ -552,10 +549,7 @@ func TestIdleArchiveAdversarialReviewRegressions(t *testing.T) {
 	t.Run("P1-2 outside direction lead, open responsible todo, and offline desktop app refused", func(t *testing.T) {
 		// Outside direction lead
 		ft1, _, row1 := idleArchiveTestSetup(t, now, nil)
-		ft1.s.directions.mu.Lock()
-		ft1.s.directions.loaded = true
-		ft1.s.directions.m = map[string]*direction{"dir-outside": {Outside: &directionOutside{MachineID: "mac", SessionID: row1.SessionID}}}
-		ft1.s.directions.mu.Unlock()
+		setDirections(t, ft1.s, map[string]*directionowner.Direction{"dir-outside": {Outside: &directionowner.DirectionOutside{MachineID: "mac", SessionID: row1.SessionID}}})
 		expectIdleCode(t, postIdleArchive(ft1.s, "mac", row1.SessionID, roleExtension, "guardrail-ext", `{"idle_minutes":10}`), http.StatusConflict, idleArchiveCodeDirectionLead)
 
 		// Open-todo Responsible session

@@ -227,7 +227,7 @@ func (s *Service) sessionMemoryReclaimEligible(ctx context.Context, machineID st
 		return false
 	}
 	if idleclose.AnySessionID(c, func(sid string) bool {
-		return len(s.fleet.sessionCardViews(sid)) > 0 || s.sessionActivityReason(ctx, machineID, sid, now) != ""
+		return len(s.fleet.cards.ViewsOf(sid)) > 0 || s.sessionActivityReason(ctx, machineID, sid, now) != ""
 	}) {
 		return false
 	}

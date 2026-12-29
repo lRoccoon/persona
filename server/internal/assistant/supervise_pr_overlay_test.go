@@ -437,9 +437,8 @@ func TestLeaderReportsParkedInsideWindowIsNotStuck(t *testing.T) {
 			t.Fatalf("an in-window parked to-do produced a leader stuck report: %+v", r)
 		}
 	}
-	e.s.lreports.mu.Lock()
-	_, told := e.s.lreports.told.Stuck[id]
-	e.s.lreports.mu.Unlock()
+	stuck, _ := e.s.directions().Reported(t.Context())
+	_, told := stuck[id]
 	if told {
 		t.Fatal("an in-window parked to-do recorded a stuck tell, which also raises sigLeaderStuck")
 	}

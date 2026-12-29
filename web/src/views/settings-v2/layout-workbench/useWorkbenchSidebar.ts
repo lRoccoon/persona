@@ -25,10 +25,10 @@ import {
   type SidebarRowDisplayKey,
 } from "../../../lib/sidebar-display";
 import { useSidebarIconMode } from "../../../lib/sidebar-icons";
-import { arrangeSections, isBuiltInSidebarPage, pageKey as canonicalPageKey, projectLegacyHealthOmitted, readSidebarEnabled, readSidebarOmitted, removePageGroup, placePage, sidebarPageEnabled, useSidebarEnabled, useSidebarOmitted, type SidebarPrefs } from "../../../lib/sidebar-pages";
+import { arrangeSections, isBuiltInSidebarPage, pageKey as canonicalPageKey, projectLegacyHealthEnabled, projectLegacyHealthOmitted, readSidebarEnabled, readSidebarOmitted, removePageGroup, placePage, sidebarPageEnabled, useSidebarEnabled, useSidebarOmitted, type SidebarPrefs } from "../../../lib/sidebar-pages";
 import { addPageGroup, movePage, renamePageGroup } from "../../../lib/sidebar-page-more";
 import { useLoadedStarredCount, useStarredSetting } from "../../../lib/starred-summary";
-import { patchSidebarEnabled, patchSidebarVisibility } from "../../../lib/start-page";
+import { patchSidebarEnabled, patchSidebarVisibility } from "../../../lib/sidebar-visibility-write";
 import { useStore } from "../../../lib/store";
 import { useLoadedWorkspaceBoardEnabled } from "../../../lib/workspace-board-setting";
 import { toast } from "../../../ui/atoms";
@@ -136,12 +136,12 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
   const sidebarVisibilitySupported = useSyncedSidebarVisibility();
   const sidebarVisibilityV2Supported = useSyncedSidebarVisibilityV2();
   const negotiatedVisibilityV2 = useNegotiatedSidebarVisibilityV2();
-  const effectiveEnabledPages = useMemo(
-    () => (negotiatedVisibilityV2 ? sharedEnabledPages : readSidebarEnabled([...localEnabledPages])),
-    [negotiatedVisibilityV2, sharedEnabledPages, localEnabledPages],
-  );
-
   const purePageKeys = useMemo(() => purePages.map((p) => p.k), [purePages]);
+
+  const effectiveEnabledPages = useMemo(() => {
+    const raw = negotiatedVisibilityV2 ? sharedEnabledPages : readSidebarEnabled([...localEnabledPages]);
+    return projectLegacyHealthEnabled(purePageKeys, raw) ?? raw;
+  }, [negotiatedVisibilityV2, sharedEnabledPages, localEnabledPages, purePageKeys]);
 
   const canonicalLocalHidden = useMemo(() => {
     const raw = localHiddenPages.size ? readSidebarOmitted([...localHiddenPages]) : localHiddenPages;
@@ -200,11 +200,11 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
   );
 
   const sharedOmittedEntries = useMemo<HiddenNavEntry[]>(() => {
-    // Unchosen Core candidates and default-hidden built-in pages not opted into `sidebar_enabled`
-    // appear as hidden in-place rows so users can enable them directly.
+    // Unchosen Core candidates and default-hidden sidebar pages (built-in and extension) not opted into
+    // `sidebar_enabled` appear as hidden in-place rows so users can enable them directly.
     const unchosen = purePages.filter((p) => !sidebarPageEnabled(p, sidebarPrefs) && !combinedHiddenPages.has(p.k));
-    const defaultHiddenBuiltIns = purePages.filter(
-      (p) => sidebarPageEnabled(p, sidebarPrefs) && isBuiltInSidebarPage(p.k) && !effectiveEnabledPages.has(p.k) && !projectedSharedOmitted.has(p.k),
+    const defaultHiddenPages = purePages.filter(
+      (p) => sidebarPageEnabled(p, sidebarPrefs) && !effectiveEnabledPages.has(p.k) && !combinedHiddenPages.has(p.k),
     );
     const orderedKeys: string[] = [];
     const seen = new Set<string>();
@@ -228,7 +228,7 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
         ...(page ? {} : { dormant: true }),
       };
     });
-    for (const page of [...defaultHiddenBuiltIns, ...unchosen]) {
+    for (const page of [...defaultHiddenPages, ...unchosen]) {
       const dest = destinationOfIn(unmaskedArrangement, page.k);
       entries.push({ page, source: "default", returnDestination: dest.id, returnLabel: dest.label });
     }
@@ -360,11 +360,11 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
     async (key: string): Promise<boolean> => {
       const canonical = canonicalPageKey(key);
       if (!canonical || isProtectedNavPage(canonical)) return false;
-      if (isBuiltInSidebarPage(canonical)) {
-        if (sidebarVisibilityV2Supported) {
-          setKeyPending(canonical, true);
-          setOmissionError(null);
-          try {
+      if (sidebarVisibilityV2Supported || (sidebarVisibilitySupported && !isBuiltInSidebarPage(canonical))) {
+        setKeyPending(canonical, true);
+        setOmissionError(null);
+        try {
+          if (sidebarVisibilityV2Supported) {
             const result = await patchSidebarEnabled("disable_page", canonical);
             if (result === "unsupported") {
               const msg = t("settings-ui-layout.nav_omit_error_unsupported");
@@ -372,61 +372,58 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
               toast(msg, "info");
               return false;
             }
-            const label = pagesByKey.get(canonical)?.label ?? canonical;
-            toast(t("settings-ui-layout.nav_omitted_done", { name: label }), "ok");
-            return true;
-          } catch (err) {
-            const msg = formatOmissionError(err);
-            setOmissionError(msg);
-            toast(msg, "error");
-            return false;
-          } finally {
-            setKeyPending(canonical, false);
+            if (!isBuiltInSidebarPage(canonical) && sidebarVisibilitySupported && !sharedOmittedPages.has(canonical)) {
+              const omitRes = await patchSidebarVisibility("omit_page", canonical);
+              if (omitRes === "unsupported") {
+                const msg = t("settings-ui-layout.nav_omit_error_unsupported");
+                setOmissionError(msg);
+                toast(msg, "info");
+                return false;
+              }
+            }
+          } else {
+            const result = await patchSidebarVisibility("omit_page", canonical);
+            if (result === "unsupported") {
+              const msg = t("settings-ui-layout.nav_omit_error_unsupported");
+              setOmissionError(msg);
+              toast(msg, "info");
+              return false;
+            }
+            setLocalEnabledNavPage(canonical, false);
           }
-        }
-        setLocalEnabledNavPage(canonical, false);
-        const label = pagesByKey.get(canonical)?.label ?? canonical;
-        toast(t("settings-ui-layout.nav_omitted_done", { name: label }), "ok");
-        return true;
-      }
-      if (!sidebarVisibilitySupported) return false;
-      setKeyPending(canonical, true);
-      setOmissionError(null);
-      try {
-        const result = await patchSidebarVisibility("omit_page", canonical);
-        if (result === "unsupported") {
-          const msg = t("settings-ui-layout.nav_omit_error_unsupported");
+          const label = pagesByKey.get(canonical)?.label ?? canonical;
+          toast(t("settings-ui-layout.nav_omitted_done", { name: label }), "ok");
+          return true;
+        } catch (err) {
+          const msg = formatOmissionError(err);
           setOmissionError(msg);
-          toast(msg, "info");
+          toast(msg, "error");
           return false;
+        } finally {
+          setKeyPending(canonical, false);
         }
-        const label = pagesByKey.get(canonical)?.label ?? canonical;
-        toast(t("settings-ui-layout.nav_omitted_done", { name: label }), "ok");
-        return true;
-      } catch (err) {
-        const msg = formatOmissionError(err);
-        setOmissionError(msg);
-        toast(msg, "error");
-        return false;
-      } finally {
-        setKeyPending(canonical, false);
       }
+      setLocalEnabledNavPage(canonical, false);
+      const label = pagesByKey.get(canonical)?.label ?? canonical;
+      toast(t("settings-ui-layout.nav_omitted_done", { name: label }), "ok");
+      return true;
     },
-    [pagesByKey, setKeyPending, sidebarVisibilitySupported, sidebarVisibilityV2Supported],
+    [pagesByKey, setKeyPending, sharedOmittedPages, sidebarVisibilitySupported, sidebarVisibilityV2Supported],
   );
 
   const handleRestoreOmittedNavPage = useCallback(
     async (key: string, moveTo?: string): Promise<boolean> => {
       const canonical = canonicalPageKey(key);
+      if (!canonical || isProtectedNavPage(canonical)) return false;
       const page = pagesByKey.get(canonical);
-      const builtIn = isBuiltInSidebarPage(canonical);
       const unchosen = page && !sidebarPageEnabled(page, sidebarPrefs);
       const place = () => applyLocalEdit(() => placePage(unmaskedArrangement.keys, canonical, { group: moveTo === MORE_GROUP ? null : moveTo ?? "" }));
-      if (builtIn) {
-        if (!canonical || isProtectedNavPage(canonical)) return false;
-        setKeyPending(canonical, true);
-        setOmissionError(null);
-        try {
+      const needsSharedRestore = projectedSharedOmitted.has(canonical);
+      if (needsSharedRestore && !sidebarVisibilitySupported) return false;
+      setKeyPending(canonical, true);
+      setOmissionError(null);
+      try {
+        if (!effectiveEnabledPages.has(canonical)) {
           if (sidebarVisibilityV2Supported) {
             const res = await patchSidebarEnabled("enable_page", canonical);
             if (res === "unsupported") {
@@ -438,48 +435,15 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
           } else {
             setLocalEnabledNavPage(canonical, true);
           }
-          if (projectedSharedOmitted.has(canonical) && sidebarVisibilitySupported) {
-            const res = await patchSidebarVisibility("restore_page", canonical);
-            if (res === "unsupported") {
-              const msg = t("settings-ui-layout.nav_omit_error_unsupported");
-              setOmissionError(msg);
-              toast(msg, "info");
-              return false;
-            }
-          }
-          if (unchosen) place();
-          else if (moveTo !== undefined && moveTo !== OMITTED_DESTINATION) {
-            const currentDest = destinationOfIn(unmaskedArrangement, canonical).id;
-            if (moveTo !== currentDest) {
-              applyLocalEdit(() => movePageIn(unmaskedArrangement, canonical, { to: moveTo }));
-            }
-          }
-          const label = pagesByKey.get(canonical)?.label ?? canonical;
-          toast(t("settings-ui-layout.nav_restored_done", { name: label }), "ok");
-          return true;
-        } catch (err) {
-          const msg = formatOmissionError(err);
-          setOmissionError(msg);
-          toast(msg, "error");
-          return false;
-        } finally {
-          setKeyPending(canonical, false);
         }
-      }
-      if (unchosen && !projectedSharedOmitted.has(canonical)) {
-        place();
-        return true;
-      }
-      if (!canonical || isProtectedNavPage(canonical) || !sidebarVisibilitySupported) return false;
-      setKeyPending(canonical, true);
-      setOmissionError(null);
-      try {
-        const result = await patchSidebarVisibility("restore_page", canonical);
-        if (result === "unsupported") {
-          const msg = t("settings-ui-layout.nav_omit_error_unsupported");
-          setOmissionError(msg);
-          toast(msg, "info");
-          return false;
+        if (needsSharedRestore && sidebarVisibilitySupported) {
+          const res = await patchSidebarVisibility("restore_page", canonical);
+          if (res === "unsupported") {
+            const msg = t("settings-ui-layout.nav_omit_error_unsupported");
+            setOmissionError(msg);
+            toast(msg, "info");
+            return false;
+          }
         }
         if (unchosen) place();
         else if (moveTo !== undefined && moveTo !== OMITTED_DESTINATION) {
@@ -500,7 +464,7 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
         setKeyPending(canonical, false);
       }
     },
-    [applyLocalEdit, pagesByKey, projectedSharedOmitted, setKeyPending, sidebarVisibilitySupported, sidebarVisibilityV2Supported, unmaskedArrangement, sidebarPrefs],
+    [applyLocalEdit, effectiveEnabledPages, pagesByKey, projectedSharedOmitted, setKeyPending, sidebarVisibilitySupported, sidebarVisibilityV2Supported, unmaskedArrangement, sidebarPrefs],
   );
 
   const handleSelectNavDestination = useCallback(

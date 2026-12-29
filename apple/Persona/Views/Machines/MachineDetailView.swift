@@ -713,36 +713,24 @@ private struct NowGrid: View {
     }
 
     @ViewBuilder private func tile(_ title: String, _ value: String, detail: String?, fraction: Double?, color: Color, level: MetricLevel) -> some View {
-        if AppStyle.current.usesBeautifulUI {
-            // Its stat tile: what it is (High / Critical after it), the number, the line under it, a meter for what has a
-            // share; a high reading colors the number and its meter.
-            BUIStatTile(level > .normal ? (level == .critical ? String(localized: "\(title) · Critical") : String(localized: "\(title) · High")) : title, value: value, detail: detail ?? " ",
-                        tone: level == .critical ? .red : level > .normal ? .orange : .neutral, progress: fraction)
-        } else {
-            plainTile(title, value, detail: detail, fraction: fraction, color: color, level: level)
-        }
-    }
-
-    private func plainTile(_ title: String, _ value: String, detail: String?, fraction: Double?, color: Color, level: MetricLevel) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            HStack(spacing: Theme.Space.xs) {
-                Text(title).font(Theme.Font.label).foregroundStyle(.secondary)
-                if level > .normal {
-                    HStack(spacing: Theme.Space.xxs) {
-                        ThemedIcon(Theme.Icon.errorFilled).foregroundStyle(MetricColor.level(level))
-                        Text(level == .critical ? String(localized: "Critical") : String(localized: "High [Machine Detail View cde631]")).foregroundStyle(.secondary)
-                    }
-                    .font(Theme.Font.labelStrong).lineLimit(1)
-                }
-            }
-            Text(value).font(Theme.Font.title.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
-            Text(detail ?? " ").font(Theme.Font.label.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+        let severity: ThemedStatTile<AnyView>.Severity = level == .critical ? .critical : level > .normal ? .warning : .normal
+        let beautifulTitle = level > .normal
+            ? (level == .critical ? String(localized: "\(title) · Critical") : String(localized: "\(title) · High"))
+            : title
+        let severityLabel = level == .critical ? String(localized: "Critical") : String(localized: "High [Machine Detail View cde631]")
+        ThemedStatTile(
+            title: title,
+            beautifulTitle: beautifulTitle,
+            severityLabel: severityLabel,
+            severityColor: MetricColor.level(level),
+            value: value,
+            detail: detail,
+            fraction: fraction,
+            severity: severity == .critical ? .critical : severity == .warning ? .warning : .normal
+        ) {
             if let fraction { MeterBar(fraction: fraction, color: level > .normal ? MetricColor.level(level) : color) }
             else { Color.clear.scaledFrame(height: Theme.Size.dotXS) } // every tile the same height
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(padding: 12)
-        .accessibilityElement(children: .combine)
     }
 }
 

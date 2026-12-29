@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -115,7 +116,6 @@ func briefRunEnvWith(t *testing.T, facts bool, more func(e *briefRunEnv), off ..
 	})
 	f.answerApp(AppFeishu, FeishuUpdateCard, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
 	e.s = withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), ModulesOff: off}))
-	e.s.fleet.interactions = map[string]*pending{}
 	e.s.todos.loaded, e.s.todos.todos, e.s.todos.activeBySession = true, map[string]*Todo{}, map[[2]string]string{}
 	setTasks(e.s, schedule.Task{ID: "morning", Title: "早报", Prompt: "给我今天的早报", Repeat: schedule.RepeatDaily, Time: "09:00", Enabled: true, Facts: facts})
 
@@ -139,8 +139,8 @@ func briefRunEnvWith(t *testing.T, facts bool, more func(e *briefRunEnv), off ..
 func (e *briefRunEnv) waiting(id, question string, age time.Duration) {
 	e.s.fleet.mu.Lock()
 	defer e.s.fleet.mu.Unlock()
-	e.s.fleet.interactions[id] = &pending{ix: proto.Interaction{ID: id, MachineID: "server", SessionID: "ag_" + id, Kind: proto.IxQuestion,
-		Questions: []proto.Question{{Question: question}}, CreatedAt: time.Now().Add(-age)}}
+	pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{ID: id, MachineID: "server", SessionID: "ag_" + id, Kind: proto.IxQuestion,
+		Questions: []proto.Question{{Question: question}}, CreatedAt: time.Now().Add(-age)}})
 }
 
 func (e *briefRunEnv) verify(id, title, changed string, age time.Duration) {
@@ -199,7 +199,6 @@ func (s *Service) briefCard(f *briefFacts, label, answer string) (*botcard.Card,
 
 func initBriefFallbackState(s *Service) {
 	s.fleet.mu.Lock()
-	s.fleet.interactions = map[string]*pending{}
 	s.fleet.mu.Unlock()
 	s.todos.mu.Lock()
 	s.todos.loaded, s.todos.todos, s.todos.activeBySession = true, map[string]*Todo{}, map[[2]string]string{}

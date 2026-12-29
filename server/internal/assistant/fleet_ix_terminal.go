@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -16,31 +16,14 @@ import (
 // Reconcile the pending card with the completed tool call, not the agent's status or words: working is not proof
 // that anyone approved anything.
 func (s *Service) syncPlanInteractions(machine string) {
-	now := time.Now()
-	check := fleetstate.CollectMatchingCards(&s.fleet.mu, &s.fleet.interactions, func(p *pending) (*pending, bool) {
-		if p.ix.MachineID != machine || !terminalReconciled(p) || p.checking || now.Sub(p.checkedAt) < 2*time.Second {
-			return nil, false
-		}
-		p.checking, p.checkedAt = true, now
-		return p, true
-	})
-	for _, p := range check {
-		go s.checkPlanInteraction(machine, p)
+	for _, card := range s.fleet.cards.CheckTerminal(machine, time.Now(), 2*time.Second) {
+		go s.checkPlanInteraction(machine, card)
 	}
 }
 
-// terminalReconciled: p is a hook's card whose tool call's end the transcript shows: a plan, or a Claude Code hook's
-// permission. Prepared approvals (detached command gates and clarifying cards) belong to their own coordinator: their
-// hooks return non-final WaitingText / ClarifyingText results into the transcript while the card stays pending for
-// approvalWaitingWindow (#12918). A permission without an id needs its exact tool input to identify a unique call;
-// Codex's and a runtime's cards end through their own sources. Callers hold s.fleet.mu.
-func terminalReconciled(p *pending) bool {
-	return fleetstate.TerminalReconciled(p.ix, p.local != nil, p.prepared != nil, p.claimed)
-}
-
-func (s *Service) checkPlanInteraction(machine string, p *pending) {
-	defer s.fleet.withLock(func() { p.checking = false })
-	ix, ok := s.fleet.cardIxIfCurrent(p)
+func (s *Service) checkPlanInteraction(machine string, p *cardbook.Card) {
+	defer s.fleet.cards.Checked(p)
+	ix, ok := s.fleet.cards.Current(p)
 	if !ok {
 		return
 	}
@@ -72,19 +55,13 @@ func (s *Service) checkPlanInteraction(machine string, p *pending) {
 	}
 }
 
-func (s *Service) finishExternalPlan(p *pending) {
-	taken := s.fleet.takeCardIf(p, func(cur *pending) bool {
-		// The phone answered, a newer card replaced this one, or a prepared coordinator owns it.
-		cur.inTerminal = cur.prepared == nil && !cur.claimed
-		return cur.inTerminal
-	})
-	if taken == nil {
+func (s *Service) finishExternalPlan(card *cardbook.Card) {
+	// The phone answered, a newer card replaced this one, or a prepared coordinator owns it.
+	if !s.fleet.cards.TakeAnsweredThere(card) {
 		return
 	}
-	s.recordEnd(taken.ix.ID, "dismissed", &proto.Resolution{Dismiss: true, AnsweredBy: proto.AnsweredByTerminal})
-	select {
-	case taken.done <- proto.Resolution{Dismiss: true}:
-	default:
-	}
-	s.finished(taken)
+	ix := s.fleet.cards.Interaction(card)
+	s.recordEnd(ix.ID, "dismissed", &proto.Resolution{Dismiss: true, AnsweredBy: proto.AnsweredByTerminal})
+	s.fleet.cards.Dismiss(card)
+	s.finished(card)
 }

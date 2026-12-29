@@ -18,7 +18,7 @@ struct SyncCacheIsolationTests {
     /// Reusing its disk reproduces both extra transcript rows and an unacknowledged pending copy: a repeated item ID
     /// updates metadata, but only newly added items acknowledge pending messages.
     @Test(arguments: ["sent_on_other_device_once", "restart_resumable_send_in_flight"])
-    func aLateWriterCannotSeedTheNextRun(_ name: String) throws {
+    func aLateWriterCannotSeedTheNextRun(_ name: String) async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let c = try #require(SyncScenarioTests.cases[name])
         let start = try items(try #require(c["start"]?["hub"]?["lines"]?.array))
@@ -39,6 +39,7 @@ struct SyncCacheIsolationTests {
 
         // The former shared-disk setup: removal alone cannot stop a previously queued writer from filling it again.
         let shared = AppModel(stateFolder: oldFolder).chat(key)
+        await shared.waitForCachedHistoryLoad()
         shared.apply(start, span: ItemSpan(history: "h1", from: nil, to: 3), backlog: true)
         #expect(shared.items.count == 4)
         #expect(shared.covered == 6)
@@ -61,7 +62,7 @@ struct SyncCacheIsolationTests {
         #expect(next.items == start + appended)
     }
 
-    @Test func devicesHaveIndependentCachesAndRelaunchTheirOwnCopy() throws {
+    @Test func devicesHaveIndependentCachesAndRelaunchTheirOwnCopy() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let c = try #require(SyncScenarioTests.cases["sent_on_other_device_once"])
         let start = try items(try #require(c["start"]?["hub"]?["lines"]?.array))
@@ -70,14 +71,22 @@ struct SyncCacheIsolationTests {
         let b = SyncDevice(name: "b", key: key, folder: root.appending(path: "b"))
         ChatCache.save(key, items: start + appended, hasMore: true, history: "h1", covered: 6, in: a.folder)
         ChatCache.save(key, items: start, hasMore: false, history: "h1", covered: 3, in: b.folder)
-        #expect(a.model.chat(key).items == start + appended)
-        #expect(b.model.chat(key).items == start)
+        let aChat = a.model.chat(key)
+        let bChat = b.model.chat(key)
+        await aChat.waitForCachedHistoryLoad()
+        await bChat.waitForCachedHistoryLoad()
+        #expect(aChat.items == start + appended)
+        #expect(bChat.items == start)
         a.relaunch()
         b.relaunch()
-        #expect(a.model.chat(key).covered == 6)
-        #expect(a.model.chat(key).hasMore)
-        #expect(b.model.chat(key).covered == 3)
-        #expect(!b.model.chat(key).hasMore)
+        let aRelaunched = a.model.chat(key)
+        let bRelaunched = b.model.chat(key)
+        await aRelaunched.waitForCachedHistoryLoad()
+        await bRelaunched.waitForCachedHistoryLoad()
+        #expect(aRelaunched.covered == 6)
+        #expect(aRelaunched.hasMore)
+        #expect(bRelaunched.covered == 3)
+        #expect(!bRelaunched.hasMore)
         ChatCache.removeGroup(key.group, in: b.folder)
         #expect(ChatCache.load(key, in: b.folder) == nil)
         #expect(ChatCache.load(key, in: a.folder)?.items == start + appended)
@@ -85,7 +94,7 @@ struct SyncCacheIsolationTests {
         #expect(ChatCache.load(key, in: a.folder) == nil)
     }
 
-    @Test func defaultCacheRetainsItsPathAndFormat() throws {
+    @Test func defaultCacheRetainsItsPathAndFormat() async throws {
         let unique = SessionKey(machineID: "cache-path", sessionID: UUID().uuidString)
         defer { ChatCache.remove(unique) }
         let c = try #require(SyncScenarioTests.cases["both_devices_answer_once"])
@@ -96,7 +105,11 @@ struct SyncCacheIsolationTests {
         let data = try Data(contentsOf: file)
         let entry = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(Set(entry.keys) == ["items", "hasMore", "history", "covered"])
-        #expect(ChatStore(key: unique).items == start)
-        #expect(ChatStore(key: unique, cacheFolder: nil).covered == 3)
+        let s1 = ChatStore(key: unique)
+        await s1.waitForCachedHistoryLoad()
+        #expect(s1.items == start)
+        let s2 = ChatStore(key: unique, cacheFolder: nil)
+        await s2.waitForCachedHistoryLoad()
+        #expect(s2.covered == 3)
     }
 }

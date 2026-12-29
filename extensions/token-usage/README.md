@@ -76,6 +76,16 @@ filtered breakdown by that count before limiting the list. Ties sort by name.
 An explicit `metric` is echoed in the reply. Omit it for the original total-token
 ranking and response. The change report ranks differences between periods instead.
 
+For “Which three days had the most requests in the last 30 days?”, use
+`usage_top` with `{"range":"30d","dim":"day","metric":"req","n":3}`.
+Each `name` is a date in the reporting time zone. The ranking combines matching
+records from all computers on that date and breaks ties by earlier date.
+Each row includes `token_count` even when ranking by requests.
+
+`recorded_days` counts matching dates before the limit. A day with requests and
+zero tokens still qualifies. Dates with no matching records appear as zeros in
+the daily trend and are omitted from the ranking. Today can still be in progress.
+
 For “Which model used the most tokens last month?”, use
 `usage_summary` with `{"range":"last_month","group_by":"model"}`. For the top three computers
 last month, use `usage_top` with `{"range":"last_month","dim":"machine","n":3}`.

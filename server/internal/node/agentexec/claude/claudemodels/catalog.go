@@ -6,18 +6,25 @@ package claudemodels
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/catalogsupport"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const (
@@ -95,10 +102,39 @@ func (c Catalog) list(ctx context.Context, launcher string) (proto.LauncherModel
 	}
 	models, err := catalogsupport.Dialog(ctx, launcher, cmd, c.shell.ErrorDetail, List)
 	if err != nil {
-		return proto.LauncherModels{}, err
+		return proto.LauncherModels{}, claudeMissingRefusal(launcher, err)
 	}
 	models, local := c.settingsDefault(ctx, launcher, dir, models)
 	return proto.LauncherModels{Agent: family, Models: models, LocalDefault: local}, nil
+}
+
+// claudeMissingRefusal codes a Claude catalog probe failure as claude_missing when the CLI executable is absent,
+// instead of surfacing it as an opaque internal node error (HTTP 502).
+func claudeMissingRefusal(launcher string, err error) error {
+	var re *rpc.Error
+	if errors.As(err, &re) && re.Code != "" {
+		return err
+	}
+	var lines []string
+	notFound := false
+	if stderr, exitCode, ok := catalogsupport.DialogFailure(err); ok {
+		notFound = exitCode == 127
+		for _, l := range strings.Split(stderr, "\n") {
+			if clean := strings.TrimSpace(textfmt.StripTerminalEscapes(l)); clean != "" {
+				lines = append(lines, clean)
+			}
+		}
+	} else if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+		notFound = true
+	}
+	if len(lines) == 0 && !notFound {
+		return err
+	}
+	if nodekit.MissingFrom(launcher, lines, notFound) != proto.CodeClaudeMissing {
+		return err
+	}
+	data, _ := json.Marshal(map[string]string{"delivered": "none", "launcher": launcher})
+	return &rpc.Error{Code: proto.CodeClaudeMissing, Message: err.Error(), Data: data}
 }
 
 // Command asks launcher for its models in dir. A managed launcher skips the shell when the CLI and its interpreter are

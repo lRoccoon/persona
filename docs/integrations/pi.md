@@ -222,6 +222,20 @@ deadline. Older runtimes without this capability keep their existing shell check
 
 ### Enforced read-only sandbox
 
+An update that changes only the model or thinking level sends no new permission mode. Pi returns the existing
+`plan` mode. The node checks that reply against the launcher's enforced mode and keeps the original permission
+binding. Explicit permission changes remain blocked (#49020).
+
+The RPC companion advertises `plan` in its launcher permission modes. For an enforced read-only task the node sends
+`permission_mode: "plan"` and `enforce_readonly: true` together on `session.start`, checks the returned mode and
+uses `mode: "plan"` on follow-up sends. Pi treats an explicit `default` as writable. A resume uses the existing
+session named by `resume` and its stored sandbox binding. An ID-only resume keeps the directory, model and
+thinking level. Explicit choices take priority. A model switch keeps a compatible thinking level and falls
+back to the selected model's default when necessary. Older rows without saved choices use the usual launch
+defaults. A missing session or conflicting `session_id` fails
+before worker acquisition. Updating the node fixes new starts and retries with existing companions. Update the
+companion too for resumes, as earlier versions could allocate a fresh ID when the node sent only `resume`.
+
 When bubblewrap is available and the runtime advertises `caps.enforce_readonly`, read-only sessions are spawned through the sandbox (`--unshare-all --share-net`, no `--setenv`). The system root is bound read-only (`--ro-bind / /`) with a fresh private tmpfs at `/tmp`; the per-session `sessionDir` and `agentDir` are bound writable so Pi can write its session and agent state, and only a concrete `/tmp/<subdir>` workspace is bound (after `realpath` normalization; `..` traversal and symlinks escaping `/tmp`, or pointing at `/tmp` itself, are rejected). By default (when no explicit boolean `enforceReadonly` override is configured), the capability is derived at startup from a real `bwrap` probe (`PERSONA_PI_BWRAP_BIN`, then `PATH`) and advertised only when the probe succeeds. An explicit boolean `enforceReadonly` in configuration or dependencies takes precedence over the startup probe; when false the SDK omits the capability from the hello message. If enforcement is requested but no working sandbox exists, startup fails closed with `readonly_unsupported` rather than running an unsandboxed process.
 
 Inside a read-only session, only tools annotated as read-only are advertised and calls to write tools are denied by the bridge before they reach the hub; permission-mode escalation (for example `default` or `bypassPermissions`) is rejected as unsupported. Reopening the same session id with read-only enforcement retires the writable worker and starts a fresh sandboxed worker, so no writable process is reused. On POSIX systems (Linux and macOS) each worker is started in its own detached process group; closing the session sends `SIGTERM`/`SIGKILL` to the whole group (`-pid`), so descendants spawned by Pi are reaped too, and it waits for the group to disappear. On Windows the companion degrades to stopping only the direct child process because process-group signals are unavailable.

@@ -124,6 +124,19 @@ func handleCodeExecCall(ctx context.Context, rawArgs json.RawMessage, conversati
 		return res, nil
 	}
 	caller := codemode.CallerFunc(func(callCtx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+		// Scripts need one JSON value. Direct MCP calls keep the coverage line and text.
+		if name == "kb_search" {
+			// Decode over the default so an explicit format always wins.
+			fields := map[string]json.RawMessage{"format": json.RawMessage(`"structured"`)}
+			if err := json.Unmarshal(args, &fields); err != nil {
+				return nil, err
+			}
+			var err error
+			args, err = json.Marshal(fields)
+			if err != nil {
+				return nil, err
+			}
+		}
 		res, callErr := callTool(callCtx, name, args)
 		if callErr != nil {
 			if errors.Is(callErr, context.DeadlineExceeded) || errors.Is(callErr, context.Canceled) {

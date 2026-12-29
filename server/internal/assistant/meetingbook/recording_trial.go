@@ -27,7 +27,7 @@ type TrialResult = extwire.RecordingTrialResult
 // silently resumes after Stop or a CAS failure.
 func (r *RecordingRuntime) SwitchWriter(ctx context.Context, target WriterMode, store WriterSettingStore) (TrialResult, error) {
 	var out TrialResult
-	if !r.Enabled() || r.selectErr != nil {
+	if !r.Enabled() || r.SelectionError() != nil {
 		return out, ErrRecordingWriterUnavailable
 	}
 	if target != WriterLegacy && target != WriterCandidate {
@@ -54,11 +54,17 @@ func (r *RecordingRuntime) SwitchWriter(ctx context.Context, target WriterMode, 
 	if before.Mode != current {
 		return out, fmt.Errorf("persisted writer %q does not match running writer %q", before.Mode, current)
 	}
+	r.mu.Lock()
+	stopped, expected := r.stopped, r.expectedDirectory
+	r.mu.Unlock()
+	if stopped {
+		return out, fmt.Errorf("%w: the writer was stopped; restart the manager", ErrRecordingWriterFrozen)
+	}
 	directory, err := r.currentDirectoryID(ctx)
 	if err != nil {
 		return out, err
 	}
-	if r.expectedDirectory != "" && directory != r.expectedDirectory {
+	if expected != "" && directory != expected {
 		return out, errors.New("knowledge-base directory identity does not match the selected writer")
 	}
 	active, err := r.activeRecordingCount(ctx)
@@ -112,7 +118,9 @@ func (r *RecordingRuntime) SwitchWriter(ctx context.Context, target WriterMode, 
 	if !swapped {
 		return out, errors.New("writer selection changed during the trial; keeping writes frozen")
 	}
+	r.mu.Lock()
 	r.directoryID = directory
+	r.mu.Unlock()
 	out = TrialResult{Mode: target, Previous: current, DirectoryID: extwire.RecordingDirectoryID(directory), Receipt: receipt,
 		RestartRequired: true, SavedRevision: savedRevision}
 	return out, nil

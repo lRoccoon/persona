@@ -2,10 +2,9 @@
 // first, the rung it waits at, the timing that identifies one appearance, and the reminders, parking and delivery
 // markers that move it.
 //
-// The route is state under the assistant fleet book's lock. This package declares no lock, store, network or card
-// table: the root package takes fleet.mu, reads the external facts (a rung's busy/needs-you state, unreachable
-// conversations), calls the named operations and performs the delivery side effects. Every field is unexported, so the
-// root package and other subpackages can only change a route through these operations.
+// The route is part of a card and under cardbook's lock. This package declares no lock, store, network or card table:
+// cardbook takes its lock, is given the external facts (a rung's published state, unreachable conversations) and calls
+// the named operations; the root package performs the delivery side effects. Every field is unexported.
 //
 //persona:layer library
 package cardroute

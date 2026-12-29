@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -241,8 +242,7 @@ func TestStandingAuthorizationNaturalCardsDatabase(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-			putPending(e.s, p)
+			p := pendCard(e.s, cardbooktest.Card{Ix: ix})
 			e.s.record(ix)
 			e.s.announce(ix)
 			record, err := database.InteractionRecord(t.Context(), ix.ID)
@@ -253,16 +253,15 @@ func TestStandingAuthorizationNaturalCardsDatabase(t *testing.T) {
 				if (!test.simple && (m.calls != 1 || m.budget <= 0 || m.budget > 5*time.Second)) || (test.simple && m.calls != 0) || record.Status != "resolved" || record.Resolution == nil {
 					t.Fatalf("natural card did not reach the judge within the route's 5 s and persist: calls=%d budget=%s record=%+v", m.calls, m.budget, record)
 				}
-				select {
-				case answer := <-p.done:
-					if answer.AnsweredBy != proto.AnsweredByAssistant || !strings.Contains(answer.Reason, grant.ID) {
-						t.Fatalf("hook authority missing: %+v", answer)
-					}
-					if !test.question && (answer.Approve == nil || !*answer.Approve || answer.Mode != "default") {
-						t.Fatalf("plan granted permissions or remained unapproved: %+v", answer)
-					}
-				default:
+				answer, heard := cardbooktest.Heard(t, &e.s.fleet.cards, p)
+				if !heard {
 					t.Fatal("the hook received no answer")
+				}
+				if answer.AnsweredBy != proto.AnsweredByAssistant || !strings.Contains(answer.Reason, grant.ID) {
+					t.Fatalf("hook authority missing: %+v", answer)
+				}
+				if !test.question && (answer.Approve == nil || !*answer.Approve || answer.Mode != "default") {
+					t.Fatalf("plan granted permissions or remained unapproved: %+v", answer)
 				}
 				rows := decisionsOf(t, database, e.todo.ID)
 				if len(rows) != 1 || rows[0].Source != db.DecisionAgent || !strings.Contains(rows[0].Reason, grant.ID) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -417,13 +418,10 @@ func TestTodoLabelledForOutsideDirectionIsNobodysBacklog(t *testing.T) {
 	ctx, base := context.Background(), time.Date(2026, 12, 4, 14, 0, 0, 0, time.UTC)
 	s, f, _, _ := newAutopullFixture(t, base, "lead1")
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1", "dir_outside"} })
-	s.directions.mu.Lock()
-	s.directions.loaded = true
-	s.directions.m = map[string]*direction{
-		"lead1":       {By: directionByUser, Name: "Parser", At: base},
-		"dir_outside": {By: directionByUser, Name: "Outside", At: base, Outside: &directionOutside{MachineID: "server", SessionID: "agent-1"}},
-	}
-	s.directions.mu.Unlock()
+	setDirections(t, s, map[string]*directionowner.Direction{
+		"lead1":       {By: directionowner.ByUser, Name: "Parser", At: base},
+		"dir_outside": {By: directionowner.ByUser, Name: "Outside", At: base, Outside: &directionowner.DirectionOutside{MachineID: "server", SessionID: "agent-1"}},
+	})
 	putTestTodo(s, &Todo{ID: "t_out", Title: "Add parser tests", DirectionID: "dir_outside", Origin: "lead1", CreatedAt: base})
 	if got := backlogIDs(s, "lead1"); len(got) != 0 {
 		t.Fatalf("opener backlog holds outside-direction to-do: %v", got)
@@ -750,9 +748,7 @@ func TestEndedDirectionClearsLabelOnlyOpenTodos(t *testing.T) {
 func TestDirectionUnassignedTodosSkipsWaitingAndPersonal(t *testing.T) {
 	s, _ := transferEnv(t)
 	ctx, base := t.Context(), time.Now().Add(-time.Hour)
-	s.directions.mu.Lock()
-	s.directions.loaded, s.directions.m = true, map[string]*direction{"lead0001": {By: directionByUser, Name: "Parser", At: base}}
-	s.directions.mu.Unlock()
+	setDirections(t, s, map[string]*directionowner.Direction{"lead0001": {By: directionowner.ByUser, Name: "Parser", At: base}})
 	for _, td := range []*Todo{
 		{ID: "t_ready", Title: "Add parser tests", DirectionID: "lead0001", Origin: "conv1", CreatedAt: base},
 		{ID: "t_wait_kind", Title: "Choose the grammar", DirectionID: "lead0001", Origin: "conv1", WaitingKind: db.WaitingKindOwnerDecision, CreatedAt: base},

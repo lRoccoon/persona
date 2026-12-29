@@ -257,7 +257,7 @@ func (s *Service) ownerResultArchivedAgent(ctx context.Context, t Todo, link Tod
 // pending inventory. It is safe at both the initial proof and the DB transaction's
 // final guard; an unknown or archived row must not make an open card disappear.
 func (s *Service) ownerResultArchivedInteractionPending(machine, session string) bool {
-	return slices.ContainsFunc(s.fleet.sessionCardViews(session), func(v fleetstate.ActiveCardView) bool { return v.MachineID() == machine })
+	return slices.ContainsFunc(s.fleet.cards.ViewsOf(session), func(v fleetstate.ActiveCardView) bool { return v.MachineID() == machine })
 }
 
 func (s *Service) ownerResultAgentEnd(ctx context.Context, todo string, agent proto.Session, turn taskTurn) turnClose {

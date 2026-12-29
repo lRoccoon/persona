@@ -42,7 +42,7 @@ func (s *Service) withLeaderMemoryWith(ctx context.Context, machine, session, sn
 
 // leaderBoundProject returns the active direction's bound KB project slug and display name (falling back to slug).
 func (s *Service) leaderBoundProject(ctx context.Context, session string) (slug, name string) {
-	d := s.directionOf(session)
+	d := s.directions().Of(session)
 	if d == nil || d.EndedAt != nil || d.Project == "" {
 		return "", ""
 	}

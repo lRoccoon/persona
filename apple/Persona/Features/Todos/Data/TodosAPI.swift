@@ -74,20 +74,6 @@ nonisolated extension APIClient {
         HubPath.segment(id)
     }
 
-    private struct TodoAnswer: Decodable, Sendable {
-        var todo: TodoItem
-        /// What the closed to-do's Agent still runs (#25811); absent when nothing does, and from an older hub.
-        var stillRunning: StillRunningWork?
-
-        enum CodingKeys: String, CodingKey { case todo, stillRunning = "still_running" }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            todo = try c.decode(TodoItem.self, forKey: .todo)
-            stillRunning = (try? c.decodeIfPresent(StillRunningWork.self, forKey: .stillRunning)).flatMap { $0 }
-        }
-    }
-
     /// `GET /api/v1/tasks/{id}` for a Core Task (`{task}`) or `GET /api/v1/modules/personal-todos/items/{id}` for a
     /// Personal To-do (`{item}`), with the legacy `/api/v1/todos/{id}` route on an older hub. The answer names no
     /// manager: the caller keeps the list's stamp. `TodoNotThere` when the hub has no such route.
@@ -186,11 +172,10 @@ nonisolated extension APIClient {
         return try await TaskRouteFallback.personalWrite(api: self) {
             let data = try await request("PUT", "/api/v1/modules/personal-todos/items/\(path)/someday",
                                          body: Body(until: until), opID: opID)
-            let item = try JSON.decoder.decode(PersonalTodoReply.self, from: data).item
-            return try checkedTodoIdentity(item.todo(manager: managerID), expected: id)
+            return try decodePersonalTodoWrite(data, expected: id)
         } legacy: {
             let data = try await request("PUT", "/api/v1/todos/\(path)/someday", body: Body(until: until), opID: opID)
-            return try checkedTodoIdentity(try JSON.decoder.decode(TodoAnswer.self, from: data).todo, expected: id)
+            return try decodeLegacyTodoWrite(data, expected: id).todo
         }
     }
 
@@ -200,15 +185,14 @@ nonisolated extension APIClient {
         let path = Self.todoPath(id)
         if domain == .task {
             let data = try await request("DELETE", "/api/v1/todos/\(path)/someday", opID: opID)
-            return try checkedTodoIdentity(try JSON.decoder.decode(TodoAnswer.self, from: data).todo, expected: id)
+            return try decodeLegacyTodoWrite(data, expected: id).todo
         }
         return try await TaskRouteFallback.personalWrite(api: self) {
             let data = try await request("DELETE", "/api/v1/modules/personal-todos/items/\(path)/someday", opID: opID)
-            let item = try JSON.decoder.decode(PersonalTodoReply.self, from: data).item
-            return try checkedTodoIdentity(item.todo(manager: managerID), expected: id)
+            return try decodePersonalTodoWrite(data, expected: id)
         } legacy: {
             let data = try await request("DELETE", "/api/v1/todos/\(path)/someday", opID: opID)
-            return try checkedTodoIdentity(try JSON.decoder.decode(TodoAnswer.self, from: data).todo, expected: id)
+            return try decodeLegacyTodoWrite(data, expected: id).todo
         }
     }
 
@@ -223,117 +207,24 @@ nonisolated extension APIClient {
         try await setTodoDoneReply(id: id, done: done, opID: opID, domain: domain).todo
     }
 
-    /// `setTodoDone` with what the closed to-do's Agent still runs (#25811). Task rows use Core `/tasks/{id}` and its
-    /// narrow receipt; personal rows use `/modules/personal-todos/items/{id}`. The same `opID` rides on every send.
+    /// `setTodoDone` with what the closed to-do's Agent still runs (#25811). Delegates to `updateTodoReply` so Task and
+    /// Personal routing, timeout handling, and write decoding stay in one shared implementation.
     func setTodoDoneReply(id: String, done: Bool, opID: UUID, domain: TodoDomain? = nil) async throws -> TodoWriteReply {
-        struct Body: Encodable { var done: Bool }
-        let path = Self.todoPath(id)
-        let timeout: TimeInterval = done ? Self.todoCloseConfirmWait : 30
-        let body = Body(done: done)
-        let target = domain ?? defaultTodoWriteDomain
-        switch target {
-        case .task:
-            if taskWriteRoutes {
-                return try await TaskRouteFallback.twinWrite(canonical: true) {
-                    let data = try await request("PATCH", "/api/v1/tasks/\(path)", body: body,
-                                                 timeout: timeout, opID: opID)
-                    let reply = try JSON.decoder.decode(CoreTaskWriteReply.self, from: data)
-                    return TodoWriteReply(todo: try checkedTodoIdentity(reply.task.todo(), expected: id),
-                                          stillRunning: reply.stillRunning)
-                } legacy: {
-                    let data = try await request("PATCH", "/api/v1/todos/\(path)", body: body,
-                                                 timeout: timeout, opID: opID)
-                    let answer = try JSON.decoder.decode(TodoAnswer.self, from: data)
-                    return TodoWriteReply(todo: try checkedTodoIdentity(answer.todo, expected: id),
-                                          stillRunning: answer.stillRunning)
-                }
-            }
-            let data = try await request("PATCH", "/api/v1/todos/\(path)", body: body, timeout: timeout, opID: opID)
-            let answer = try JSON.decoder.decode(TodoAnswer.self, from: data)
-            return TodoWriteReply(todo: try checkedTodoIdentity(answer.todo, expected: id), stillRunning: answer.stillRunning)
-        case .personal:
-            return try await TaskRouteFallback.personalWrite(api: self) {
-                let data = try await request("PATCH", "/api/v1/modules/personal-todos/items/\(path)", body: body,
-                                             timeout: timeout, opID: opID)
-                let item = try JSON.decoder.decode(PersonalTodoReply.self, from: data).item
-                return TodoWriteReply(todo: try checkedTodoIdentity(item.todo(manager: managerID), expected: id),
-                                      stillRunning: nil)
-            } legacy: {
-                let data = try await request("PATCH", "/api/v1/todos/\(path)", body: body, timeout: timeout, opID: opID)
-                let answer = try JSON.decoder.decode(TodoAnswer.self, from: data)
-                return TodoWriteReply(todo: try checkedTodoIdentity(answer.todo, expected: id),
-                                      stillRunning: answer.stillRunning)
-            }
-        }
+        try await updateTodoReply(id: id, done: done, domain: domain, opID: opID)
     }
 
     /// `DELETE /api/v1/tasks/{id}` for a task or `/api/v1/modules/personal-todos/items/{id}` for a personal row (legacy
     /// `/todos/{id}` on an older hub).
     func deleteTodo(id: String, opID: UUID, domain: TodoDomain? = nil) async throws {
-        let path = Self.todoPath(id)
-        let target = domain ?? defaultTodoWriteDomain
-        switch target {
-        case .task:
-            _ = try await TaskRouteFallback.twinWrite(canonical: taskWriteRoutes) {
-                try await request("DELETE", "/api/v1/tasks/\(path)", opID: opID)
-            } legacy: {
-                try await request("DELETE", "/api/v1/todos/\(path)", opID: opID)
-            }
-        case .personal:
-            _ = try await TaskRouteFallback.personalWrite(api: self) {
-                try await request("DELETE", "/api/v1/modules/personal-todos/items/\(path)", opID: opID)
-            } legacy: {
-                try await request("DELETE", "/api/v1/todos/\(path)", opID: opID)
-            }
-        }
+        try await deleteTodo(id: id, domain: domain, opID: opID)
     }
 
     /// `POST /api/v1/todos`: a new to-do with its title and notes, named by the hub. Made in a To-dos place, its due day
     /// or moment and its project go in the same write (#10465), so a retry never leaves it outside the place.
     func createTodo(title: String, notes: String?, dueAt: Date? = nil, dueDate: String? = nil, project: String? = nil,
                     opID: UUID, domain: TodoDomain? = nil) async throws -> TodoItem {
-        struct Body: Encodable {
-            var title: String
-            var notes: String?
-            var dueAt: Date?
-            var dueDate: String?
-            var project: String?
-            enum CodingKeys: String, CodingKey { case title, notes, project, dueAt = "due_at", dueDate = "due_date" }
-        }
-        struct PersonalBody: Encodable {
-            var title: String
-            var notes: String?
-            var dueAt: Date?
-            var dueDate: String?
-            enum CodingKeys: String, CodingKey { case title, notes, dueAt = "due_at", dueDate = "due_date" }
-        }
-        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let notes = notes?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = Body(title: title, notes: notes, dueAt: dueAt, dueDate: dueDate, project: project)
-        let target = domain ?? ((project?.isEmpty == false) ? .task : .personal)
-        switch target {
-        case .task:
-            if taskWriteRoutes {
-                return try await TaskRouteFallback.twinWrite(canonical: true) {
-                    let data = try await request("POST", "/api/v1/tasks", body: body, opID: opID)
-                    return try JSON.decoder.decode(CoreTaskWriteReply.self, from: data).task.todo()
-                } legacy: {
-                    let data = try await request("POST", "/api/v1/todos", body: body, opID: opID)
-                    return try JSON.decoder.decode(TodoAnswer.self, from: data).todo
-                }
-            }
-            let data = try await request("POST", "/api/v1/todos", body: body, opID: opID)
-            return try JSON.decoder.decode(TodoAnswer.self, from: data).todo
-        case .personal:
-            let personal = PersonalBody(title: title, notes: notes, dueAt: dueAt, dueDate: dueDate)
-            return try await TaskRouteFallback.personalWrite(api: self) {
-                let data = try await request("POST", "/api/v1/modules/personal-todos/items", body: personal, opID: opID)
-                return try JSON.decoder.decode(PersonalTodoReply.self, from: data).item.todo(manager: managerID)
-            } legacy: {
-                let data = try await request("POST", "/api/v1/todos", body: body, opID: opID)
-                return try JSON.decoder.decode(TodoAnswer.self, from: data).todo
-            }
-        }
+        try await createTodoItem(title: title, notes: notes, dueAt: dueAt, dueDate: dueDate,
+                                 project: project, opID: opID, domain: domain)
     }
 
     /// An answer to one of a to-do's own asks (`POST …/tasks/{id}/asks/{ask}/answer`, legacy `/todos/…` on an older
@@ -356,11 +247,10 @@ nonisolated extension APIClient {
         let path = Self.todoPath(id)
         return try await TaskRouteFallback.personalWrite(api: self) {
             let data = try await request("PUT", "/api/v1/modules/personal-todos/items/\(path)/restored")
-            let item = try JSON.decoder.decode(PersonalTodoReply.self, from: data).item
-            return try checkedTodoIdentity(item.todo(manager: managerID), expected: id)
+            return try decodePersonalTodoWrite(data, expected: id)
         } legacy: {
             let data = try await request("PUT", "/api/v1/todos/\(path)/restored")
-            return try checkedTodoIdentity(try JSON.decoder.decode(TodoAnswer.self, from: data).todo, expected: id)
+            return try decodeLegacyTodoWrite(data, expected: id).todo
         }
     }
 

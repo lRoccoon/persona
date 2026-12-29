@@ -55,14 +55,14 @@ func (s *runtimeSettingStore) CompareSettingRevision(_ context.Context, _ string
 func TestRecordingC5dFreezeAdmissionRace(t *testing.T) {
 	rt := NewRecordingRuntime(true, WriterLegacy, nil)
 	rt.ready = true
-	release, err := rt.Enter(context.Background())
+	_, _, release, err := rt.Enter(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := rt.Freeze(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rt.Enter(context.Background()); !errors.Is(err, ErrRecordingWriterFrozen) {
+	if _, _, _, err := rt.Enter(context.Background()); !errors.Is(err, ErrRecordingWriterFrozen) {
 		t.Fatalf("enter after freeze = %v", err)
 	}
 	release()

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
@@ -597,14 +598,9 @@ func TestSelfCheckThroughputSweepLinePeakConcurrency(t *testing.T) {
 		}
 		s := newServiceOnOpts(t, newFakeHub().withMachine(), st, Options{Devices: devs, AgentDirs: hidden})
 		// Inject a live pending interaction for worker-stuck-card so decorateInventory transitions it to StateNeedsYou.
-		s.fleet.mu.Lock()
-		if s.fleet.interactions == nil {
-			s.fleet.interactions = map[string]*pending{}
-		}
-		s.fleet.interactions["ix-stuck-1"] = &pending{
-			ix: proto.Interaction{ID: "ix-stuck-1", MachineID: "m1", SessionID: "worker-stuck-card", Kind: proto.IxPermission},
-		}
-		s.fleet.mu.Unlock()
+		pendCard(s, cardbooktest.Card{
+			Ix: proto.Interaction{ID: "ix-stuck-1", MachineID: "m1", SessionID: "worker-stuck-card", Kind: proto.IxPermission},
+		})
 
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		tp := rep.Throughput

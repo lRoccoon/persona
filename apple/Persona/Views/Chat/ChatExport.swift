@@ -153,22 +153,36 @@ nonisolated struct ExportPreferences: Codable, Equatable, Hashable, Sendable {
         try c.encode(heading, forKey: .heading)
     }
 
-    static func load(from defaults: UserDefaults = .standard) -> ExportPreferences {
-        guard let data = defaults.data(forKey: storageKey),
-              let prefs = try? JSONDecoder().decode(ExportPreferences.self, from: data)
-        else { return .default }
-        return prefs
+    static let cacheName = "chat-export-preferences"
+
+    static func load(from defaults: UserDefaults = .standard, folder: URL? = nil) -> ExportPreferences {
+        StateCacheMigration.loadOrMigrate(
+            cacheName: cacheName,
+            as: ExportPreferences.self,
+            legacyKeys: [storageKey],
+            defaults: defaults,
+            folder: folder,
+            legacyDecoder: JSON.plainDecoder
+        ) ?? .default
     }
 
-    static func save(_ preferences: ExportPreferences, to defaults: UserDefaults = .standard) {
-        guard let data = try? JSONEncoder().encode(preferences) else { return }
-        if defaults.data(forKey: storageKey) != data {
-            defaults.set(data, forKey: storageKey)
-        }
+    static func save(_ preferences: ExportPreferences, to defaults: UserDefaults = .standard, folder: URL? = nil) {
+        StateCacheMigration.save(
+            preferences,
+            cacheName: cacheName,
+            legacyKeys: [storageKey],
+            defaults: defaults,
+            folder: folder
+        )
     }
 
-    static func reset(in defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: storageKey)
+    static func reset(in defaults: UserDefaults = .standard, folder: URL? = nil) {
+        StateCacheMigration.remove(
+            cacheName: cacheName,
+            legacyKeys: [storageKey],
+            defaults: defaults,
+            folder: folder
+        )
     }
 }
 

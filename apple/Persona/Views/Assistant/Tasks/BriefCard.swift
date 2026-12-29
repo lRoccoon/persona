@@ -112,7 +112,7 @@ struct BriefCard: View {
                     }
                     ForEach(brief.done, id: \.id) { d in
                         DigestRow(mark: .icon(Theme.Icon.successFilled, Theme.positive), title: d.title, at: d.at,
-                                  open: { TasksStore.shared.detailTask = d.id }, identifier: "brief.done.\(d.id)")
+                                  open: { TaskNavigationRouter.shared.openTask(d.id) }, identifier: "brief.done.\(d.id)")
                     }
                     DigestMore(n: brief.pastMore)
                 }
@@ -122,7 +122,7 @@ struct BriefCard: View {
     }
 
     private func progressRow(_ p: BriefBody.Progress) -> some View {
-        DigestRow(mark: .dot(AgentState.working.color), title: p.title, open: { TasksStore.shared.detailTask = p.id },
+        DigestRow(mark: .dot(AgentState.working.color), title: p.title, open: { TaskNavigationRouter.shared.openTask(p.id) },
                   identifier: "brief.progress.\(p.id)", below: {
             if let stage = TodoStage(hub: p.shownStage) {
                 TodoStageBar(stage: stage).padding(.top, Theme.Space.xxs)
@@ -321,7 +321,7 @@ struct BriefAcceptRow: View {
 
     @ViewBuilder private var secondaryActions: some View {
         BriefOpenButton(title: row.title, tall: true) {
-            if let open { open() } else { TasksStore.shared.detailTask = row.id }
+            if let open { open() } else { TaskNavigationRouter.shared.openTask(row.id) }
         }
         let outcome = actions.outcome(accepting: row, group: group)
         if row.isDecision, outcome == nil || outcome == .busy {

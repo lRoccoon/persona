@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/claudemodels"
+	"github.com/nwverse/persona/server/internal/node/localext/program"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -484,7 +485,7 @@ func (n *Node) pluginWorktreesDir() string {
 	if root == "" {
 		root = identity.DataDir(n.home)
 	}
-	return filepath.Join(root, nodePluginsDir)
+	return filepath.Join(root, program.DirName)
 }
 
 func pluginCheckoutRoot(cwd, plugins string) string {

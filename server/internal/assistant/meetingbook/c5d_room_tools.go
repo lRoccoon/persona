@@ -34,7 +34,7 @@ func (r *RecordingRuntime) RoomToolCall(ctx context.Context, recording, name str
 	if r == nil {
 		return proto.ToolResult{}, ErrRecordingWriterUnavailable
 	}
-	release, err := r.Enter(ctx)
+	_, _, release, err := r.Enter(ctx)
 	if err != nil {
 		return proto.ToolResult{}, err
 	}

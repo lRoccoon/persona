@@ -50,7 +50,7 @@ struct AgentSentLine: View {
             ThemedIcon(item.interrupted ? Theme.Icon.interrupt : Theme.Icon.routeToTask).font(Theme.Font.labelStrong)
             HStack(spacing: Theme.Space.xs) {
                 if let id = item.ref, store.todos[id] != nil {
-                    Button { store.detailTask = id } label: { Text(title).lineLimit(1) }
+                    Button { TaskNavigationRouter.shared.detailTask = id } label: { Text(title).lineLimit(1) }
                         .buttonStyle(.plain)
                 } else {
                     Text(title).lineLimit(1)
@@ -72,7 +72,7 @@ struct AgentSentLine: View {
         .accessibilityIdentifier("sent-line")
         .accessibilityValue(open ? String(localized: "Expanded") : String(localized: "Collapsed [Assistant Sidebar e64447]"))
         .accessibilityAction(named: open ? String(localized: "Collapse") : String(localized: "Expand")) { toggle() }
-        .accessibilityAction(named: "Open Task") { if let id = item.ref, store.todos[id] != nil { store.detailTask = id } }
+        .accessibilityAction(named: "Open Task") { if let id = item.ref, store.todos[id] != nil { TaskNavigationRouter.shared.openTask(id) } }
     }
 
     private func toggle() {

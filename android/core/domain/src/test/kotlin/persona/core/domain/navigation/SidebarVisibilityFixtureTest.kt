@@ -138,4 +138,17 @@ class SidebarVisibilityFixtureTest {
             arranged.more.map { it.key },
         )
     }
+
+    @Test
+    fun healthExtensionEnabledProjectsOntoNativeHealthKey() {
+        assertTrue(isSidebarPageVisible("health", sidebarEnabled = setOf(HEALTH_EXTENSION_PAGE_KEY)))
+        assertFalse(
+            isSidebarPageVisible(
+                "health",
+                sidebarEnabled = setOf(HEALTH_EXTENSION_PAGE_KEY),
+                sidebarOmitted = setOf(HEALTH_EXTENSION_PAGE_KEY),
+            ),
+        )
+        assertFalse(isSidebarPageVisible("health", sidebarEnabled = emptySet()))
+    }
 }

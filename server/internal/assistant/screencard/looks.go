@@ -116,7 +116,7 @@ func (v Verdict) Stop() bool               { return v.stop }
 //   - No dialog for unseenFor, and this read shows nothing: the card is put away, unless a supervisor holds it: that one
 //     asks nothing of the owner yet and, back again, would tell the supervisor a second time.
 //
-// The caller holds the fleet lock.
+// The caller holds the cards' lock.
 func (p *Probes) look(machine string, s proto.Session, card *proto.Interaction, text string, d *screen.Dialog, err error, now time.Time) Verdict {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -161,7 +161,7 @@ func NewUp(card *proto.Interaction, rang, told bool) Up { return Up{card, rang, 
 
 // Settle is look, and does what it says to what is remembered of cards that went: a card put away joins detached, so that
 // it comes back as itself (Back), and a terminal that is past its question leaves detached and handedBack, by showing
-// another dialog too. The caller holds the fleet lock.
+// another dialog too. The caller holds the cards' lock.
 func (p *Probes) Settle(machine string, s proto.Session, up Up, text string, d *screen.Dialog, err error, detached *map[string]Gone, handedBack map[string]Gone, now time.Time) Verdict {
 	v := p.look(machine, s, up.card, text, d, err, now)
 	if v.over {
@@ -219,7 +219,7 @@ func (p *Probes) Due(terminals map[[2]string]bool, now time.Time) map[[2]string]
 
 // MovedOn drops what is remembered of machine's terminals, by their reads and in detached, whose Agents moved on by this
 // list or that are too old: the same dialog asked later is a new question. A list without the row, or with one that is
-// unknown while the node is away, says nothing of it. The caller holds the fleet lock.
+// unknown while the node is away, says nothing of it. The caller holds the cards' lock.
 func (p *Probes) MovedOn(machine string, list []proto.Session, detached map[string]Gone, now time.Time, lifetime time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

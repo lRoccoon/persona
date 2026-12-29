@@ -26,7 +26,7 @@ func TestPrivateApprovalRenewsJustMeForAnswerAndResultTurns(t *testing.T) {
 	if !ok || !ix.Private || !ix.CanClarify {
 		t.Fatalf("card raised in a Just me turn = %+v, present=%v", ix, ok)
 	}
-	if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), ix.ID, "Why?", "owner-private-turns", nil, nil); err != nil {
+	if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), ix.ID, "Why?", "owner-private-turns", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPreparedTest(t, done)
@@ -58,7 +58,7 @@ func TestPrivateApprovalQueuedResultRenewsJustMeAfterRestart(t *testing.T) {
 	ft.s.meetingHooks().JustMeStarted("mac", "s1", true, false)
 	done := startPreparedInteraction(t, ft, proto.Interaction{ID: "ix_private_delayed", MachineID: "mac", SessionID: "s1",
 		Kind: proto.IxPermission, ToolName: "persona_settings", Private: true}, approvalops.Operation{})
-	if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), "ix_private_delayed", "Why?", "owner-private-delayed", nil, nil); err != nil {
+	if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), "ix_private_delayed", "Why?", "owner-private-delayed", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	awaitPreparedTest(t, done)

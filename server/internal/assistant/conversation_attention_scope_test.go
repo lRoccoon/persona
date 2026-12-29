@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -89,9 +90,8 @@ func TestMainConversationWaitingCountAndExactItems(t *testing.T) {
 		{ID: "agent-permission-elsewhere", MachineID: "box", SessionID: "s1", Kind: proto.IxPermission, ToolName: "Bash"},
 	}
 	s.fleet.mu.Lock()
-	s.fleet.interactions = map[string]*pending{}
 	for _, ix := range cards {
-		s.fleet.interactions[ix.ID] = &pending{ix: ix}
+		pendCard(s, cardbooktest.Card{Ix: ix})
 	}
 	s.fleet.mu.Unlock()
 

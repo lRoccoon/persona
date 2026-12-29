@@ -30,11 +30,14 @@ type liveScopeKey struct {
 // liveBucket is one aligned five-second bucket. Its counters are the bucket's
 // whole current values; a frame therefore replaces the hub's copy by Start.
 type liveBucket struct {
-	start    int64
-	out      int64
-	req      int
-	sessions map[string]struct{}
-	scopes   map[liveScopeKey]proto.LiveRateScope
+	start      int64
+	in         int64
+	cacheWrite int64
+	cacheRead  int64
+	out        int64
+	req        int
+	sessions   map[string]struct{}
+	scopes     map[liveScopeKey]proto.LiveRateScope
 }
 
 // LiveRate is the bounded in-memory five-second sliding window. It is fed from
@@ -107,8 +110,9 @@ func (l *LiveRate) bucket(start int64) *liveBucket {
 // observe adds one deduplicated stream event. whenNanos is the record's
 // Unix-nanosecond time; model is the Meter's normalized name ("unknown" when
 // absent); launcher is "" when unknown; request is true for a counted request
-// (the non-More, non-fork record). out is this event's output-token delta.
-func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, out int64, request bool) {
+// (the non-More, non-fork record). in, cacheWrite, cacheRead, and out are this
+// event's token deltas matching proto.UsageCounts.
+func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, in, cacheWrite, cacheRead, out int64, request bool) {
 	if l == nil {
 		return
 	}
@@ -127,6 +131,9 @@ func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, out
 		model = "unknown"
 	}
 	b := l.bucket(start)
+	b.in += in
+	b.cacheWrite += cacheWrite
+	b.cacheRead += cacheRead
 	b.out += out
 	if request {
 		b.req++
@@ -137,6 +144,9 @@ func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, out
 	key := liveScopeKey{model: model, launcher: launcher}
 	s := b.scopes[key]
 	s.Model, s.Launcher = model, launcher
+	s.In += in
+	s.CacheWrite += cacheWrite
+	s.CacheRead += cacheRead
 	s.Out += out
 	if request {
 		s.Req++
@@ -164,7 +174,15 @@ func (l *LiveRate) pruneLocked(nowSec int64) {
 // protoBucket renders one bucket as its wire shape, copying the joint scopes in
 // a stable order so frames and golden output are deterministic.
 func protoBucket(b *liveBucket) proto.LiveRateBucket {
-	out := proto.LiveRateBucket{Start: b.start, Out: b.out, Req: b.req, Sessions: len(b.sessions)}
+	out := proto.LiveRateBucket{
+		Start:      b.start,
+		In:         b.in,
+		CacheWrite: b.cacheWrite,
+		CacheRead:  b.cacheRead,
+		Out:        b.out,
+		Req:        b.req,
+		Sessions:   len(b.sessions),
+	}
 	if len(b.scopes) > 0 {
 		out.Scopes = make([]proto.LiveRateScope, 0, len(b.scopes))
 		for _, s := range b.scopes {
@@ -206,7 +224,7 @@ func (l *LiveRate) drain(now time.Time) *proto.LiveRateFrame {
 		}
 		l.dirty = map[int64]struct{}{}
 		l.sentFull = true
-		return &proto.LiveRateFrame{At: now.Unix(), Full: true, Buckets: buckets}
+		return &proto.LiveRateFrame{At: now.Unix(), Full: true, TotalTokens: true, Buckets: buckets}
 	}
 	if len(l.dirty) == 0 {
 		return nil
@@ -223,7 +241,7 @@ func (l *LiveRate) drain(now time.Time) *proto.LiveRateFrame {
 		buckets = append(buckets, protoBucket(l.buckets[s]))
 	}
 	l.dirty = map[int64]struct{}{}
-	return &proto.LiveRateFrame{At: now.Unix(), Buckets: buckets}
+	return &proto.LiveRateFrame{At: now.Unix(), TotalTokens: true, Buckets: buckets}
 }
 
 // liveWindow normalizes a requested window seconds value into the allowed grid.
@@ -264,6 +282,19 @@ func buildGrid(nowSec, windowSeconds int64) grid {
 	return grid{n: n, startedAt: started, endedAt: cur, latestStart: latest, rpmBucketCount: rpmBuckets}
 }
 
+func cacheHitRatePtr(cacheRead, prompt int64) *float64 {
+	if prompt <= 0 {
+		return nil
+	}
+	r := float64(cacheRead) / float64(prompt)
+	if r < 0 {
+		r = 0
+	} else if r > 1 {
+		r = 1
+	}
+	return &r
+}
+
 // Snapshot computes the node's clean single-machine report for a window. The
 // returned report carries the fleet-shaped scalar/series/breakdown fields but no
 // Machines list (the hub fills the fleet breakdown).
@@ -286,8 +317,13 @@ func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateRepo
 
 	points := make([]float64, g.n)
 	rpmPoints := make([]float64, g.n)
+	totalTPMPoints := make([]float64, g.n)
+	nonCacheTPMPoints := make([]float64, g.n)
+	cacheHitPoints := make([]*float64, g.n)
 	sessions := make([]int, g.n)
 	var windowOut int64
+	var windowTotal int64
+	var windowNonCache int64
 	var windowReq int
 	var recentReq int
 	var latestOut int64
@@ -302,6 +338,8 @@ func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateRepo
 		rpmPoints[i] = float64(b.req) / float64(liveBucketSeconds) * 60
 		sessions[i] = len(b.sessions)
 		windowOut += b.out
+		windowTotal += b.in + b.cacheWrite + b.cacheRead + b.out
+		windowNonCache += b.in + b.cacheWrite + b.out
 		windowReq += b.req
 		if start >= g.latestStart-int64(g.rpmBucketCount-1)*liveBucketSeconds {
 			recentReq += b.req
@@ -312,30 +350,84 @@ func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateRepo
 		}
 	}
 
+	// Trailing 60s rolling total and non-cache TPM over each 5s bucket using
+	// integer prefix sliding sums so the series has zero floating-point drift.
+	// Clamp lookback reads to the retained 30m horizon so Snapshot matches
+	// post-prune state deterministically at window=1800s.
+	spanBuckets := g.rpmBucketCount
+	extStart := g.startedAt - int64(spanBuckets-1)*liveBucketSeconds
+	extLen := g.n + spanBuckets - 1
+	retentionCutoff := g.endedAt - int64(proto.LiveRateRetentionSeconds)
+	type rawCounts struct{ in, cw, cr, out int64 }
+	raw := make([]rawCounts, extLen)
+	var rollIn, rollCW, rollCR, rollOut int64
+	for k := 0; k < extLen; k++ {
+		start := extStart + int64(k)*liveBucketSeconds
+		if start >= retentionCutoff {
+			if b := byStart[start]; b != nil {
+				raw[k] = rawCounts{in: b.in, cw: b.cacheWrite, cr: b.cacheRead, out: b.out}
+				rollIn += b.in
+				rollCW += b.cacheWrite
+				rollCR += b.cacheRead
+				rollOut += b.out
+			}
+		}
+		if k >= spanBuckets {
+			old := raw[k-spanBuckets]
+			rollIn -= old.in
+			rollCW -= old.cw
+			rollCR -= old.cr
+			rollOut -= old.out
+		}
+		if k >= spanBuckets-1 {
+			i := k - (spanBuckets - 1)
+			totalTPMPoints[i] = float64(rollIn + rollCW + rollCR + rollOut)
+			nonCacheTPMPoints[i] = float64(rollIn + rollCW + rollOut)
+			cacheHitPoints[i] = cacheHitRatePtr(rollCR, rollIn+rollCW+rollCR)
+		}
+	}
+
+	var latestTotalTPM, latestNonCacheTPM float64
+	var latestCacheHitRate *float64
+	if g.n > 0 {
+		latestTotalTPM = totalTPMPoints[g.n-1]
+		latestNonCacheTPM = nonCacheTPMPoints[g.n-1]
+		latestCacheHitRate = cacheHitPoints[g.n-1]
+	}
+
 	state := proto.LiveRateStateIdle
 	if l.hasActive && nowSec >= l.lastActiveStart && nowSec-l.lastActiveStart <= proto.LiveRateStateFreshSeconds {
 		state = proto.LiveRateStateLive
 	}
 
 	rep := proto.LiveRateReport{
-		WindowSeconds:   window,
-		BucketSeconds:   proto.LiveRateBucketSeconds,
-		SeriesStartedAt: g.startedAt,
-		SeriesEndedAt:   g.endedAt,
-		GeneratedAt:     nowSec,
-		State:           state,
-		Basis:           proto.LiveRateBasisOutput,
-		LatestTPS:       float64(latestOut) / float64(liveBucketSeconds),
-		AvgTPS:          float64(windowOut) / float64(window),
-		TPM:             float64(windowOut) * 60 / float64(window),
-		LatestRPM:       float64(recentReq), // the trailing 60s span is exactly one minute
-		AvgRPM:          float64(windowReq) * 60 / float64(window),
-		ActiveSessions:  latestSessions,
-		Points:          points,
-		RPMPoints:       rpmPoints,
-		Sessions:        sessions,
-		Models:          l.breakdownLocked(byStart, g, window, true),
-		Launchers:       l.breakdownLocked(byStart, g, window, false),
+		WindowSeconds:        window,
+		BucketSeconds:        proto.LiveRateBucketSeconds,
+		SeriesStartedAt:      g.startedAt,
+		SeriesEndedAt:        g.endedAt,
+		GeneratedAt:          nowSec,
+		State:                state,
+		Basis:                proto.LiveRateBasisOutput,
+		TotalTokensSupported: true,
+		LatestTPS:            float64(latestOut) / float64(liveBucketSeconds),
+		AvgTPS:               float64(windowOut) / float64(window),
+		TPM:                  float64(windowOut) * 60 / float64(window),
+		LatestTotalTPM:       latestTotalTPM,
+		AvgTotalTPM:          float64(windowTotal) * 60 / float64(window),
+		LatestNonCacheTPM:    latestNonCacheTPM,
+		AvgNonCacheTPM:       float64(windowNonCache) * 60 / float64(window),
+		LatestCacheHitRate:   latestCacheHitRate,
+		LatestRPM:            float64(recentReq), // the trailing 60s span is exactly one minute
+		AvgRPM:               float64(windowReq) * 60 / float64(window),
+		ActiveSessions:       latestSessions,
+		Points:               points,
+		RPMPoints:            rpmPoints,
+		TotalTPMPoints:       totalTPMPoints,
+		NonCacheTPMPoints:    nonCacheTPMPoints,
+		CacheHitPoints:       cacheHitPoints,
+		Sessions:             sessions,
+		Models:               l.breakdownLocked(byStart, g, window, true),
+		Launchers:            l.breakdownLocked(byStart, g, window, false),
 	}
 	return rep
 }
@@ -344,8 +436,10 @@ func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateRepo
 // scopes and returns deterministic rows.
 func (l *LiveRate) breakdownLocked(byStart map[int64]*liveBucket, g grid, window int, models bool) []proto.LiveRateBreakdown {
 	type acc struct {
-		out int64
-		req int
+		out      int64
+		total    int64
+		nonCache int64
+		req      int
 	}
 	rows := map[string]*acc{}
 	for i := 0; i < g.n; i++ {
@@ -365,13 +459,25 @@ func (l *LiveRate) breakdownLocked(byStart map[int64]*liveBucket, g grid, window
 				rows[name] = a
 			}
 			a.out += s.Out
+			a.total += s.In + s.CacheWrite + s.CacheRead + s.Out
+			a.nonCache += s.In + s.CacheWrite + s.Out
 			a.req += s.Req
 		}
 	}
 	out := make([]proto.LiveRateBreakdown, 0, len(rows))
 	for name, a := range rows {
-		out = append(out, proto.LiveRateBreakdown{Name: name, Output: a.out, Requests: a.req,
-			TPS: float64(a.out) / float64(window), RPM: float64(a.req) * 60 / float64(window)})
+		out = append(out, proto.LiveRateBreakdown{
+			Name:                 name,
+			Output:               a.out,
+			TotalTokensSupported: true,
+			TotalTokens:          a.total,
+			NonCacheTokens:       a.nonCache,
+			Requests:             a.req,
+			TPS:                  float64(a.out) / float64(window),
+			RPM:                  float64(a.req) * 60 / float64(window),
+			TotalTPM:             float64(a.total) * 60 / float64(window),
+			NonCacheTPM:          float64(a.nonCache) * 60 / float64(window),
+		})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Output != out[j].Output {

@@ -173,7 +173,7 @@ func (s *Service) quietSession(mid, sid string) bool {
 
 func (s *Service) pendingInteractionsForSession(machine, session string) []proto.Interaction {
 	var raw []proto.Interaction
-	for _, v := range s.fleet.sessionCardViews(session) {
+	for _, v := range s.fleet.cards.ViewsOf(session) {
 		if v.Claimed() || v.GraceEnded() || v.Expired() || v.Routed() || v.MachineID() != machine {
 			continue
 		}

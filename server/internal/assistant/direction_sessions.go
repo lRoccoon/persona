@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -247,7 +248,7 @@ func (s *Service) fileDirectionSessionInput(ctx context.Context, in fileDirectio
 			}, nil
 		}
 		if *in.Target != "" {
-			rec, known, ok := s.directionSnapshot(ctx, *in.Target)
+			rec, known, ok := s.directions().Snapshot(ctx, *in.Target)
 			if !ok {
 				return directionFilingResult{}, &directionRefusal{
 					status: http.StatusServiceUnavailable, code: "direction_unavailable", err: errDirectionUnavailable,
@@ -315,7 +316,7 @@ func (s *Service) directionFilingExtensionGuard(ctx context.Context, machine, si
 		return &directionRefusal{status: http.StatusServiceUnavailable, code: "direction_unavailable", err: errDirectionUnavailable}
 	}
 	if entry, ok := s.directionEntries(records)[[2]string{machine, sid}]; ok && entry.live() && entry.Direction != "" {
-		rec, known, ok := s.directionSnapshot(ctx, entry.Direction)
+		rec, known, ok := s.directions().Snapshot(ctx, entry.Direction)
 		if !ok {
 			return &directionRefusal{status: http.StatusServiceUnavailable, code: "direction_unavailable", err: errDirectionUnavailable}
 		}
@@ -329,11 +330,11 @@ func (s *Service) directionFilingExtensionGuard(ctx context.Context, machine, si
 // directionHiddenFromExtension reports whether direction id is in a space hidden from extensions (or, for a
 // conversation-backed direction, whether its space cannot be determined). Outside directions without a hidden coding
 // Agent live in the default space and remain visible.
-func (s *Service) directionHiddenFromExtension(ctx context.Context, id string, record direction, known bool) bool {
+func (s *Service) directionHiddenFromExtension(ctx context.Context, id string, record directionowner.Direction, known bool) bool {
 	return s.directionHidden(ctx, id, record, known, func(sp string) bool { return s.trackPolicy(ctx, sp).HidesFromExtensions() })
 }
 
-func (s *Service) directionHidden(ctx context.Context, id string, record direction, known bool, blocked func(string) bool) bool {
+func (s *Service) directionHidden(ctx context.Context, id string, record directionowner.Direction, known bool, blocked func(string) bool) bool {
 	if known && record.Outside != nil {
 		if record.Outside.MachineID != "" && record.Outside.SessionID != "" {
 			if sp := s.notedSpaces(ctx, []string{record.Outside.SessionID})[record.Outside.SessionID]; sp != "" && blocked(sp) {
@@ -510,40 +511,19 @@ func (s *Service) directionSpecialSessions(ctx context.Context, cfg Settings) (m
 			knownDirections[id] = true
 		}
 	}
-	b := &s.directions
-	b.mu.Lock()
-	if !s.directionsLocked(ctx) {
-		b.mu.Unlock()
+	records, loaded := s.directions().All(ctx)
+	if !loaded {
 		return nil, nil, errors.New("directions could not be read")
 	}
-	for id, d := range b.m {
-		if d == nil {
-			continue
-		}
+	for id, d := range records {
 		keys = append(keys, [2]string{cmp.Or(d.MachineID, cfg.MachineID), id})
 		knownDirections[id] = true
 	}
-	b.mu.Unlock()
 	out := make(map[[2]string]bool, len(keys))
 	for _, k := range keys { // a direction recorded on a computer id another one absorbed since is that one's
 		out[[2]string{s.canonical(k[0]), k[1]}] = true
 	}
 	return out, knownDirections, nil
-}
-
-// directionSnapshot returns a copy of one direction record. A current leader without its first sync has no record yet.
-func (s *Service) directionSnapshot(ctx context.Context, id string) (direction, bool, bool) {
-	b := &s.directions
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.directionsLocked(ctx) {
-		return direction{}, false, false
-	}
-	d, ok := b.m[id]
-	if !ok || d == nil {
-		return direction{}, false, true
-	}
-	return *d, true, true
 }
 
 // openSupervisedTask: a task placement rule 1 holds an Agent to (#11391): not done or cancelled (a failed start still

@@ -239,3 +239,105 @@ func TestSuperviseClaimedDirectionTasksFiltersEligibility(t *testing.T) {
 		t.Fatalf("unsupported runtime supervised=%v watched=%v, want empty", supervised, watched)
 	}
 }
+
+func TestClaimPromotedDirectionTodosSyncsWritersOnlyOnLivePromotion(t *testing.T) {
+	t0 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	var events []string
+	var rows []tododir.ClaimCandidate
+	var written []string
+
+	ops := convpins.NewDirectionTodoOps(
+		func(context.Context) error { events = append(events, "load"); return nil },
+		func(context.Context, string) bool { return true },
+		func() []tododir.ClaimCandidate { events = append(events, "candidates"); return rows },
+		func(string) []string { return nil },
+		func(string, string) bool { return false },
+		func(_ context.Context, tid string, edit db.TodoEdit, check func() error) error {
+			if err := check(); err != nil {
+				return err
+			}
+			if edit.DirectionID != nil {
+				written = append(written, tid+"="+*edit.DirectionID)
+			}
+			return nil
+		},
+		func(string, ...any) {},
+	).WithSyncWriters(func() {
+		events = append(events, "sync")
+		rows = append(rows, tododir.NewClaimCandidate("t_inflight", "", "dir-a", "", "", "", t0, t0))
+	})
+
+	// Live promotion (loaded == false) drains in-flight writers before reading candidates so t_inflight is claimed.
+	if got := convpins.ClaimPromotedDirectionTodos(t.Context(), "dir-a", "dir-a", time.Time{}, time.Time{}, false, ops); got != 1 {
+		t.Fatalf("live promotion claimed = %d, want 1", got)
+	}
+	if len(events) < 3 || events[0] != "load" || events[1] != "sync" || events[2] != "candidates" {
+		t.Fatalf("live promotion order = %v, want [load sync candidates ...]", events)
+	}
+	if len(written) != 1 || written[0] != "t_inflight=dir-a" {
+		t.Fatalf("written = %v, want [t_inflight=dir-a]", written)
+	}
+
+	// Startup backfill (loaded == true) skips syncWriters.
+	events = nil
+	rows = nil
+	convpins.ClaimPromotedDirectionTodos(t.Context(), "dir-a", "dir-a", time.Time{}, t0.Add(time.Minute), true, ops)
+	for _, ev := range events {
+		if ev == "sync" {
+			t.Fatalf("loaded backfill should not invoke syncWriters: %v", events)
+		}
+	}
+}
+
+func TestPromoteAddedLeadersRecordsAndClaimsWithPriorEndedFence(t *testing.T) {
+	t0 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	priorEnd := t0.Add(30 * time.Minute)
+	rows := []tododir.ClaimCandidate{
+		tododir.NewClaimCandidate("t_pre_end", "", "dir-b", "", "", "", t0, t0),
+		tododir.NewClaimCandidate("t_post_end", "", "dir-b", "", "", "", priorEnd.Add(time.Minute), priorEnd.Add(time.Minute)),
+		tododir.NewClaimCandidate("t_dir_c", "", "dir-c", "", "", "", t0, t0),
+	}
+	var recorded, claimed []string
+	ops := convpins.NewDirectionTodoOps(
+		func(context.Context) error { return nil },
+		func(context.Context, string) bool { return true },
+		func() []tododir.ClaimCandidate { return rows },
+		func(string) []string { return nil },
+		func(string, string) bool { return false },
+		func(_ context.Context, tid string, edit db.TodoEdit, check func() error) error {
+			if err := check(); err != nil {
+				return err
+			}
+			if edit.DirectionID != nil {
+				claimed = append(claimed, tid+"="+*edit.DirectionID)
+			}
+			return nil
+		},
+		func(string, ...any) {},
+	)
+
+	convpins.PromoteAddedLeaders(
+		t.Context(),
+		[]string{"dir-a"},
+		[]string{"dir-a", "dir-b", "dir-c"},
+		map[string]time.Time{"dir-b": priorEnd},
+		func(_ context.Context, id string) (time.Time, error) {
+			recorded = append(recorded, id)
+			if id == "dir-b" {
+				// Simulate a racing directionsSync that already cleared EndedAt before record ran;
+				// priorEnded["dir-b"] must still fence out t_pre_end.
+				return time.Time{}, nil
+			}
+			return time.Time{}, nil
+		},
+		func(id string) string { return id },
+		ops,
+	)
+
+	if len(recorded) != 2 || recorded[0] != "dir-b" || recorded[1] != "dir-c" {
+		t.Fatalf("recorded = %v, want [dir-b dir-c]", recorded)
+	}
+	if len(claimed) != 2 || claimed[0] != "t_post_end=dir-b" || claimed[1] != "t_dir_c=dir-c" {
+		t.Fatalf("claimed = %v, want [t_post_end=dir-b t_dir_c=dir-c]", claimed)
+	}
+}

@@ -1,5 +1,6 @@
 // The direction tree (#4352, lib/direction-tree.ts) as the sidebar's 常驻 rows unfold it: task › agent › sub-agent in
 // lib/todo-tree.ts's nodes, with live session rows. (The Agents list's "By pinned" grouping drew it too, until #6662.)
+import { archivedNow } from "./agent-archive-state";
 import { sessionRowKey, sessionKey } from "./child-sessions";
 import type { DirectionAgent, DirectionTask, DirectionTaskState } from "./direction-tree";
 import { agentTreeState, type TreeAgent, type TreeState, type TreeTodo } from "./todo-tree";
@@ -30,7 +31,9 @@ export function directionAgentNodes(list: readonly DirectionAgent[] | undefined,
     const pair = sessionKey(a.machine_id, a.session_id);
     const mapKey = sessionRowKey(a.machine_id, a.session_id, "");
     const children = directionAgentNodes(a.children, sessions, placed, standIns);
-    const s = placed.has(pair) ? undefined : sessions.get(mapKey) ?? (standIns ? standIn(a) : undefined);
+    const live = sessions.get(mapKey);
+    const hidden = placed.has(pair) || (live ? Boolean(live.archived) : archivedNow(a.machine_id, a.session_id));
+    const s = hidden ? undefined : live ?? (standIns ? standIn(a) : undefined);
     if (!s) {
       out.push(...children);
       continue;

@@ -57,8 +57,8 @@ describe("first-screen code loaded on demand", () => {
     expect(read("../views/ConversationRowMenu.tsx")).toMatch(valueImport("ConversationMenuItems"));
   });
 
-  it("loads every Agent and connector mark as a file of its own", () => {
-    for (const file of ["../ui/AgentMark.tsx", "../ui/BrandMark.tsx"]) {
+  it("loads every Agent, connector, and model-provider mark as a file of its own", () => {
+    for (const file of ["../ui/AgentMark.tsx", "../ui/BrandMark.tsx", "../ui/ProviderBrandMark.tsx"]) {
       const marks = [...read(file).matchAll(/from\s+"\.\/brands\/[\w-]+\.svg(\?[\w-]+)?"/g)];
       expect(marks.length, file).toBeGreaterThan(0);
       expect(marks.filter((m) => m[1] !== "?no-inline").map((m) => m[0]), file).toEqual([]);

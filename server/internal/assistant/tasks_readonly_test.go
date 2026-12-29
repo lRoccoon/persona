@@ -403,10 +403,7 @@ func TestReadonlyPlanExitDoesNotSuppressOtherApprovals(t *testing.T) {
 					t.Fatalf("approval was suppressed: %+v", r)
 				default:
 				}
-				s.fleet.mu.Lock()
-				_, pending := s.fleet.interactions[ix.ID]
-				s.fleet.mu.Unlock()
-				if !pending {
+				if !s.fleet.cards.Has(ix.ID) {
 					t.Fatal("ordinary approval card was not registered")
 				}
 				approve := true
@@ -579,9 +576,7 @@ func testReusedWritableTaskKeepsApproval(t *testing.T, report bool) {
 						t.Fatalf("writable reused session was auto-resolved: %+v", r)
 					default:
 					}
-					s.fleet.mu.Lock()
-					defer s.fleet.mu.Unlock()
-					return s.fleet.interactions[ix.ID] != nil
+					return s.fleet.cards.Has(ix.ID)
 				})
 				approve := true
 				resolution := proto.Resolution{Approve: &approve}

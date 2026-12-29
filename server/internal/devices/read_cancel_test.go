@@ -95,3 +95,54 @@ func TestReadCallCancelPropagatesToNodeAndRejectsWrites(t *testing.T) {
 		t.Fatal("devices.read_call did not return after cancel")
 	}
 }
+
+func TestLauncherCheckCancelKeepsOrdinaryRouting(t *testing.T) {
+	const method = "launchers.check"
+	if devicewire.BusMethod(method).Name != devicewire.MethodCall || devicewire.IsReadCallMethod(method) {
+		t.Fatal("a launcher check can make a model request and must use the ordinary call route")
+	}
+	for _, tc := range []struct {
+		name      string
+		timeoutMS int64
+	}{{"cancel", 0}, {"deadline", 500}} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTestDevices(t)
+			n := &testNode{fileStarted: make(chan struct{}), fileCancelled: make(chan struct{})}
+			connectedMachine(t, d, "box", n)
+			params, _ := json.Marshal(devicewire.NodeCall{MachineID: "box", Method: method, TimeoutMS: tc.timeoutMS, Params: json.RawMessage(`{"name":"fixture"}`)})
+			if _, handled, err := d.Request(t.Context(), devicewire.MethodReadCall, params); !handled || err == nil {
+				t.Fatal("devices.read_call admitted a launcher check")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, _, err := d.Request(ctx, devicewire.MethodCall, params)
+				done <- err
+			}()
+			select {
+			case <-n.fileStarted:
+			case err := <-done:
+				t.Fatalf("check ended before reaching the node: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("node did not receive the check")
+			}
+			if tc.timeoutMS == 0 {
+				cancel()
+			}
+			select {
+			case <-n.fileCancelled:
+			case <-time.After(3 * time.Second):
+				t.Fatal("node did not observe cancellation")
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("cancelled check succeeded")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("manager did not stop waiting")
+			}
+		})
+	}
+}

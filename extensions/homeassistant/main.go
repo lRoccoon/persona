@@ -52,6 +52,7 @@ type Config struct {
 	InsecureTLS bool     `json:"insecure_tls,omitempty"`
 	Writable    []string `json:"writable_domains,omitempty"`
 	HiddenAreas []string `json:"hidden_areas,omitempty"`
+	StreamLinks []string `json:"camera_stream_links,omitempty"`
 	Watches     []string `json:"watches,omitempty"` // watch.go parseRule
 }
 
@@ -62,6 +63,7 @@ type app struct {
 	mu       sync.Mutex
 	ha       *ha
 	cfg      Config
+	streams  map[string]string
 	writable []string
 	cfgErr   error // what is wrong with the settings, for the status and the page
 	tz       *time.Location
@@ -226,6 +228,7 @@ func (a *app) configure(cfg Config, token string) {
 			}
 		}
 	}
+	links := parseStreamLinks(cfg.StreamLinks, a.logf)
 	cleanedTok := cleanToken(token)
 	a.haSecret.Store(&cleanedTok)
 	a.mu.Lock()
@@ -234,6 +237,7 @@ func (a *app) configure(cfg Config, token string) {
 	if prevHA != nil {
 		prevBase = prevHA.base
 	}
+	a.streams = links
 	a.cfg, a.writable, a.cfgErr = cfg, writable, err
 	if err != nil {
 		base = ""

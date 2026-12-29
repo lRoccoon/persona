@@ -563,11 +563,8 @@ func (s *Service) collectSupervisorBacklog(ctx context.Context, self, excludeTod
 		taskDir, taskProject = strings.TrimSpace(cur.DirectionID), strings.TrimSpace(cur.Project)
 	}
 	if seat, _ := s.activeSupervisor(ctx, self); taskProject == "" && seat.IsDirection() {
-		s.directions.mu.Lock()
-		if s.directionsLocked(ctx) && s.directions.m[self] != nil {
-			taskProject = strings.TrimSpace(s.directions.m[self].Project)
-		}
-		s.directions.mu.Unlock()
+		d, _, _ := s.directions().Snapshot(ctx, self)
+		taskProject = strings.TrimSpace(d.Project)
 	}
 	leaders := s.settings(ctx).Leaders
 	s.todos.mu.RLock()
@@ -734,7 +731,7 @@ func (s *Service) patrolWorkQueueLines(ctx context.Context, now time.Time) []str
 		if dir, sup := t.DirectionID, supervisorOf(t); dir != "" && dir != cfg.Main && slices.Contains(cfg.Leaders, dir) && sup != "" && sup != dir && !todoHasActiveAgent(t) {
 			to, seen := targets[dir]
 			if !seen {
-				d, known, loaded := s.directionSnapshot(ctx, dir)
+				d, known, loaded := s.directions().Snapshot(ctx, dir)
 				to = target{ok: loaded && !(known && (d.Outside != nil || d.EndedAt != nil)), name: cmp.Or(strings.TrimSpace(names[dir]), strings.TrimSpace(d.Name), short(dir))}
 				targets[dir] = to
 			}

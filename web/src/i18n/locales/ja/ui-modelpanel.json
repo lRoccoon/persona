@@ -110,5 +110,11 @@
   "restore_all_launchers": "非表示をすべて表示",
   "direct_api": "直接 API",
   "direct_api_badge": "API",
-  "not_logged_in": "未サインイン"
+  "not_logged_in": "未サインイン",
+  "empty_claude_missing_title": "Claude Code がインストールされていません",
+  "empty_claude_missing_body": "API キーでモデルプロバイダーを接続するか、このコンピューターに Claude Code をインストールしてください。",
+  "empty_no_channel_title": "利用可能なモデルがまだ設定されていません",
+  "empty_no_channel_body": "API キーでモデルプロバイダーを追加すると、ここからモデルを選んで切り替えられます。",
+  "configure_api_key": "モデルを設定（API キー）",
+  "install_claude_hint": "ローカルの Claude Code を使う場合は、ターミナルで curl -fsSL https://claude.ai/install.sh | bash を実行してください。"
 }

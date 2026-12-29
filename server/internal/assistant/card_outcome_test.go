@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -223,13 +225,11 @@ func TestEscalatedAnswerForTheUserIsNoDecision(t *testing.T) {
 	e := newRouteEnv(t, database, true)
 	ctx := context.Background()
 	escalate := func(id string) proto.Interaction {
-		e.s.fleet.mu.Lock()
-		if e.s.askUp.escalated == nil {
-			e.s.askUp.escalated = map[string]escalatedCard{}
-		}
-		e.s.askUp.escalated[id] = escalatedCard{todo: e.todo.ID, at: time.Now()}
-		e.s.fleet.mu.Unlock()
-		return askPermission(id, "worker-1")
+		ix := askPermission(id, "worker-1")
+		pendCard(e.s, cardbooktest.Card{Ix: ix})
+		e.s.fleet.cards.ReleaseToUser([]string{id}, nil, cardbook.NewEscalation(e.todo.ID, false, false, "", "", ""),
+			func(proto.Interaction) string { return "" }, time.Now())
+		return ix
 	}
 	yes := true
 	e.s.escalatedResolved(ctx, escalate("ixe1"), proto.Resolution{Allow: &yes, AnsweredBy: proto.AnsweredByAssistant}, "resolved")

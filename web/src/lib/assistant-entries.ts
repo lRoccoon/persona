@@ -543,7 +543,9 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
         }
       }
     } else if (!approvalElsewhere && (deliveryApproval || pipelineOwner || (hub ?? (waits || decision)))) {
-      if (!hiddenDecision) deciding.push({ item, rank: todoRank(todo, status), at: card.at });
+      if (!hiddenDecision || (recheckDecision(todo) && stepRows.has(todo.id))) {
+        deciding.push({ item, rank: todoRank(todo, status), at: card.at });
+      }
     } else if (excludeDirection) {
       // Display-only filter: omit tasks owned by resident directions from Main's non-Needs-you trays while keeping
       // their active Agents folded below so they never surface as standalone dock Agents.

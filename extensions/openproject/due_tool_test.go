@@ -782,3 +782,71 @@ type dueRoundTripFunc func(*http.Request) (*http.Response, error)
 func (fn dueRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return fn(r)
 }
+
+func TestDueToolProjectUnicodeLengthBoundary(t *testing.T) {
+	openprojectClearProxyEnv(t)
+	cjk171 := strings.Repeat("字", 171)               // 513 bytes, schema-valid 171 characters
+	cjk200 := strings.Repeat("字", 200)               // 600 bytes, schema-valid 200 characters
+	fourByte200 := strings.Repeat("\U0001F600", 200) // 800 bytes, schema-valid 200 characters
+	for _, value := range []string{cjk171, cjk200, fourByte200} {
+		if err := validDueProjectValue(value); err != nil {
+			t.Fatalf("schema-valid project of %d runes and %d bytes rejected: %v", utf8.RuneCountInString(value), len(value), err)
+		}
+		raw, err := json.Marshal(map[string]string{"project": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > maxDueArgsBytes {
+			t.Fatalf("request with %d runes is %d bytes, exceeds maxDueArgsBytes %d", utf8.RuneCountInString(value), len(raw), maxDueArgsBytes)
+		}
+		args, err := decodeDueArgs(raw)
+		if err != nil || args.project != value {
+			t.Fatalf("decodeDueArgs for %d runes: %v %+v", utf8.RuneCountInString(value), err, args)
+		}
+	}
+	for _, value := range []string{strings.Repeat("字", 201), strings.Repeat("\U0001F600", 201)} {
+		if err := validDueProjectValue(value); err == nil {
+			t.Fatalf("project of %d runes was accepted", utf8.RuneCountInString(value))
+		}
+		if _, err := decodeDueArgs([]byte(`{"project":` + strconv.Quote(value) + `}`)); err == nil {
+			t.Fatalf("decodeDueArgs accepted project of %d runes", utf8.RuneCountInString(value))
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		title  string
+		dueDay string
+	}{
+		{"171 rune CJK title", cjk171, dueTestDay(0)},
+		{"200 rune CJK title", cjk200, dueTestDay(0)},
+		{"200 rune four-byte Unicode title", fourByte200, dueTestDay(0)},
+	} {
+		item := dueTestItem(7, "Unicode project work package", "/api/v3/projects/7", tc.title, "New", tc.dueDay)
+		srv := newDueTestServer(t, map[int][]workPackage{1: {item}})
+		a := srv.app(dueTestNow())
+		raw, err := json.Marshal(map[string]string{"project": tc.title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := a.callTool(t.Context(), "openproject_due", raw)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !strings.Contains(out, "work packages scanned: 1 | pages scanned: 1 | has more pages: no | scoped work packages: 1 | overdue: 0 | due today: 1 | upcoming within 7 days: 1 | no due date: 0 | matched: 1 | showing: 1\n") {
+			t.Fatalf("%s scoped counts wrong:\n%s", tc.name, out)
+		}
+		if got := dueOutputIDs(out); strings.Join(got, ",") != "7" {
+			t.Fatalf("%s scoped ids = %v", tc.name, got)
+		}
+	}
+	srv := newDueTestServer(t, map[int][]workPackage{1: nil})
+	a := srv.app(dueTestNow())
+	raw, _ := json.Marshal(map[string]string{"project": strings.Repeat("字", 201)})
+	if _, err := a.callTool(t.Context(), "openproject_due", raw); err == nil {
+		t.Fatal("201 rune project title was accepted")
+	}
+	if got := srv.requestCount(); got != 0 {
+		t.Fatalf("201 rune project title reached the server %d times", got)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -55,9 +56,9 @@ func TestWorkOnTheListsIsTheReport(t *testing.T) {
 	if sess := listed(t, s, "mac", "s2"); sess.Work == nil || sess.Work.InteractionID != "" || sess.Work.Line != "等你选方案" {
 		t.Fatalf("no card: %+v", sess.Work)
 	}
-	putPending(s, &pending{ix: proto.Interaction{ID: "work_1", MachineID: "mac", SessionID: "s2", Kind: proto.IxQuestion,
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "work_1", MachineID: "mac", SessionID: "s2", Kind: proto.IxQuestion,
 		ToolName: assistantwire.WorkCardTool}})
-	putPending(s, &pending{ix: proto.Interaction{ID: "own", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion,
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "own", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion,
 		Questions: []proto.Question{{Question: "删掉这个分支吗？"}}}})
 	if sess := listed(t, s, "mac", "s2"); sess.State != proto.StateNeedsYou || sess.Work.InteractionID != "work_1" {
 		t.Fatalf("the card: %s %+v", sess.State, sess.Work)
@@ -261,7 +262,7 @@ func TestGoldenAssistantSnapshotWork(t *testing.T) {
 	})
 	setMutes(s, Pins{Sessions: []string{"server/ffffffff-6"}})
 	for _, sid := range []string{"eeeeeeee-5", "ffffffff-6"} {
-		putPending(s, &pending{ix: proto.Interaction{ID: "own-" + sid, MachineID: "server", SessionID: sid, Kind: proto.IxQuestion,
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "own-" + sid, MachineID: "server", SessionID: sid, Kind: proto.IxQuestion,
 			Questions: []proto.Question{{Question: "删掉这个分支吗？"}}}})
 	}
 	wake := time.Now().Add(5 * time.Minute).UTC()
@@ -304,7 +305,7 @@ func TestSnapshotNeedsYouIsTheState(t *testing.T) {
 	})
 	user := proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: "你说先不管", TurnAt: at}
 	s.fleetTakeSnapshot(Snapshot{Work: workReport(true, map[string]proto.WorkState{"aaaaaaaa-1": user, "bbbbbbbb-2": user})})
-	putPending(s, &pending{ix: proto.Interaction{ID: "own", MachineID: "mac", SessionID: "cccccccc-3", Kind: proto.IxQuestion,
+	pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "own", MachineID: "mac", SessionID: "cccccccc-3", Kind: proto.IxQuestion,
 		Questions: []proto.Question{{Question: "删掉这个分支吗？"}}}})
 
 	needs, unread, awaiting, waiting, _, _, _ := s.snapshotAgents(context.Background(), ft.f.devices, "")
@@ -341,7 +342,7 @@ func TestSnapshotLeavesMutedAgentsOut(t *testing.T) {
 	setMutes(s, Pins{Spaces: []string{"mac/side"}, Sessions: []string{"mac/bbbbbbbb-2", "mac/dddddddd-4"},
 		Allowed: []string{"mac/eeeeeeee-5"}})
 	for _, sid := range []string{"aaaaaaaa-1", "bbbbbbbb-2"} {
-		putPending(s, &pending{ix: proto.Interaction{ID: "ix-" + sid, MachineID: "mac", SessionID: sid, Kind: proto.IxQuestion,
+		pendCard(s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix-" + sid, MachineID: "mac", SessionID: sid, Kind: proto.IxQuestion,
 			Questions: []proto.Question{{Question: "删掉这个分支吗？"}}}})
 	}
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -66,12 +67,7 @@ func TestPreparedSettingsCardSurvivesRestartAndAppliesOnce(t *testing.T) {
 				t.Fatalf("waiting window before restart = %v, want ~24h", left)
 			}
 
-			// Stop the crashed manager's timers before advancing time and restarting.
-			ft.s.fleet.mu.Lock()
-			if p := ft.s.fleet.interactions[card.ID]; p != nil && p.prepared != nil {
-				stopPreparedTimersLocked(p.prepared)
-			}
-			ft.s.fleet.mu.Unlock()
+			ft.s.fleet.cards.TakeID(card.ID)
 
 			// Two hours pass while the manager is restarted: remaining TTL must stay ~22h
 			// (not reset to 24h), and the restored card must show the >1h drafted-age notice.
@@ -138,11 +134,7 @@ func TestPreparedSettingsCardExpiredWhileDownIsNotRestored(t *testing.T) {
 		elapse(76 * time.Second)
 		<-resCh
 
-		ft.s.fleet.mu.Lock()
-		if p := ft.s.fleet.interactions[card.ID]; p != nil && p.prepared != nil {
-			stopPreparedTimersLocked(p.prepared)
-		}
-		ft.s.fleet.mu.Unlock()
+		ft.s.fleet.cards.TakeID(card.ID)
 
 		// Advance past the 24h waiting window while manager is down.
 		elapse(24*time.Hour + time.Minute)
@@ -153,8 +145,8 @@ func TestPreparedSettingsCardExpiredWhileDownIsNotRestored(t *testing.T) {
 			t.Fatalf("expired card restored as pending: %+v", pending)
 		}
 		allow := true
-		if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); !errors.Is(err, errNotPending) {
-			t.Fatalf("resolve on expired card = %v, want errNotPending", err)
+		if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); !errors.Is(err, cardanswer.ErrNotPending) {
+			t.Fatalf("resolve on expired card = %v, want cardanswer.ErrNotPending", err)
 		}
 		if got := restarted.notes(context.Background()); got != "" {
 			t.Fatalf("expired card modified assistant.notes = %q", got)
@@ -189,27 +181,26 @@ func TestPreparedApprovalsRestartPostgres(t *testing.T) {
 					t.Fatalf("detach tool result = %+v, want WaitingText", res)
 				}
 
-				ft.s.fleet.mu.Lock()
-				liveCard := ft.s.fleet.interactions[card.ID]
-				deadline := liveCard.ix.ExpiresAt
-				stopPreparedTimersLocked(liveCard.prepared)
-				ft.s.fleet.mu.Unlock()
+				view, _ := ft.s.fleet.cards.View(card.ID)
+				liveCard := view.Ix()
+				deadline := liveCard.ExpiresAt
+				ft.s.fleet.cards.TakeID(card.ID)
 
 				switch scenario {
 				case "applying":
-					if err := ft.s.approvals.Applying(journalPort(ft.s), ctx, liveCard.ix); err != nil {
+					if err := ft.s.approvals.Applying(journalPort(ft.s), ctx, liveCard); err != nil {
 						t.Fatal(err)
 					}
 				case "executing":
 					// Simulate a crash right after the atomic DB claim (pending -> executing),
 					// before Apply finishes or writes a terminal outcome.
-					claimed, state, claimErr := database.ClaimPreparedApprovalExecution(ctx, card.ID, liveCard.ix.CreatedAt, time.Now().UTC())
+					claimed, state, claimErr := database.ClaimPreparedApprovalExecution(ctx, card.ID, liveCard.CreatedAt, time.Now().UTC())
 					if claimErr != nil || !claimed || state != db.PreparedApprovalExecuting {
 						t.Fatalf("ClaimPreparedApprovalExecution = (%v, %q, %v)", claimed, state, claimErr)
 					}
 				case "expired":
 					expired := time.Now().Add(-time.Second).UTC()
-					if err := database.UpdateInteractionDeadline(ctx, card.ID, liveCard.ix.CreatedAt, expired); err != nil {
+					if err := database.UpdateInteractionDeadline(ctx, card.ID, liveCard.CreatedAt, expired); err != nil {
 						t.Fatal(err)
 					}
 				case "stale":
@@ -260,7 +251,7 @@ func TestPreparedApprovalsRestartPostgres(t *testing.T) {
 				}
 
 				allow := scenario != "deny"
-				if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); (scenario == "stale") != errors.Is(err, errNotPending) || (scenario != "stale" && err != nil) {
+				if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); (scenario == "stale") != errors.Is(err, cardanswer.ErrNotPending) || (scenario != "stale" && err != nil) {
 					t.Fatalf("resolve after restart (%s) err = %v", scenario, err)
 				}
 				result := waitFakeApprovalResult(t, ft.f, card.ID)
@@ -379,9 +370,7 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 		if first.err != nil || !first.out.Clarifying || first.out.Text != approvalops.WaitingText {
 			t.Fatalf("after 75s = %+v, %v", first.out, first.err)
 		}
-		ft.s.fleet.mu.Lock()
-		stopPreparedTimersLocked(ft.s.fleet.interactions[ix.ID].prepared)
-		ft.s.fleet.mu.Unlock()
+		ft.s.fleet.cards.TakeID(ix.ID)
 
 		// Advance 3 hours and restart with a brand-new Service and extension instance.
 		elapse(3 * time.Hour)
@@ -447,9 +436,11 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 			ExpiresAt:     time.Now().Add(15 * time.Minute).UTC(),
 		}
 		done := make(chan struct{})
+		call, stop := context.WithCancel(context.Background())
+		defer stop()
 		go func() {
 			defer close(done)
-			_, _ = ft.s.AskPreparedCard(context.Background(), ix, approvalops.Operation{
+			_, _ = ft.s.AskPreparedCard(call, ix, approvalops.Operation{
 				Durable: &d,
 				Apply: func(context.Context, proto.Resolution) (string, error) {
 					return "never called", nil
@@ -463,11 +454,8 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 		if err != nil || !claimed || state != db.PreparedApprovalExecuting {
 			t.Fatalf("claim = (%v, %q, %v)", claimed, state, err)
 		}
-		ft.s.fleet.mu.Lock()
-		crashed := ft.s.fleet.interactions[live.ID].prepared
-		stopPreparedTimersLocked(crashed)
-		close(crashed.Release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
-		ft.s.fleet.mu.Unlock()
+		ft.s.fleet.cards.TakeID(live.ID)
+		stop() // let the crashed process's goroutine go inside the synctest bubble without mutating the store
 		<-done
 
 		st := &restoreMem{fleetMem: ft.st}
@@ -522,9 +510,11 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 			ExpiresAt:     created.Add(15 * time.Minute),
 		}
 		done := make(chan struct{})
+		call, stop := context.WithCancel(context.Background())
+		defer stop()
 		go func() {
 			defer close(done)
-			_, _ = ft.s.AskPreparedCard(context.Background(), ix, approvalops.Operation{
+			_, _ = ft.s.AskPreparedCard(call, ix, approvalops.Operation{
 				Durable: &d,
 				Apply: func(context.Context, proto.Resolution) (string, error) {
 					return "old", nil
@@ -535,11 +525,8 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 
 		// Crash 10 seconds in (before the 75s detach timer fires).
 		elapse(10 * time.Second)
-		ft.s.fleet.mu.Lock()
-		crashed := ft.s.fleet.interactions[ix.ID].prepared
-		stopPreparedTimersLocked(crashed)
-		close(crashed.Release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
-		ft.s.fleet.mu.Unlock()
+		ft.s.fleet.cards.TakeID(ix.ID)
+		stop() // let the crashed process's goroutine go inside the synctest bubble without mutating the store
 		<-done
 
 		st := &restoreMem{fleetMem: ft.st}

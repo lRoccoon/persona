@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -30,7 +31,7 @@ func TestCardWakeOwnerAnswerRetriesThenNeedsYou(t *testing.T) {
 	if err := e.s.askLaterEnded(ctx, q, proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "feat/x"}}); err != nil {
 		t.Fatal(err)
 	}
-	first := e.noticeWith("conv1", "feat/x")
+	first := e.noticeIn("conv1", "feat/x")
 	firstID := prompts.RelayMessageID(first)
 	if firstID == "" {
 		t.Fatal("owner answer sent without turn identity")
@@ -40,7 +41,7 @@ func TestCardWakeOwnerAnswerRetriesThenNeedsYou(t *testing.T) {
 	placeholder := proto.Item{Role: "assistant", Kind: proto.KindText, Text: "No response requested."}
 	e.f.setItems(cardWakeInput(first), placeholder)
 	e.s.assistantTurnSettled(ctx, "server", "conv1")
-	retry := e.noticeWith("conv1", "previous turn left this card unhandled")
+	retry := e.noticeIn("conv1", "previous turn left this card unhandled")
 	if !strings.Contains(retry, "feat/x") || prompts.RelayMessageID(retry) != firstID+"-retry" {
 		t.Fatalf("retry lost the answer or its distinct delivery ID: %s", retry)
 	}
@@ -107,7 +108,7 @@ func TestCardWakeOwnerAnswerTextConfirmationDoesNotRetryOrEscalate(t *testing.T)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			first := e.noticeWith("lead1", "Don't add")
+			first := e.noticeIn("lead1", "Don't add")
 			firstID := prompts.RelayMessageID(first)
 			if firstID == "" {
 				t.Fatal("owner answer sent without turn identity")
@@ -167,7 +168,7 @@ func TestCardWakeOwnerAnswerNoOutputRetriesAndEscalatesWithContext(t *testing.T)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	first := e.noticeWith("lead1", "Add it")
+	first := e.noticeIn("lead1", "Add it")
 	firstID := prompts.RelayMessageID(first)
 	if firstID == "" {
 		t.Fatal("owner answer sent without turn identity")
@@ -184,7 +185,7 @@ func TestCardWakeOwnerAnswerNoOutputRetriesAndEscalatesWithContext(t *testing.T)
 	}
 	e.f.setItems(cardWakeInput(first))
 	e.s.recoverCardWakes(ctx, "server", silentSess)
-	retry := e.noticeWith("lead1", "previous turn left this card unhandled")
+	retry := e.noticeIn("lead1", "previous turn left this card unhandled")
 	if !strings.Contains(retry, "Add it") || prompts.RelayMessageID(retry) != firstID+"-retry" {
 		t.Fatalf("retry lost the answer or its distinct delivery ID: %s", retry)
 	}
@@ -228,19 +229,16 @@ func (e *routeEnv) leaveCardUnhandled(ix proto.Interaction, to, want string) str
 		answerOf(e.t, done)
 	})
 	settle := func(items ...proto.Item) {
-		// The fake records a send before the relay retires its queue head.
-		// Recovery skips a conversation with queued input.
-		waitFor(e.t, to+" card relay to drain", func() bool { return e.s.queuedFor(to) == 0 })
 		e.f.setItems(items...)
 		e.s.assistantTurnSettled(e.t.Context(), "server", to)
 	}
-	first := e.noticeWith(to, want)
+	first := e.noticeIn(to, want)
 	if prompts.RelayMessageID(first) == "" {
 		e.t.Fatal("forwarded card sent without turn identity")
 	}
 	placeholder := proto.Item{Role: "assistant", Kind: proto.KindText, Text: "No response requested."}
 	settle(cardWakeInput(first), placeholder)
-	retry := e.noticeWith(to, "previous turn left this card unhandled")
+	retry := e.noticeIn(to, "previous turn left this card unhandled")
 	settle(cardWakeInput(first), placeholder, cardWakeInput(retry), placeholder)
 	return retry
 }
@@ -256,10 +254,8 @@ func TestCardWakeSupervisorRetriesThenReleasesPendingCard(t *testing.T) {
 			}
 			e.leaveCardUnhandled(ix, "conv1", "interaction_id="+ix.ID)
 			waitFor(t, "original card visible and answerable", func() bool {
-				e.s.fleet.mu.Lock()
-				defer e.s.fleet.mu.Unlock()
-				p := e.s.fleet.interactions[ix.ID]
-				return p != nil && p.route == nil && p.told && !p.ix.Delegating
+				v, ok := e.s.fleet.cards.View(ix.ID)
+				return ok && !v.Routed() && v.Told() && !v.Ix().Delegating
 			})
 			if e.pushesOf(ix.ID) != 0 || e.lastShown(ix.ID).Delegating {
 				t.Fatal("the original card must be answerable in the app without an external push")
@@ -278,7 +274,7 @@ func TestCardWakeOnlyUsesItsOwnTurnAndSkipsPossibleActions(t *testing.T) {
 	if err := e.s.deliverRelay(ctx, "server", "conv1", original); err != nil {
 		t.Fatal(err)
 	}
-	first := e.noticeWith("conv1", "owner chose A")
+	first := e.noticeIn("conv1", "owner chose A")
 	owner := cardWakeInput(first)
 	owner.ClientMsgID = "owner-paste"
 	e.f.setItems(owner, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "No response requested."})
@@ -312,13 +308,9 @@ func TestCardWakeSupervisionDigestEscalatesToNextRung(t *testing.T) {
 		t.Fatal("retry did not reissue the exact pending card")
 	}
 	e.noticeWith("conv1", ix.ID)
-	e.s.fleet.mu.Lock()
-	p := e.s.fleet.interactions[ix.ID]
-	if p == nil || p.route == nil || !p.route.IsRung("conv1") || p.told {
-		e.s.fleet.mu.Unlock()
+	if v, ok := e.s.fleet.cards.View(ix.ID); !ok || cardbooktest.RungOf(&e.s.fleet.cards, ix.ID) != "conv1" || v.Told() {
 		t.Fatal("the card did not advance to the next reviewer")
 	}
-	e.s.fleet.mu.Unlock()
 }
 
 func TestCardWakeResolvedCardDoesNotRetry(t *testing.T) {
@@ -326,7 +318,7 @@ func TestCardWakeResolvedCardDoesNotRetry(t *testing.T) {
 	ctx := context.Background()
 	ix := askPermission("ix_handled_reviewer", "standalone-agent")
 	done := e.raise(ix)
-	first := e.noticeWith("conv1", "interaction_id="+ix.ID)
+	first := e.noticeIn("conv1", "interaction_id="+ix.ID)
 	deny := false
 	if err := e.s.resolve(ix.ID, proto.Resolution{Allow: &deny}); err != nil {
 		t.Fatal(err)

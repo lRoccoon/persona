@@ -245,15 +245,42 @@ func TestAudioSocketFallsBackWithoutExtension(t *testing.T) {
 	}
 }
 
-// Without a module runtime nobody can tell who owns an upload, so it is refused; the module's other writes go on.
-func TestRecordingUploadRejectedWithoutModuleRuntime(t *testing.T) {
-	fx := newAPIRouteFixture(t, `[{"id":"recordings-write","prefix":"recordings","routes":["PUT /{id}","PUT /{id}/title"]}]`)
-	fx.hp.id = recordingExtensionID
-	for path, want := range map[string]int{"rec-1": http.StatusServiceUnavailable, "rec-1/title": http.StatusOK} {
-		w := httptest.NewRecorder()
-		fx.h.ServeHTTP(w, recordingAPIRequest(http.MethodPut, "/api/v1/recordings/"+path, roleFull))
-		if w.Code != want {
-			t.Errorf("PUT %s: status=%d body=%s, want %d", path, w.Code, w.Body.String(), want)
+// countingRuntime is a module runtime that serves no extension: it notes who asked and goes on.
+type countingRuntime struct {
+	RuntimeSeams
+	asked []string
+}
+
+func (c *countingRuntime) ServeExtension(_ http.ResponseWriter, r *http.Request, id string, _ host.Caller, next func(*http.Request)) {
+	c.asked = append(c.asked, id)
+	next(r)
+}
+
+// Every request for an extension, and every one no extension serves, passes the module runtime once; without a runtime
+// all of them go on as before.
+func TestEveryAPIRequestEntersTheModuleRuntime(t *testing.T) {
+	for _, runtime := range []*countingRuntime{{}, nil} {
+		fx := newAPIRouteFixture(t, `[{"id":"r","prefix":"recordings","routes":["PUT /{id}","GET /{id}/audio"]}]`)
+		if runtime != nil {
+			fx.h.opts.Runtime = runtime
+		}
+		for _, tc := range []struct{ route, body, id string }{
+			{"PUT /api/v1/recordings/r1", "extension PUT", "recording-api"},
+			{"GET /api/v1/recordings/r1/audio", "extension GET", "recording-api"},
+			{"PUT /api/v1/recordings/r1/title", "core PUT", ""},
+		} {
+			method, path, _ := strings.Cut(tc.route, " ")
+			w := httptest.NewRecorder()
+			fx.h.ServeHTTP(w, recordingAPIRequest(method, path, roleFull))
+			if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), tc.body) {
+				t.Errorf("%s: %d %q, want %q", tc.route, w.Code, w.Body.String(), tc.body)
+			}
+			if runtime != nil && !slices.Equal(runtime.asked, []string{tc.id}) {
+				t.Errorf("%s: the runtime was asked for %q, want %q once", tc.route, runtime.asked, tc.id)
+			}
+			if runtime != nil {
+				runtime.asked = nil
+			}
 		}
 	}
 }
@@ -264,9 +291,16 @@ func (recordingHostPorts) HostSessionPort() any {
 	return meetingsessionapp.NewPortAdapter(meetingsessionapp.NewService(nil), nil)
 }
 
-type liveRun struct{ testRuntimeInstances }
+// liveRun is the manager with extension id's first run up.
+type liveRun struct{ *Manager }
 
-func (liveRun) InstanceGeneration(string) uint64 { return 1 }
+type liveInstance struct{ host.Instance }
+
+type liveProgram struct{ host.Program }
+
+func (l liveRun) Instance(id string) host.Instance { return liveInstance{l.Manager.Instance(id)} }
+func (liveInstance) Program() host.Program         { return liveProgram{} }
+func (liveProgram) Generation() uint64             { return 1 }
 
 type handoffGrants struct{ ref string }
 
@@ -280,17 +314,21 @@ func (*handoffGrants) ConsumeOwnerActionGrant(context.Context, string, string, s
 	return db.RecordingOwnerActionClaim{}, nil
 }
 
-// serveRecordingHost puts the real recording runtime, with one live run, and the manager's own proxy in front of the
+// serveRecordingHost puts the real recording runtime, with one open run, and the manager's own proxy in front of the
 // fixture's upstream. It returns the run's token.
 func (fx *apiRouteFixture) serveRecordingHost(t *testing.T, grants *handoffGrants) string {
 	t.Helper()
-	svc := recordinghost.New(fx.hp.id, fx.h.cfg.dir, recordinghost.WithInstances(liveRun{testRuntimeInstances{h: fx.h}}),
+	writer := meetingbook.NewRecordingRuntime(true, meetingbook.WriterCandidate, nil)
+	svc := recordinghost.New(fx.hp.id, fx.h.cfg.dir, recordinghost.WithInstances(liveRun{fx.h}), recordinghost.WithWriter(writer),
 		recordinghost.WithOwnerActions(grants), recordinghost.WithProvider(func() recordinghost.HostPorts { return recordingHostPorts{} }))
 	svc.Start()
 	t.Cleanup(svc.Close)
 	var spec host.Spec
 	svc.BindRun(fx.hp.id, &spec)
-	token := tokenFromEnv(spec.StartEnv(), "PERSONA_RECORDING_CAPTURE_TOKEN")
+	env := spec.StartEnv()
+	run := tokenFromEnv(env, "PERSONA_RECORDING_C5D_RUN_ID")
+	writer.BindCandidateRun(run, 1)
+	writer.SetCandidateReady(run, 1, true)
 	fx.h.opts.Runtime = svc
 	fx.hp.setProxy(fx.hp.id)
 	upstream := strings.TrimPrefix(fx.upstream.URL, "http://")
@@ -298,7 +336,7 @@ func (fx *apiRouteFixture) serveRecordingHost(t *testing.T, grants *handoffGrant
 		r.URL.Host = upstream
 		return http.DefaultTransport.RoundTrip(r)
 	})
-	return token
+	return tokenFromEnv(env, "PERSONA_RECORDING_CAPTURE_TOKEN")
 }
 
 // The one-time ref of a handoff is made by the host after the caller's own X-Persona-* headers are gone, and reaches the
@@ -338,30 +376,5 @@ func TestRecordingCredentialsReachTheExtensionOnlyFromTheHost(t *testing.T) {
 				t.Errorf("Authorization = %q, want the run's token", auth)
 			}
 		})
-	}
-}
-
-// entryWithoutAdmission is a runtime entry that goes on without asking for admission.
-type entryWithoutAdmission struct{ RuntimeSeams }
-
-func (entryWithoutAdmission) ServeExtension(_ http.ResponseWriter, r *http.Request, _ string, _ host.Caller, _ host.Admission, next func(*http.Request)) {
-	next(r)
-}
-
-// A selected writer that is not ready refuses every way in, whatever the runtime entry does.
-func TestRecordingWriterNotReadyRefusesEveryRequest(t *testing.T) {
-	fx := newAPIRouteFixture(t, `[{"id":"r","prefix":"recordings","routes":["PUT /{id}","PUT /{id}/title","GET /{id}/audio"]}]`)
-	fx.hp.id = recordingExtensionID
-	fx.serveRecordingHost(t, nil)
-	fx.h.opts.RecordingRuntime = meetingbook.NewRecordingRuntime(true, meetingbook.WriterCandidate, nil)
-	for _, entry := range []RuntimeSeams{fx.h.opts.Runtime, entryWithoutAdmission{}, nil} {
-		fx.h.opts.Runtime = entry
-		for path, method := range map[string]string{"r1": http.MethodPut, "r1/title": http.MethodPut, "r1/audio": http.MethodGet} {
-			w := httptest.NewRecorder()
-			fx.h.ServeHTTP(w, recordingAPIRequest(method, "/api/v1/recordings/"+path, roleFull))
-			if w.Code != http.StatusServiceUnavailable || fx.hits.Load() != 0 {
-				t.Errorf("%T %s %s: status %d, extension hits %d, want 503 and none", entry, method, path, w.Code, fx.hits.Load())
-			}
-		}
 	}
 }

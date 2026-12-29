@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -65,8 +66,7 @@ func TestStandingAuthorizationCards(t *testing.T) {
 				ix.Questions[0].Options = []proto.QuestionOption{{Label: "Continue"}, {Label: "Not now"}}
 				ix.ToolInput, _ = json.Marshal(map[string]any{"questions": ix.Questions})
 			}
-			p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-			putPending(e.s, p)
+			p := pendCard(e.s, cardbooktest.Card{Ix: ix})
 			e.s.record(ix)
 			e.s.announce(ix)
 			record, err := database.InteractionRecord(t.Context(), ix.ID)
@@ -74,16 +74,15 @@ func TestStandingAuthorizationCards(t *testing.T) {
 				t.Fatal(err)
 			}
 			if test.approved {
-				select {
-				case answer := <-p.done:
-					if answer.AnsweredBy != proto.AnsweredByAssistant || !strings.Contains(answer.Reason, grant.ID) || !strings.Contains(answer.Reason, grant.Quote) {
-						t.Fatalf("answer lacks authority: %+v", answer)
-					}
-					if ix.Kind == proto.IxPlan && (answer.Approve == nil || !*answer.Approve || answer.Mode != "default") {
-						t.Fatal("plan not approved")
-					}
-				default:
+				answer, heard := cardbooktest.Heard(t, &e.s.fleet.cards, p)
+				if !heard {
 					t.Fatal("hook did not receive automatic answer")
+				}
+				if answer.AnsweredBy != proto.AnsweredByAssistant || !strings.Contains(answer.Reason, grant.ID) || !strings.Contains(answer.Reason, grant.Quote) {
+					t.Fatalf("answer lacks authority: %+v", answer)
+				}
+				if ix.Kind == proto.IxPlan && (answer.Approve == nil || !*answer.Approve || answer.Mode != "default") {
+					t.Fatal("plan not approved")
 				}
 				if record.Status != "resolved" || record.Resolution == nil {
 					t.Fatalf("outcome: %+v", record)
@@ -163,11 +162,11 @@ func TestStandingAuthorizationFailureAndRevocation(t *testing.T) {
 			if test == "no_task" {
 				ix.SessionID = "unlinked"
 			}
-			p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
+			card := cardbooktest.Card{Ix: ix}
 			if test == "local_card" {
-				p.local = func(context.Context, proto.Resolution) error { t.Fatal("local side effect"); return nil }
+				card.Local = func(context.Context, proto.Resolution) error { t.Fatal("local side effect"); return nil }
 			}
-			putPending(e.s, p)
+			p := pendCard(e.s, card)
 			e.s.record(ix)
 			if e.s.approveStandingInteraction(ix) {
 				t.Fatal("unsafe or failed answer approved")
@@ -176,13 +175,11 @@ func TestStandingAuthorizationFailureAndRevocation(t *testing.T) {
 			if test == "task_decision_limit" {
 				expectedDecisions = 1
 			}
-			if p.claimed || len(decisionsOf(t, database, e.todo.ID)) != expectedDecisions {
+			if !e.s.fleet.cards.IsCurrent(p) || cardbooktest.Claimed(&e.s.fleet.cards, ix.ID) || len(decisionsOf(t, database, e.todo.ID)) != expectedDecisions {
 				t.Fatal("failure left claimed card or decision")
 			}
-			select {
-			case <-p.done:
+			if _, heard := cardbooktest.Heard(t, &e.s.fleet.cards, p); heard {
 				t.Fatal("failed approval reached hook")
-			default:
 			}
 		})
 	}
@@ -245,13 +242,12 @@ func TestStandingAuthorizationConcurrentTaskDecision(t *testing.T) {
 	})
 	ix := askQuestion("concurrent-stop", "worker-1")
 	ix.Questions[0] = proto.Question{Question: "Merge?"}
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	putPending(e.s, p)
+	p := pendCard(e.s, cardbooktest.Card{Ix: ix})
 	e.s.record(ix)
 	if e.s.approveStandingInteraction(ix) {
 		t.Fatal("condition read raced past the user's task decision")
 	}
-	if p.claimed {
+	if !e.s.fleet.cards.IsCurrent(p) || cardbooktest.Claimed(&e.s.fleet.cards, ix.ID) {
 		t.Fatal("failed answer kept the card claimed")
 	}
 	record, err := database.InteractionRecord(t.Context(), ix.ID)
@@ -278,10 +274,9 @@ func TestStandingAuthorizationAuditTransactionRollsBack(t *testing.T) {
  CREATE TRIGGER reject_standing_decision BEFORE INSERT ON todo_decisions FOR EACH ROW EXECUTE FUNCTION reject_standing_decision()`)
 	ix := askQuestion("rollback-answer", "worker-1")
 	ix.Questions[0] = proto.Question{Question: "Merge?"}
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	putPending(e.s, p)
+	p := pendCard(e.s, cardbooktest.Card{Ix: ix})
 	e.s.record(ix)
-	if e.s.approveStandingInteraction(ix) || p.claimed {
+	if e.s.approveStandingInteraction(ix) || !e.s.fleet.cards.IsCurrent(p) || cardbooktest.Claimed(&e.s.fleet.cards, ix.ID) {
 		t.Fatal("failed audit was approved")
 	}
 	record, err := database.InteractionRecord(t.Context(), ix.ID)

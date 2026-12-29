@@ -286,14 +286,14 @@ func TestEvaluateUntilGuardAndNilObservationEdges(t *testing.T) {
 	}
 
 	off := false
-	if _, ok := Evaluate(Settings{WatchStallGuard: &off}, parkAt, until, watch, nil, now); ok {
+	if _, ok := Evaluate(Settings{stored{WatchStallGuard: &off}}, parkAt, until, watch, nil, now); ok {
 		t.Fatal("guard off must suppress every rule")
 	}
 	disabled := db.ParkWatchCondition{MaxWaitS: -1, StallAfterS: -1}
 	if _, ok := Evaluate(cfg, parkAt, until, disabled, nil, parkAt.Add(100*time.Hour)); ok {
 		t.Fatal("per-watch disabled bounds must stay silent")
 	}
-	if _, ok := Evaluate(Settings{WatchMaxWaitMinutes: intPtr(0), WatchStallAfterMinutes: intPtr(0)}, parkAt, until, db.ParkWatchCondition{}, nil, parkAt.Add(100*time.Hour)); ok {
+	if _, ok := Evaluate(Settings{stored{WatchMaxWaitMinutes: intPtr(0), WatchStallAfterMinutes: intPtr(0)}}, parkAt, until, db.ParkWatchCondition{}, nil, parkAt.Add(100*time.Hour)); ok {
 		t.Fatal("setting zero defaults must disable both detectors")
 	}
 }

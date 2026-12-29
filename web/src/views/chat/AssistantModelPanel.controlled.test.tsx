@@ -1427,4 +1427,40 @@ describe("AssistantModelPanel default fallback compatibility", () => {
     expect(host.querySelector('[data-pick-strip="own"] button')).toBeNull();
     expectNoDefaultSingletons();
   });
+
+  it("suppresses live empty-channel validation and passes claude_missing errorCode to ModelPanel", async () => {
+    const emptyExec: ExecutionCatalog = {
+      runtimes: [{ runtime: "claude" }],
+      channels: [],
+      machines: [{ machine: "example-machine", online: true, known: true, runtimes: [], channels: [] }],
+      verdicts: [],
+    };
+    const emptyLaunchers: AssistantLaunchers = {
+      launchers: [],
+      def: { provider: "claude" },
+      unavailable: [],
+    };
+    await mount({
+      chat: makeChat({ session: undefined, isMain: true }),
+      launchersInfo: emptyLaunchers,
+      getModelList: () => ({ error: "这台电脑上还没装 Claude Code。", errorCode: "claude_missing" }),
+      setup: { provider: "claude", source: "default" },
+      canSwitch: false,
+      typed: false,
+      startServiceTier: false,
+      supervisionRequired: false,
+      quotas: {},
+      execution: emptyExec,
+    });
+    await flush();
+
+    const claudeProvider = mocks.panelProps!.providers.find((p) => p.id === "claude");
+    expect(claudeProvider?.errorCode).toBe("claude_missing");
+    act(() => {
+      mocks.panelProps!.onInspect?.({ provider: "claude", model: "" }, "routes", null);
+    });
+    await flush();
+    expect(mocks.panelProps!.routeNote).toBeUndefined();
+    expect(mocks.api).not.toHaveBeenCalledWith("/execution/validate", expect.anything());
+  });
 });

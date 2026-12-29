@@ -13,7 +13,8 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
-	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -410,7 +411,7 @@ func TestClarifyFailureDoesNotDetachAndClarifySuccessDetachesSiblingCard(t *test
 		ft.f.mu.Lock()
 		ft.f.failSendOnce = map[string]error{"mac/s1": errors.New("synthetic send refusal")}
 		ft.f.mu.Unlock()
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), primaryIx.ID, "Why?", "clarify-fail-1", nil, nil); err == nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), primaryIx.ID, "Why?", "clarify-fail-1", nil, nil); err == nil {
 			t.Fatal("expected clarify to fail on failSendOnce")
 		}
 		synctest.Wait()
@@ -429,7 +430,7 @@ func TestClarifyFailureDoesNotDetachAndClarifySuccessDetachesSiblingCard(t *test
 		ft.f.mu.Lock()
 		ft.f.failSendOnce = nil
 		ft.f.mu.Unlock()
-		if err := clarifyFlow.ClarifyAt(clarifyPortFor(ft.s), context.Background(), primaryIx.ID, "Why run this?", "clarify-ok-1", nil, nil); err != nil {
+		if err := clarifyFlow.ClarifyAt(resolvePortFor(ft.s), context.Background(), primaryIx.ID, "Why run this?", "clarify-ok-1", nil, nil); err != nil {
 			t.Fatalf("clarify: %v", err)
 		}
 		synctest.Wait()
@@ -468,27 +469,20 @@ func TestOwnerMessageBeforeTimerStartsDetachesOnceRegistered(t *testing.T) {
 		preparedTestConversation(ft)
 
 		ix := detachedTestCard("ix_pre_timer_owner_msg")
-		state := &approvaldurable.Prepared{
-			Caller:     context.Background(),
-			Release:    make(chan struct{}),
-			Deliveries: map[string]approvaldurable.ClarifyDelivery{},
-			Op:         approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) { return "ok", nil }},
-		}
-		p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: state, deadlineChanged: make(chan struct{}, 1)}
+		state := cardbook.NewPrepared(context.Background(),
+			approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) { return "ok", nil }}, false)
+		p := pendCard(ft.s, cardbooktest.Card{Ix: ix, Prepared: state})
 		ft.s.record(ix)
-		ft.s.fleet.mu.Lock()
-		ft.s.ixMapLocked()[ix.ID] = p
-		ft.s.fleet.mu.Unlock()
 
 		// Owner speaks before startPreparedTimer has bumped decisionGen.
-		clarifyFlow.DetachPendingOnOwnerMessage(clarifyPortFor(ft.s), "mac", "s1")
+		clarifyFlow.OwnerSpoke(resolvePortFor(ft.s), "mac", "s1")
 
 		done := make(chan error, 1)
 		go func() {
-			_, err := resolveFlow.AwaitPrepared(resolvePortFor(ft.s), context.Background(), p, false)
+			_, err := resolveFlow.Await(resolvePortFor(ft.s), context.Background(), p, false)
 			done <- err
 		}()
-		clarifyFlow.StartPreparedTimer(clarifyPortFor(ft.s), p)
+		clarifyFlow.StartWait(resolvePortFor(ft.s), p)
 		synctest.Wait()
 
 		select {

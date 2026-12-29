@@ -1,0 +1,84 @@
+{
+  "string": [
+    {
+      "name": "labs_this_device_title",
+      "value": "この端末"
+    },
+    {
+      "name": "labs_phone_chats_title",
+      "value": "チャットを優先"
+    },
+    {
+      "name": "labs_phone_chats_hint",
+      "value": "この端末でチャットを先に開きます。「その他」でタブバーを編集できます。オフにすると元のレイアウトに戻ります。"
+    },
+    {
+      "name": "labs_phone_chats_scope",
+      "value": "この端末のコンパクト表示のみ。ワイド画面や展開した折りたたみ画面は変わりません。"
+    },
+    {
+      "name": "labs_phone_chats_activation",
+      "value": "すぐに反映されます。Hub のナビゲーション設定や共有ピンは変更されません。"
+    },
+    {
+      "name": "labs_phone_chats_rollback",
+      "value": "いつでもオフにして元のレイアウトに戻せます。下書きや閲覧位置は保持されます。"
+    },
+    {
+      "name": "labs_phone_chats_preview_default",
+      "value": "標準レイアウト"
+    },
+    {
+      "name": "phone_chats_tab_chats",
+      "value": "チャット"
+    },
+    {
+      "name": "phone_chats_history",
+      "value": "チャット履歴"
+    },
+    {
+      "name": "phone_chats_history_chats",
+      "value": "チャット"
+    },
+    {
+      "name": "phone_chats_edit_tab_bar",
+      "value": "タブバーを編集"
+    },
+    {
+      "name": "phone_chats_move_left",
+      "value": "左に移動"
+    },
+    {
+      "name": "phone_chats_move_right",
+      "value": "右に移動"
+    },
+    {
+      "name": "phone_chats_return_to_more",
+      "value": "「その他」に戻す"
+    },
+    {
+      "name": "phone_chats_pin_to_bar",
+      "value": "タブバーに固定"
+    },
+    {
+      "name": "phone_chats_put_away",
+      "value": "非表示"
+    },
+    {
+      "name": "phone_chats_bar_full_hint",
+      "value": "タブバーがいっぱいです。アイコンをタップして移動または削除できます。"
+    },
+    {
+      "name": "phone_chats_bar_edit_hint",
+      "value": "カードをタップして追加、タブバーのアイコンをタップして編集できます。"
+    },
+    {
+      "name": "phone_chats_waiting_for_you",
+      "value": "対応待ち"
+    },
+    {
+      "name": "phone_chats_needs_you_count",
+      "value": "{count} 件の対応待ち"
+    }
+  ]
+}

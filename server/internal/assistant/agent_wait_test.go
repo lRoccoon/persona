@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"strings"
 	"testing"
@@ -273,7 +274,7 @@ func TestLocalFleetDeviceCallInteractionsListByMachine(t *testing.T) {
 		{ID: "ix-box", MachineID: "box", SessionID: "s2", Kind: proto.IxQuestion, CreatedAt: now.Add(time.Millisecond)},
 		{ID: "ix-global", SessionID: "s3", Kind: proto.IxPermission, CreatedAt: now.Add(2 * time.Millisecond)},
 	} {
-		putPending(ft.s, &pending{ix: ix, done: make(chan proto.Resolution, 1)})
+		pendCard(ft.s, cardbooktest.Card{Ix: ix})
 	}
 	readIDs := func(device string) []string {
 		t.Helper()
@@ -319,12 +320,11 @@ func TestAgentWaitQuestionUsesFleetLocalHandler(t *testing.T) {
 		t.Fatal("interactions.list must never reach the node")
 		return nil, nil
 	}}
-	putPending(ft.s, &pending{
-		ix: proto.Interaction{
+	pendCard(ft.s, cardbooktest.Card{
+		Ix: proto.Interaction{
 			ID: "ix-live-q", MachineID: "mac", SessionID: "s1", Kind: proto.IxQuestion, CreatedAt: now,
 			Questions: []proto.Question{{Question: "Proceed with option A?"}},
 		},
-		done: make(chan proto.Resolution, 1),
 	})
 	got, _ := agentwait.Wait(context.Background(), ft.s, "Sent.", "mine", 50*time.Millisecond, time.Millisecond, agentwait.FixedTarget("mac", "s1"), questionSummary)
 	if !strings.Contains(got, `"state":"question"`) || !strings.Contains(got, `"interaction_id":"ix-live-q"`) || !strings.Contains(got, "Proceed with option A?") {

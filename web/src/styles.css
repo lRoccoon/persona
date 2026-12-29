@@ -1768,6 +1768,23 @@ select:not([multiple], [size], .appearance-none) {
   background-size: 12px 12px;
 }
 
+/* Settings dropdowns stay visually distinct from recessed text inputs: elevated surface + subtle button border + hover feedback. */
+[data-settings-row] select:not([multiple], [size], .appearance-none),
+[data-group] select:not([multiple], [size], .appearance-none) {
+  cursor: pointer;
+  background-color: var(--surface);
+  box-shadow: var(--shadow-btn);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+[data-settings-row] select:not([multiple], [size], .appearance-none):enabled:hover,
+[data-group] select:not([multiple], [size], .appearance-none):enabled:hover {
+  background-color: var(--hover);
+}
+[data-settings-row] select:not([multiple], [size], .appearance-none):focus-visible,
+[data-group] select:not([multiple], [size], .appearance-none):focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
 /* Provider names and their distinguishing suffixes can wrap in the browser's native picker. */
 @supports (appearance: base-select) and selector(::picker(select)) {
   select.model-provider-select:not([multiple], [size], .appearance-none),

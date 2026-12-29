@@ -370,7 +370,7 @@ func TestRapidEvaluateMatchesDecisionAndDetailContract(t *testing.T) {
 			t.Fatalf("mandatory nil observation = %+v ok=%v", got, ok)
 		}
 		off := false
-		if got, ok := check(Settings{WatchStallGuard: &off}, parkAt, time.Time{}, db.ParkWatchCondition{MaxWaitS: 3600}, nil, base); ok || got != (Case{}) {
+		if got, ok := check(Settings{stored{WatchStallGuard: &off}}, parkAt, time.Time{}, db.ParkWatchCondition{MaxWaitS: 3600}, nil, base); ok || got != (Case{}) {
 			t.Fatalf("mandatory guard off = %+v ok=%v", got, ok)
 		}
 		if got, ok := check(Settings{}, parkAt, base, db.ParkWatchCondition{MaxWaitS: 3600}, nil, base); ok || got != (Case{}) {
@@ -472,7 +472,7 @@ func TestRapidEvaluateWatchAdmissionAndEquivalence(t *testing.T) {
 			t.Fatal("nil watch admitted")
 		}
 		off := false
-		if _, ok := check(false, "watch", &maxWaitWatch, Settings{WatchStallGuard: &off}, base.Add(-5*time.Hour), time.Time{}, nil, base); ok {
+		if _, ok := check(false, "watch", &maxWaitWatch, Settings{stored{WatchStallGuard: &off}}, base.Add(-5*time.Hour), time.Time{}, nil, base); ok {
 			t.Fatal("guard-off watch admitted")
 		}
 		if _, ok := check(false, "watch", &maxWaitWatch, Settings{}, base.Add(-5*time.Hour), base, nil, base); ok {

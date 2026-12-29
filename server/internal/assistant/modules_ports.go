@@ -424,7 +424,7 @@ func (s *Service) secondOpinionPlanInput(p *TaskPlan) assistantwire.SecondOpinio
 		}
 		in.Tasks[i] = item
 	}
-	if d := s.directionOf(string(in.DirectionID)); d != nil {
+	if d := s.directions().Of(string(in.DirectionID)); d != nil {
 		in.DirectionName, in.DirectionGoal = d.Name, d.Notes
 	}
 	return in

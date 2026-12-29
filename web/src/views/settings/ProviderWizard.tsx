@@ -96,6 +96,7 @@ import { hubHas, useStore } from "../../lib/store";
 import { Button, cx, Dialog, Loading, Spinner, toast } from "../../ui/atoms";
 import { SearchField } from "../../ui/SearchField";
 import { Icon, type IconName } from "../../ui/icons";
+import { ProviderBrandMark, providerGroupBrand, providerPresetBrand, type ProviderBrandId } from "../../ui/ProviderBrandMark";
 import { Segmented } from "../assistant/parts";
 import { InstallClaudeHelp } from "../assistant/ReadinessHelp";
 import { Pill, Switch } from "./SettingsParts";
@@ -945,11 +946,11 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
   );
 }
 
-/** A provider's tile in the list: the built-in ones a spark, an extension's its piece, the gateway a link. */
-function Tile({ icon }: { icon: IconName }) {
+/** A provider's tile in the list: known built-in providers draw their brand mark, unknown built-in ones a spark, an extension's its piece, the gateway a link. */
+function Tile({ icon, brand }: { icon: IconName; brand?: ProviderBrandId }) {
   return (
     <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-control bg-inset text-ink-2 shadow-hairline">
-      <Icon name={icon} size={15} />
+      {brand ? <ProviderBrandMark brand={brand} size={18} fallbackIcon={icon} fallbackSize={15} /> : <Icon name={icon} size={15} />}
     </span>
   );
 }
@@ -957,8 +958,9 @@ function Tile({ icon }: { icon: IconName }) {
 const presetIcon = (p: LauncherPreset): IconName => (p.plugin === BUILTIN_PLUGIN ? "spark" : "extension");
 
 /** A row of ①: its tile, title (an alias's in monospace), a line on what it is and a quieter one under it. */
-function PickRow({ icon, title, mono, detail, meta, badge, current, onClick }: {
+function PickRow({ icon, brand, title, mono, detail, meta, badge, current, onClick }: {
   icon: IconName;
+  brand?: ProviderBrandId;
   title: string;
   mono?: boolean;
   detail?: string;
@@ -971,7 +973,7 @@ function PickRow({ icon, title, mono, detail, meta, badge, current, onClick }: {
     <li className="border-b border-line last:border-b-0">
       <button type="button" onClick={onClick} aria-current={current ? "true" : undefined}
         className={cx("flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors pointer-coarse:min-h-14", current ? "bg-accent-tint" : "hover:bg-hover")}>
-        <Tile icon={icon} />
+        <Tile icon={icon} brand={brand} />
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
             <span className={cx("truncate text-meta font-medium text-ink", mono && "font-mono")}>{title}</span>
@@ -1011,7 +1013,7 @@ function PickStep({ presets, error, choice, onPick, local, onPaste, found, onFou
           <li key={e.key} className="border-b border-line last:border-b-0">
             <button type="button" aria-expanded={openGroup === e.key} onClick={() => setOpenGroup(openGroup === e.key ? "" : e.key)}
               className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors pointer-coarse:min-h-14 hover:bg-hover">
-              <Tile icon="spark" />
+              <Tile icon="spark" brand={providerGroupBrand(e.key, e.presets)} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-meta font-medium text-ink">{e.title}</span>
                 {e.description && <span className="mt-0.5 line-clamp-2 block text-submeta leading-relaxed text-ink-2">{e.description}</span>}
@@ -1037,7 +1039,7 @@ function PickStep({ presets, error, choice, onPick, local, onPaste, found, onFou
             )}
           </li>
         ) : (
-          <PickRow key={e.key} icon={presetIcon(e.preset)} title={presetTitle(e.preset)} detail={e.preset.description} meta={e.preset.plugin === BUILTIN_PLUGIN ? "" : presetSubtitle(e.preset)}
+          <PickRow key={e.key} icon={presetIcon(e.preset)} brand={providerPresetBrand(e.preset)} title={presetTitle(e.preset)} detail={e.preset.description} meta={e.preset.plugin === BUILTIN_PLUGIN ? "" : presetSubtitle(e.preset)}
             badge={e.preset.plugin === BUILTIN_PLUGIN ? undefined : t("settings-providerwizard.extension_badge")} current={choice === e.preset.id} onClick={() => onPick(e.preset.id)} />
         ))}
         <PickRow icon="link" title={t("settings-providerwizard.custom")} detail={t("settings-providerwizard.custom_detail")} current={choice === CUSTOM} onClick={() => onPick(CUSTOM)} />
@@ -1102,7 +1104,7 @@ function KeyStep({ preset, pf, setPf, keyTest, onRetest, onOther, assign, setAss
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-3 rounded-card bg-inset p-3 shadow-hairline">
-        <Tile icon={presetIcon(preset)} />
+        <Tile icon={presetIcon(preset)} brand={providerPresetBrand(preset)} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-meta font-medium text-ink">{presetTitle(preset)}</span>
           <span className="block truncate text-submeta text-ink-3">{builtin ? presetHost(preset) : t("settings-providerwizard.extension_note", { plugin: preset.plugin })}</span>

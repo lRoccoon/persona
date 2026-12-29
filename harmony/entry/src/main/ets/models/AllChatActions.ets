@@ -207,16 +207,17 @@ export class AllChatActions {
     } finally { if (this.boundTo(target, bindEpoch)) this.pending=this.pending.filter((key:string) => key!==target.key); }
   }
 
-  async archive(target: ChatActionTarget): Promise<FilingUndo | undefined> {
+  async archive(target: ChatActionTarget, extraAdmit?: () => boolean): Promise<FilingUndo | undefined> {
     const path='/api/v1/assistant/conversations/'+encodeURIComponent(target.session)+'/archive';
-    if (!this.canChangeChat(target) || !this.permitted(target,path)) return undefined;
+    const admit = (): boolean => this.canChangeChat(target) && (!extraAdmit || extraAdmit());
+    if (!admit() || !this.permitted(target,path)) return undefined;
     const bindEpoch = this.bindingEpoch;
     this.hidden=[...this.hidden,target.key];
     let archivedOk=false;
     const created: FilingUndo[] = [];
     target.client.setConversationArchived?.(target.machine,target.session,true);
     try {
-      await this.write(target,path,'POST',{},() => this.canChangeChat(target),(_result:Record<string,Object>) => {
+      await this.write(target,path,'POST',{},admit,(_result:Record<string,Object>) => {
         archivedOk=true;
         const archivedRow=target.client.conversations.find((r:ResourceRow) => this.same(target,r));
         const sidebar=target.client.sidebarConfig;
@@ -236,11 +237,12 @@ export class AllChatActions {
     } finally { if (this.boundTo(target, bindEpoch)) this.hidden=this.hidden.filter((key:string) => key!==target.key); }
   }
 
-  async pinConversation(target: ChatActionTarget): Promise<boolean> {
+  async pinConversation(target: ChatActionTarget, extraAdmit?: () => boolean): Promise<boolean> {
     const path = conversationPinPath(target.session);
     const manager = this.targetManager(target);
     const repo = target.client.repo();
-    return this.write(target, path, 'POST', {}, () => this.canPinConversation(target), (_result: Record<string, Object>) => {
+    const admit = (): boolean => this.canPinConversation(target) && (!extraAdmit || extraAdmit());
+    return this.write(target, path, 'POST', {}, admit, (_result: Record<string, Object>) => {
       const next = applyPinChangeToSidebarConfig(Wire.parse(target.client.sidebarConfig), target.session, target.machine, true);
       target.client.sidebarConfig = JSON.stringify(next);
       // Pinning atomically moves a grouped chat out of its custom group into Pinned.
@@ -264,11 +266,12 @@ export class AllChatActions {
       : undefined);
   }
 
-  async unpinConversation(target: ChatActionTarget): Promise<boolean> {
+  async unpinConversation(target: ChatActionTarget, extraAdmit?: () => boolean): Promise<boolean> {
     const path = conversationPinPath(target.session);
     const manager = this.targetManager(target);
     const repo = target.client.repo();
-    return this.write(target, path, 'DELETE', {}, () => this.canUnpinConversation(target), (_result: Record<string, Object>) => {
+    const admit = (): boolean => this.canUnpinConversation(target) && (!extraAdmit || extraAdmit());
+    return this.write(target, path, 'DELETE', {}, admit, (_result: Record<string, Object>) => {
       const next = applyPinChangeToSidebarConfig(Wire.parse(target.client.sidebarConfig), target.session, target.machine, false);
       target.client.sidebarConfig = JSON.stringify(next);
       this.notice = 'phone_chat_unpinned_ordinary';

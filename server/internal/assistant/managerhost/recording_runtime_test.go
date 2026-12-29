@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extmgr"
 )
 
@@ -68,7 +69,8 @@ func TestRecordingRuntimeProviderSelection(t *testing.T) {
 			if tc.captureSet {
 				opts.RecordingCapture = func() any { return capture }
 			}
-			rt := NewRecordingRuntime(opts, func() *extmgr.Manager { return nil })
+			AttachRecording(&opts, nil, func() *extmgr.Manager { return nil })
+			rt := opts.Runtime
 			defer rt.Close()
 
 			admission := rt.Start()
@@ -86,5 +88,19 @@ func TestRecordingRuntimeProviderSelection(t *testing.T) {
 				t.Fatalf("capture session calls = %d, want %d", capture.sessionCalls, tc.wantCapture)
 			}
 		})
+	}
+}
+
+// The composition gives the manager the recording runtime and its package contract together.
+func TestAttachRecordingAsksForTheWholePackage(t *testing.T) {
+	opts := extmgr.Options{Dir: newRecordingRuntimeTestDir(t)}
+	AttachRecording(&opts, nil, func() *extmgr.Manager { return nil })
+	defer opts.Runtime.Close()
+	if len(opts.PackageContracts) != 1 || opts.PackageContracts[0].ID != "recording" ||
+		len(opts.PackageContracts[0].Routes) != len(assistantwire.MigratableRecordingRoutes) {
+		t.Fatalf("contracts = %+v", opts.PackageContracts)
+	}
+	if opts.Runtime.Withheld("recording") == nil || opts.Runtime.Withheld("mail") != nil {
+		t.Fatal("the runtime does not serve the recording extension alone")
 	}
 }

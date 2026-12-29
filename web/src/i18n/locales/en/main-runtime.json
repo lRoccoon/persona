@@ -1,6 +1,5 @@
 {
   "main": "Main chat",
-  "not_started": "Main chat hasn't started yet",
   "starting": "Main chat · Starting…",
   "running": "Running",
   "proxy": "Via {name}",

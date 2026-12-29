@@ -16,7 +16,7 @@ public struct NativeChatStoreContinuityReplay {
     public static func replayAll(in directory: URL = ContinuityCase.repositoryDirectory) async throws -> (cases: Int, steps: Int) {
         let cases = try await ContinuityCase.all(in: directory)
         print("native continuity directory: \(directory.path), cases: \(cases.count)")
-        for `case` in cases { try replay(`case`) }
+        for `case` in cases { try await replay(`case`) }
         return (cases.count, cases.reduce(0) { $0 + $1.events.count })
     }
 
@@ -24,7 +24,7 @@ public struct NativeChatStoreContinuityReplay {
     /// selector or default implementation is changed; diagnostics identify the rule and input shape, not item text.
     public static func replayShadow(_ case: ContinuityCase) async throws {
         do {
-            try replay(`case`)
+            try await replay(`case`)
             try await replayCoreShadow(`case`)
         } catch let mismatch as CoreContinuityShadow.Mismatch {
             throw mismatch
@@ -130,7 +130,7 @@ public struct NativeChatStoreContinuityReplay {
         }
     }
 
-    private static func replay(_ case: ContinuityCase) throws {
+    private static func replay(_ case: ContinuityCase) async throws {
         let initial = `case`.initial
         let key = SessionKey(machineID: "fixture", sessionID: "continuity-\(UUID())")
         let folder = FileManager.default.temporaryDirectory.appending(path: "persona-continuity-\(UUID())", directoryHint: .isDirectory)
@@ -140,6 +140,7 @@ public struct NativeChatStoreContinuityReplay {
         ChatCache.save(key, items: items, hasMore: initial.boolean("has_more") ?? false,
                        history: initial.text("history"), covered: initial.number("covered"), in: folder)
         let store = ChatStore(key: key, cacheFolder: folder)
+        await store.waitForCachedHistoryLoad()
         store.setContinuityShadowEnabledForFixtureReplay(false)
         if initial.flag("loaded_once") { store.merge([], backlog: true) }
         var opened: Item?

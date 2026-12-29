@@ -149,7 +149,7 @@ type Settings struct {
 	TimezonePicked *bool `json:"timezone_picked,omitempty"`
 	// Notes, once edited in the app, replace manager.json's assistant.notes.
 	Notes *string `json:"notes,omitempty"`
-	// OwnerAliases are the names the user explicitly adds for kb.owner; an empty list clears them.
+	// OwnerAliases are the names the user adds for kb.owner and the Inbox's triage (settings.OwnerAliasesKey).
 	OwnerAliases []string `json:"owner_aliases,omitempty"`
 	// Main is the main conversation (the Persona tab opens it): one long-running conversation, the others are side ones.
 	Main          string `json:"main,omitempty"`
@@ -768,7 +768,7 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 	}
 	priorLeads, currentLeads := previous.Leaders, v.Leaders
 	if !slices.Equal(priorLeads, currentLeads) || previous.Main != v.Main || previous.BackgroundSupervisor != v.BackgroundSupervisor {
-		s.directions.seats.ProfileChanged(v.Main, v.BackgroundSupervisor, currentLeads)
+		s.directions().ProfileChanged(v.Main, v.BackgroundSupervisor, currentLeads)
 	}
 	gateChanged = floor != deliveryGateOf(v)
 	notify = !slices.Equal(previous.normalizedPins(), v.PinnedConversations)
@@ -1281,33 +1281,27 @@ func keptSessions(v Settings, tasks []TaskView, links []TodoLink, leads, convs, 
 	return logicalrow.ExplicitKeep(main, tasks, links, background, v.PinnedConversations, leads, convs, placed)
 }
 
-// Resolve leaders without a recorded machine after releasing the directions lock.
+// leadSessions are the sessions of the current leaders and the spaces' supervisors.
 func (s *Service) leadSessions(ctx context.Context, v Settings) []SessionRef {
 	spaces, _ := s.supervisors(ctx).Spaces(ctx)
 	if len(v.Leaders)+len(spaces) == 0 {
 		return nil
 	}
-	b := &s.directions
-	b.mu.Lock()
-	loaded := s.directionsLocked(ctx)
+	records, _ := s.directions().All(ctx) // unread: every leader is still kept, wherever it runs
 	out := make([]SessionRef, 0, len(v.Leaders)+len(spaces))
 	for _, id := range v.Leaders {
 		if id == "" || id == v.Main {
 			continue
 		}
-		if d := b.m[id]; loaded && d != nil && d.Outside != nil {
+		d := records[id]
+		if d.Outside != nil {
 			if d.Outside.MachineID != "" && d.Outside.SessionID != "" {
 				out = append(out, SessionRef{MachineID: d.Outside.MachineID, SessionID: d.Outside.SessionID})
 			}
 			continue // never keep a synthetic direction id as though it were a conversation
 		}
-		ref := SessionRef{SessionID: id}
-		if d := b.m[id]; loaded && d != nil {
-			ref.MachineID = d.MachineID
-		}
-		out = append(out, ref)
+		out = append(out, SessionRef{MachineID: d.MachineID, SessionID: id})
 	}
-	b.mu.Unlock()
 	for _, seat := range spaces {
 		out = append(out, SessionRef{SessionID: seat.ID})
 	}
@@ -1866,7 +1860,7 @@ func (s *Service) preserveOfflineConversations(ctx context.Context, v Settings, 
 		s.store(),
 		s.supervisors,
 		func(ctx context.Context, id string) (sidebar.PreservedDirectionSnapshot, bool, bool) {
-			d, found, loaded := s.directionSnapshot(ctx, id)
+			d, found, loaded := s.directions().Snapshot(ctx, id)
 			fallback := ""
 			if d.Told != nil {
 				fallback = d.Told.Name

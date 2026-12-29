@@ -75,3 +75,36 @@ func TestLauncherModelFailureSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteLauncherModelsErrClaudeMissing(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{
+				name: "coded claude_missing from node",
+				err:  &rpc.Error{Code: proto.CodeClaudeMissing, Message: "claude 没有给出模型列表：unexpected EOF（zsh:1: command not found: claude）", Data: json.RawMessage(`{"delivered":"none","launcher":"claude"}`)},
+			},
+			{
+				name: "uncoded claude command not found from older node",
+				err:  &rpc.Error{Code: "internal", Message: "claude 没有给出模型列表：unexpected EOF（zsh:1: command not found: claude）"},
+			},
+			{
+				name: "uncoded personad launch claude not found",
+				err:  &rpc.Error{Code: "", Message: "personad launch: claude not found in PATH or the usual install locations"},
+			},
+		} {
+			w := modelErrorWriter{httptest.NewRecorder(), lang}
+			writeLauncherModelsErrFor(w, "Studio", "claude", tc.err)
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("%s %s: unmarshal: %v", lang, tc.name, err)
+			}
+			want := i18n.T(lang, "apierr-apierr.claude_missing", i18n.Args{"machine": "Studio"})
+			if w.Code != 409 || body["code"] != proto.CodeClaudeMissing || body["error"] != want || body["action"] != "install_claude" || body["retryable"] != false {
+				t.Errorf("%s %s: got %d %+v (want 409 claude_missing %q)", lang, tc.name, w.Code, body, want)
+			}
+		}
+	}
+}

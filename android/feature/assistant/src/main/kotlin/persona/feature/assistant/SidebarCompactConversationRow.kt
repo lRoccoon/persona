@@ -119,6 +119,7 @@ internal data class CompactConversationRowData(
     val compactHint: String? = null,
     val time: String? = null,
     val said: AnnotatedString? = null,
+    val displayedGroupTag: String? = null,
 )
 
 /**
@@ -225,6 +226,7 @@ private fun CompactConversationRowSurface(
         if (!data.session.tags.isNullOrEmpty()) {
             ConversationTagLabels(
                 session = data.session,
+                displayedGroupTag = data.displayedGroupTag,
                 modifier = Modifier.padding(
                     start = bodyStartPadding + Tokens.Size.markS + Tokens.Space.s,
                     end = Tokens.Space.s,

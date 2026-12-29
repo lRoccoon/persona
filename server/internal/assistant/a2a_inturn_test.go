@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/inturn"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -296,23 +296,19 @@ func seedHeldChildReport(t *testing.T, s *Service, st a2aStore, parent, child a2
 	return task, seq
 }
 
-func seedWakePermissionCard(s *Service, id, session string) (proto.Interaction, *pending) {
+func seedWakePermissionCard(s *Service, id, session string, route cardbooktest.Route) proto.Interaction {
 	now := time.Now()
 	ix := proto.Interaction{
 		ID: id, MachineID: "box", SessionID: session, Kind: proto.IxPermission, ToolName: "Bash",
 		ToolInput: json.RawMessage(`{"command":"go test ./..."}`), CreatedAt: now, ExpiresAt: now.Add(48 * time.Hour),
 	}
-	p := &pending{ix: ix, done: make(chan proto.Resolution, 1)}
-	s.fleet.mu.Lock()
-	s.ixMapLocked()[ix.ID] = p
-	s.fleet.mu.Unlock()
-	return ix, p
+	pendCard(s, cardbooktest.Card{Ix: ix, Route: route})
+	return ix
 }
 
 // seedChainCard holds a chain-relayed permission card for parent, its relay queued durably.
-func seedChainCard(t *testing.T, s *Service, id, session, parent string, heldAt time.Time, text string) (proto.Interaction, *pending) {
-	ix, p := seedWakePermissionCard(s, id, session)
-	p.route = cardroute.Chain("", []string{""}, []string{parent}, nil, "", heldAt)
+func seedChainCard(t *testing.T, s *Service, id, session, parent string, heldAt time.Time, text string) proto.Interaction {
+	ix := seedWakePermissionCard(s, id, session, cardbooktest.OnChain("", []string{""}, []string{parent}, nil, "", heldAt))
 	msg := routedCardRelay(ix, cardAgentPermission, heldAt, prompts.RoutedCard{})
 	msg.CardRouted = true
 	s.relays.mu.Lock()
@@ -320,7 +316,7 @@ func seedChainCard(t *testing.T, s *Service, id, session, parent string, heldAt 
 	s.relays.st.Queue = map[string][]relayMsg{parent: {msg}}
 	s.relays.mu.Unlock()
 	s.a2aInTurn.Hold(parent, "card:"+ix.ID, time.Now(), inTurnNote{Card: ix.ID, At: msg.At, Text: text, Relayed: true})
-	return ix, p
+	return ix
 }
 
 // wakeHubOn answers s's wakes with resp / err; blocking makes the first wake wait in the node call until unblock.
@@ -415,9 +411,8 @@ func TestA2AWakeFailurePreservesPiggybackedReportAndCards(t *testing.T) {
 
 		// 2. Hold a chain-relayed card (with durable relay queue entry) and a supervisory card.
 		heldAt := time.Now().Add(-2 * time.Minute).UTC()
-		_, chainPending := seedChainCard(t, s, "ix_wake_chain", "child-agent", parent.Session, heldAt, "chain card body")
-		supIX, supPending := seedWakePermissionCard(s, "ix_wake_sup", "child-agent-2")
-		supPending.route = cardroute.Ask("todo-1", "", []string{""}, []string{parent.Session}, heldAt)
+		chainIX := seedChainCard(t, s, "ix_wake_chain", "child-agent", parent.Session, heldAt, "chain card body")
+		supIX := seedWakePermissionCard(s, "ix_wake_sup", "child-agent-2", cardbooktest.HeldBy("todo-1", "", []string{""}, []string{parent.Session}, heldAt))
 		s.a2aInTurn.Hold(parent.Session, "card:"+supIX.ID, time.Now(), inTurnNote{Card: supIX.ID, At: heldAt, Text: "supervisory card body"})
 
 		// 3. Another task triggers an assistant wake that fails with a2aNoDelivery.
@@ -445,12 +440,15 @@ func TestA2AWakeFailurePreservesPiggybackedReportAndCards(t *testing.T) {
 		}
 
 		// Both approval cards must be restored to undelivered with original since/inTurn and chain relay intact.
-		for name, p := range map[string]*pending{"chain": chainPending, "supervisory": supPending} {
-			s.fleet.mu.Lock()
-			delivered, inTurn, since := p.route.Delivered(), p.route.InTurn(), p.route.Since()
-			s.fleet.mu.Unlock()
-			if delivered || !inTurn.IsZero() || !since.Equal(heldAt) {
-				t.Fatalf("%s card route not restored: delivered=%v inTurn=%v since=%v want false/zero/%v", name, delivered, inTurn, since, heldAt)
+		// Showing a card once more, which is taken back here, tells what it was; one that was delivered cannot be shown.
+		for name, id := range map[string]string{"chain": chainIX.ID, "supervisory": supIX.ID} {
+			at := time.Now()
+			since, inTurn, undelivered := s.fleet.cards.ShowInTurn(parent.Session, id, heldAt, at, false)
+			if !undelivered || !inTurn.IsZero() || !since.Equal(heldAt) {
+				t.Fatalf("%s card route not restored: delivered=%v inTurn=%v since=%v want false/zero/%v", name, !undelivered, inTurn, since, heldAt)
+			}
+			if !s.fleet.cards.UndoShown(parent.Session, id, heldAt, since, inTurn, at) {
+				t.Fatalf("%s card could not be put back", name)
 			}
 		}
 		if q := s.queuedFor(parent.Session); q != 1 {
@@ -469,13 +467,11 @@ func TestA2AWakeFailurePreservesPiggybackedReportAndCards(t *testing.T) {
 	t.Run("card answered while wake is in flight is not resurrected on no-delivery failure", func(t *testing.T) {
 		s, baseHub, st, cfg, caller, parent := a2aAssistantWakeFixture(t)
 		wh := wakeHubOn(t, s, baseHub, true, nil, busyWake())
-		_, p := seedChainCard(t, s, "ix_answered_inflight", "child-agent", parent.Session, time.Now().Add(-time.Minute).UTC(), "answered card")
+		seedChainCard(t, s, "ix_answered_inflight", "child-agent", parent.Session, time.Now().Add(-time.Minute).UTC(), "answered card")
 		wakeTask := startWake(t, s, st, cfg, caller, parent, wh, "wake-answered-card", "Primary wake.")
 
 		// Card is answered while the wake is in flight.
-		s.fleet.mu.Lock()
-		p.claimed = true
-		s.fleet.mu.Unlock()
+		claimAnswer(t, s, "ix_answered_inflight", proto.Resolution{Allow: proto.Bool(true)}, false)
 		wh.unblock()
 
 		waitWakeDone(t, s, st, parent, wakeTask.ID, 0, a2aQueued)
@@ -562,8 +558,7 @@ func TestA2AWakeFailurePreservesPiggybackedReportAndCards(t *testing.T) {
 		s.todos.mu.Unlock()
 
 		heldAt := time.Now().Add(-time.Minute).UTC()
-		supIX, supPending := seedWakePermissionCard(s, "ix_sup_inflight", "child-agent")
-		supPending.route = cardroute.Ask(todo.ID, "", []string{""}, []string{parent.Session}, heldAt)
+		supIX := seedWakePermissionCard(s, "ix_sup_inflight", "child-agent", cardbooktest.HeldBy(todo.ID, "", []string{""}, []string{parent.Session}, heldAt))
 		s.a2aInTurn.Hold(parent.Session, "card:"+supIX.ID, time.Now(), inTurnNote{Card: supIX.ID, At: heldAt, Text: "sup card in flight"})
 
 		sig := superviseSignal{Todo: todo.ID, Kind: sigAsk, To: parent.Session, Key: supIX.ID + "@0"}

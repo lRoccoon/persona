@@ -1,7 +1,8 @@
 // Where the Terminal page (`/shell`, docs/web/web.md "Terminal") is offered: the sidebar's Terminal row beside History,
 // Agents + (the phone has it in the Agents page's header, views/agents/AgentsAdd.tsx), ⌘K and its shortcut. Only a hub
-// that opens home-space shells (hello feature `pane_home_space`) gets the entries; Settings › Agents › "Show Terminal in
-// the sidebar" hides the row (on unless turned off; kept by this browser, like lib/sidebar-terminals.ts).
+// that opens home-space shells (hello feature `pane_home_space`) gets the entries; Settings › Agents › "Add a Terminal
+// shortcut to the sidebar" controls the row (off by default on fresh browsers so new accounts stay chat-first; kept by
+// this browser, like lib/sidebar-terminals.ts).
 import { useSyncExternalStore } from "react";
 import { useStore } from "./store";
 
@@ -13,18 +14,18 @@ const listeners = new Set<() => void>();
 
 export function getShellEntry(): boolean {
   try {
-    return localStorage.getItem(KEY) !== "0";
+    return localStorage.getItem(KEY) === "1";
   } catch {
-    return true;
+    return false;
   }
 }
 
 export function setShellEntry(on: boolean): void {
   try {
-    if (on) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, "0");
+    if (on) localStorage.setItem(KEY, "1");
+    else localStorage.removeItem(KEY);
   } catch {
-    // storage unavailable: nothing is kept, the default (on) stays
+    // storage unavailable: nothing is kept, the default (off) stays
   }
   listeners.forEach((l) => l());
 }
@@ -40,7 +41,7 @@ const subscribe = (l: () => void) => {
 
 /** The switch alone (Settings shows it). */
 export function useShellEntrySetting(): boolean {
-  return useSyncExternalStore(subscribe, getShellEntry, () => true);
+  return useSyncExternalStore(subscribe, getShellEntry, () => false);
 }
 
 /** The hub opens home-space shells: the page works, ⌘K and the shortcut offer it. */

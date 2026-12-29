@@ -56,6 +56,30 @@ func TestRelayRefusedChannelRequiredGoldens(t *testing.T) {
 	}
 }
 
+// The notice that tells a conversation why the card it raised did not reach the one it was handed to (#44214): in each
+// language, with the reason, and that the card is neither lost nor answered.
+func TestRelayRefusedCardGoldens(t *testing.T) {
+	for _, tc := range []struct{ name, lang, words string }{{"zh-Hans", "", "拒收"}, {"en", "English", "refused it"}, {"ja", "日本語", "拒否"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RenderRelayRefused(RelayRefused{Language: tc.lang, Tool: "Bash", ID: "0d000000-0000-4000-8000-00000000000d",
+				Title: "Release follow-up", Code: "unsupported", Excerpt: "Bash: make release", Card: true})
+			path := filepath.Join("testdata", "relay_refused.card."+tc.name+".golden")
+			if os.Getenv("UPDATE_GOLDEN") == "1" {
+				if err := os.WriteFile(path, []byte(got), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(path)
+			if err != nil || got != string(want) {
+				t.Fatalf("%s: got\n%s\nwant (%v)\n%s", path, got, err, want)
+			}
+			if !strings.Contains(got, tc.words) {
+				t.Fatalf("the notice does not say why: %s", got)
+			}
+		})
+	}
+}
+
 // The notice that tells a conversation its message waits at a conversation that cannot run now (#42355): what is wrong,
 // that it goes in by itself, and that sending it again is not needed.
 func TestRelayHeldGoldens(t *testing.T) {

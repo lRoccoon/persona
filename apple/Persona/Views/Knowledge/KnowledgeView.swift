@@ -673,7 +673,7 @@ struct KBKindBar: View {
     @Binding var kind: KBKind
 
     var body: some View {
-        if AppStyle.current.usesBeautifulUI { filterChips } else { plain }
+        StyleAdaptiveView { filterChips } plain: { plain }
     }
 
     /// The BeautifulUI style: its filter chips, wrapping to a second row instead of scrolling sideways. No count either: a

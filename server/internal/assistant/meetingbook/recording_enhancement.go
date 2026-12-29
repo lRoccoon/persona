@@ -52,7 +52,8 @@ func (p *CandidateEnhancement) enter() (func(), error) {
 	if p == nil || p.runtime == nil {
 		return func() {}, nil
 	}
-	return p.runtime.Enter(context.Background())
+	_, _, release, err := p.runtime.Enter(context.Background())
+	return release, err
 }
 
 func (p *CandidateEnhancement) transportNow() (CandidateEnhancementTransport, error) {

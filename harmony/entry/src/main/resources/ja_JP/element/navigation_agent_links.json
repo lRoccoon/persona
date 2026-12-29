@@ -8,7 +8,7 @@
     { "name": "navigation_pages_section", "value": "サイドバーページ" },
     { "name": "navigation_sidebar_scope", "value": "サイドバーの変更はほかの端末にも反映されます。項目を非表示にしても、リンクや通知からページを開けます。" },
     { "name": "navigation_hidden_entries", "value": "サイドバーの非表示項目" },
-    { "name": "navigation_no_shown_entries", "value": "表示中の組み込みサイドバー項目はありません" },
+    { "name": "navigation_no_shown_entries", "value": "表示中のサイドバー項目はありません" },
     { "name": "navigation_no_hidden_entries", "value": "非表示の項目はありません" },
     { "name": "navigation_restore_entry", "value": "再表示" },
     { "name": "navigation_hide_entry", "value": "非表示" },

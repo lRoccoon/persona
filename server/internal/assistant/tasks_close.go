@@ -300,7 +300,7 @@ func (s *Service) doneTaskAgentStillLinked(a doneTaskAgent) bool {
 // taskStartupScreenCards requires positive evidence of a startup screen and preserves work or sensitive cards.
 func (s *Service) taskStartupScreenCards(machine, session string) []string {
 	var ids []string
-	for _, v := range s.fleet.sessionCardViews(session) {
+	for _, v := range s.fleet.cards.ViewsOf(session) {
 		if !s.sameMachine(v.MachineID(), machine) {
 			continue
 		}

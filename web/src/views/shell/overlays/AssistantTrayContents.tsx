@@ -22,7 +22,8 @@ import { focusOpenedPermission } from "../../chat/permission-action-keys";
 import { EDITABLE } from "../../../lib/shortcuts";
 import { stateName } from "../../../lib/state-labels";
 import { supervisorHeld } from "../../../lib/supervisor-held";
-import { useStore } from "../../../lib/store";
+import { assistantSessionRows, useStore } from "../../../lib/store";
+import { useStoreRows } from "../../../lib/store-rows";
 import { openAsk } from "../../../lib/todos";
 import { personalVerificationAsk } from "../../../lib/todos-ask";
 import { rowDecisionAsk } from "../../../lib/decision-card";
@@ -41,7 +42,7 @@ import { Icon } from "../../../ui/icons";
 import { StatusMark } from "../../../ui/StatusMark";
 import { cardLine } from "../../chat/dock";
 import { TaskActivityDetail } from "../../assistant/TaskActivityDetail";
-import type { AssistantTray } from "../../assistant/Tasks";
+import { useTaskLookup, type AssistantTray } from "../../assistant/Tasks";
 import { AssistantReviewRow, FinishedTasks, heldCards, isDecision, NeedsYouBody, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel, WrapUpTasks } from "../../assistant/TaskRows";
 import { DisclosureChevron } from "../../../ui/Disclosure";
 import { DisclosureBody, DisclosureHeader } from "../../../ui/DisclosureSection";
@@ -651,13 +652,8 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
   const conversations = useStore((s) => s.assistant?.conversations);
   const todos = useStore((s) => s.todos);
   const interactions = useStore((s) => s.interactions);
-  const useSummaries = useStore((s) => s.features.includes("sessions_list"));
-  const sessionSummaries = useStore((s) => s.sessionSummaries);
-  const sessionsByMachine = useStore((s) => s.sessions);
-  const sessions = useMemo(
-    () => (useSummaries ? sessionSummaries : Object.values(sessionsByMachine).flat()),
-    [useSummaries, sessionSummaries, sessionsByMachine],
-  );
+  const sessions = useStoreRows(assistantSessionRows);
+  const taskLookup = useTaskLookup();
   const plans = useFeed((s) => s.plans);
   const cards = useFeed((s) => s.taskCards[conversation] ?? EMPTY_CARDS);
   const feedItems = useFeed((s) => s.feeds[conversation] ?? EMPTY_FEED);
@@ -667,12 +663,12 @@ export function AssistantTrayContents({ tray, id, label, count, openTodos, close
   const progress = useMemo(() => {
     if (!running) return undefined;
     const input = {
-      running: entries.running, shelved: entries.shelved, roots: entries.runningRoots, plans,
+      running: entries.running, shelved: entries.shelved, roots: entries.runningRoots, plans, lookup: taskLookup,
       todos: manager ? todos.filter((todo) => sameManager(todo.manager, manager)) : todos,
       sessions: manager ? sessions.filter((session) => sameManager(session.manager, manager)) : sessions,
     };
     return { details: partitionRunningDetails(input), steps: buildRowSteps(input) };
-  }, [running, entries.running, entries.shelved, entries.runningRoots, manager, todos, sessions, plans]);
+  }, [running, entries.running, entries.shelved, entries.runningRoots, manager, todos, sessions, taskLookup, plans]);
   const runningDetails = progress?.details;
   const runningRow = (item: RunningTask, queued?: QueuedRunningTask) => (
     <ProgressTaskRow key={item.key} card={item.card} conversation={conversation} activity={item.activity}

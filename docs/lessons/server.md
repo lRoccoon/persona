@@ -1,5 +1,11 @@
 # Lessons: hub / node and networking
 
+## Compare the individual execution import paths (#49082)
+
+The same architecture test can already fail on the base when a new dependency crosses the execution boundary.
+Compare the reported paths. A single forbidden import from the mode engine also appears under each model
+catalog that reaches it. Keep shared mode validation with the execution rules and launcher negotiation in the node.
+
 ## Partial outbox acknowledgments during a write pause (#45608)
 
 A hub can return a successful reply for a prefix of a batch. Use the acknowledged IDs to distinguish a missing
@@ -597,6 +603,10 @@ loopback, not virtual (`pickLANIPv4` in `server/internal/netaddr/setup_ipv4.go`)
 such an interface.
 
 ## A cancelled RPC test must acknowledge cancellation before releasing work (#10342)
+
+For launcher checks, observe cancellation on both the node and the runtime connection (#48971).
+A direct SDK call can pass even when the devices manager or node omits the method from its cancellation
+list. Keep a second probe open on the same connection to confirm that only the intended request stops.
 
 A local context cancellation only starts delivery of `rpc.cancel`; it does not prove the node has processed it. A test that releases a held file write immediately can let the operation finish as `done`, after which polling for `cancelled` times out and the original destination is not restored. Keep the write held until a following `file.operation` request on the same ordered connection has been answered, then release it. Exercise cancellation and normal completion in the same command, and keep the existing deadline, cleanup and restoration assertions.
 

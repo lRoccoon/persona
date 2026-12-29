@@ -52,6 +52,10 @@ func (in createArgs) validate() error {
 }
 
 func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
+	return describeActionWithToken(name, raw, "")
+}
+
+func describeActionWithToken(name string, raw json.RawMessage, token string) (map[string]any, error) {
 	if name != "youtrack_create_issue" {
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
@@ -62,9 +66,9 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	summary := "Create YouTrack issue in project " + sanitizeInline(in.ProjectID) +
-		"\nSummary: " + sanitizeInline(in.Summary)
-	if desc := clipText(sanitizeInline(in.Description), maxSummaryDescChars); desc != "" {
+	summary := "Create YouTrack issue in project " + redactedInline(in.ProjectID, token) +
+		"\nSummary: " + redactedInline(in.Summary, token)
+	if desc := clipText(redactedInline(in.Description, token), maxSummaryDescChars); desc != "" {
 		summary += "\nDescription: " + desc
 	}
 	return map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": summary}, nil
@@ -126,11 +130,15 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if hub != nil {
 			_ = hub.Invalidate(pageUI)
 		}
-		return "Created YouTrack issue " + item.IDReadable + ": " + item.Summary, nil
+		return "Created YouTrack issue " + redactedInline(item.IDReadable, c.token) + ": " + redactedInline(item.Summary, c.token), nil
 	}
 	text, _, err := receipts.commitCtx(ctx, requestID, key, key, fn)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"text": text}, nil
+	token := ""
+	if c != nil {
+		token = c.token
+	}
+	return map[string]any{"text": redactedInline(text, token)}, nil
 }

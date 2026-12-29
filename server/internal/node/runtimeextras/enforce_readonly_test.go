@@ -673,13 +673,14 @@ func TestDirectModesReadonlyReplyAction(t *testing.T) {
 		{name: "entry enforced effort only with bypass reply refuses", enforceRO: true, requested: "", reply: proto.ModeBypass, wantRefuse: true, wantClear: true},
 		{name: "entry enforced explicit mode refuses", enforceRO: true, requested: proto.ModeBypass, reply: proto.ModeBypass, wantRefuse: true, wantClear: true},
 		{name: "entry enforced effort only with default reply clears", enforceRO: true, requested: "", reply: proto.ModeDefault, wantClear: true},
+		{name: "legacy default gate rejects plan reply", enforceRO: true, reply: proto.ModePlan, wantRefuse: true, wantClear: true},
 		{name: "entry enforced empty reply clears", enforceRO: true, requested: "", reply: "", wantClear: true},
 		{name: "late binding effort only with bypass reply refuses", enforceRO: false, protectedNow: true, requested: "", reply: proto.ModeBypass, wantRefuse: true, wantClear: true},
 		{name: "late binding effort only with default reply clears", enforceRO: false, protectedNow: true, requested: "", reply: proto.ModeDefault, wantClear: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			refuse, clear := DirectModesReadonlyReplyAction(tt.enforceRO, tt.protectedNow, tt.requested, tt.reply)
+			refuse, clear := DirectModesReadonlyReplyAction(tt.enforceRO, tt.protectedNow, tt.requested, tt.reply, proto.ModeDefault)
 			if refuse != tt.wantRefuse || clear != tt.wantClear {
 				t.Fatalf("action = (%v, %v), want (%v, %v)", refuse, clear, tt.wantRefuse, tt.wantClear)
 			}

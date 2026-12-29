@@ -2,6 +2,24 @@
 
 Your own Home Assistant in Persona: areas and devices on the main navigation (with an optional 3D cutaway RoomPlan view and live UI v6 camera snapshots capped within the hub's 4 MB `ui.image` limit), one-tap shortcuts saved as Home Assistant scripts, search, controls and history; assistant tools for the logbook, long-term statistics and energy, automations and scripts, calls by area that skip devices' settings, speaking on a speaker and camera snapshots, whose writes the phone confirms; and watch rules that notify the phone or wake the assistant when something happens at home.
 
+## Open a live camera feed
+
+In **Camera live stream links** (`camera_stream_links`), enter one exact
+camera entity ID and its HTTPS viewer URL per line, up to 50 entries.
+
+```text
+camera.porch https://cameras.example.com/porch
+```
+
+**Watch live** opens the viewer from the camera's snapshot on its detail
+page (UI v6 or later). Only visible, available cameras with a matching
+entry get a link. Leave the setting empty to keep snapshots alone.
+
+The extension never fetches the URL. Anyone who can see the link can
+read the full address, so use a viewer that handles sign-in and omit
+tokens and credentials. Native links require HTTPS. Invalid entries and
+URLs over 2,048 bytes are skipped. The last valid entry for a camera wins.
+
 ## Review time inside a sensor range
 
 Ask Assistant “Over the last 24 hours, how long did this sensor stay

@@ -10,9 +10,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
+	"github.com/nwverse/persona/server/internal/assistant/task/orphans"
+	"github.com/nwverse/persona/server/internal/assistant/task/orphans/orphantest"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -61,11 +64,8 @@ func TestBriefDirectionsListStoppedWork(t *testing.T) {
 	card := func(id, sid, kind, title, question string, private bool, age time.Duration) {
 		t.Helper()
 		e.s.fleet.mu.Lock()
-		if e.s.fleet.interactions == nil {
-			e.s.fleet.interactions = map[string]*pending{}
-		}
-		e.s.fleet.interactions[id] = &pending{ix: proto.Interaction{ID: id, MachineID: "server", SessionID: sid, Kind: kind,
-			TaskTitle: title, Questions: []proto.Question{{Question: question}}, CreatedAt: now.Add(-age), Private: private}}
+		pendCard(e.s, cardbooktest.Card{Ix: proto.Interaction{ID: id, MachineID: "server", SessionID: sid, Kind: kind,
+			TaskTitle: title, Questions: []proto.Question{{Question: question}}, CreatedAt: now.Add(-age), Private: private}})
 		e.s.fleet.mu.Unlock()
 	}
 
@@ -118,13 +118,8 @@ func TestBriefDirectionsListStoppedWork(t *testing.T) {
 	orphaned := task("Agent closed on a quota error")
 	link(orphaned, "s-orphan", proto.Session{Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: now.Add(-time.Hour), TurnError: "quota"})
 	orphanSince := now.Add(-45 * time.Minute)
-	e.s.orphans.mu.Lock()
-	if e.s.orphans.now == nil {
-		e.s.orphans.now, e.s.orphans.seen = map[string]TodoOrphan{}, map[string]time.Time{}
-	}
-	e.s.orphans.now[orphaned] = TodoOrphan{Since: orphanSince}
-	e.s.orphans.seen[orphaned] = orphanSince
-	e.s.orphans.mu.Unlock()
+	orphantest.Look(&e.s.orphans).SetObservation(orphaned, "", orphanSince, time.Time{}, "")
+	orphantest.Look(&e.s.orphans).SetSeen(map[string]time.Time{orphaned: orphanSince})
 
 	overdue := task("Past its expected finish")
 	released(overdue, now.Add(-3*time.Hour))
@@ -226,10 +221,7 @@ func TestBriefDirectionsListStoppedWork(t *testing.T) {
 	}
 
 	// First discovery of an already-closed session uses its actual last activity when no supervisor orphan mark exists.
-	e.s.orphans.mu.Lock()
-	delete(e.s.orphans.now, orphaned)
-	delete(e.s.orphans.seen, orphaned)
-	e.s.orphans.mu.Unlock()
+	orphantest.Look(&e.s.orphans).Delete(orphaned)
 	dirs, _ = e.s.briefDirections(ctx, now, i18n.ZhHans, testWeb)
 	foundOrphan := false
 	for _, d := range dirs {
@@ -400,11 +392,11 @@ func TestBriefingWaitsSettingUsesSupervisionDefaultsAndApprovalChange(t *testing
 	}
 	defaults := inForce()
 	if defaults.StalledMinutes != int(superviseStallMin/time.Minute) || defaults.SilentMinutes != int(superviseSilentMin/time.Minute) ||
-		defaults.OrphanMinutes != int(orphanOfflineAfter/time.Minute) || defaults.CardMinutes != int(superviseNeedsAfter/time.Minute) || defaults.MaxRows != 15 {
+		defaults.OrphanMinutes != int(orphans.OfflineAfter/time.Minute) || defaults.CardMinutes != int(superviseNeedsAfter/time.Minute) || defaults.MaxRows != 15 {
 		t.Fatalf("defaults no longer come from supervision: %+v", defaults)
 	}
 	w := defaultTestWaits(t, s)
-	if w.StalledAfter(0) != superviseStallMin || w.SilentAfter(0) != superviseSilentMin || w.OrphanAfter() != orphanOfflineAfter ||
+	if w.StalledAfter(0) != superviseStallMin || w.SilentAfter(0) != superviseSilentMin || w.OrphanAfter() != orphans.OfflineAfter ||
 		w.CardAfter() != superviseNeedsAfter || w.StalledAfter(40) != stallAfter(40) || w.SilentAfter(100) != silentAfter(100) {
 		t.Fatalf("the default wait rules differ from supervision's floors")
 	}

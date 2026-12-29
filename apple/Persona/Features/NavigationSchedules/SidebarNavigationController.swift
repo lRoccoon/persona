@@ -5,9 +5,9 @@ import PersonaNavigationSchedules
 import PersonaWire
 
 /// Canonical sidebar pages managed on iOS and synced through `/api/v1/navigation`.
-/// Assistant and Agents stay primary destinations. All built-in sidebar pages (including `settings`) default to
-/// hidden until explicitly opted in via `sidebar_enabled` (`navigation_sidebar_visibility_v2`), while Settings remains
-/// reachable via the footer/top-bar/switcher recovery entries.
+/// Assistant and Agents stay primary destinations. All sidebar pages — built-in pages (including `settings`) and
+/// extension pages (`p:*`) — default to hidden until explicitly opted in via `sidebar_enabled`
+/// (`navigation_sidebar_visibility_v2`), while Settings remains reachable via the footer/top-bar/switcher recovery entries.
 enum SidebarNavigationCatalog {
     nonisolated struct PageItem: Identifiable, Equatable, Sendable {
         let id: NavigationPageID
@@ -166,6 +166,19 @@ enum SidebarNavigationCatalog {
         }
     }
 
+    private nonisolated static func enabledContains(_ enabled: Set<NavigationPageID>, _ page: NavigationPageID) -> Bool {
+        enabled.contains(page) || enabled.contains { id in
+            NavigationSidebarVisibility.canonicalPageID(id) == page
+        }
+    }
+
+    /// Under `navigation_sidebar_visibility_v2`, matches Web's `projectLegacyHealthEnabled`: an explicit opt-in
+    /// under either `p:health/home` or the legacy built-in `health` key keeps the merged Health entry visible until
+    /// disabled (and disabling clears both keys via `HealthExtensionVisibilityPolicy`).
+    nonisolated static func isHealthExtensionEnabled(_ enabled: Set<NavigationPageID>) -> Bool {
+        enabledContains(enabled, healthExtensionHome) || enabledContains(enabled, health)
+    }
+
     /// Web's `projectLegacyHealthOmitted` only lets an explicit `p:health/home` placement override legacy `health`
     /// omission. Legacy `health` shown/hidden placement is inherited by `healthExtensionVisibility` when no explicit
     /// extension placement exists, and never overrides an omission. The rule is injectable so a mutant can run the
@@ -190,34 +203,13 @@ enum SidebarNavigationCatalog {
         return !placementRule.hasExplicitPlacement(arrangement)
     }
 
-    /// Projects Health extension omission onto the merged `health` key for callers that pass `sidebarOmitted`
-    /// directly to `showsEntry`.
-    nonisolated static func healthExtensionOmitted(
-        _ omitted: Set<NavigationPageID>,
-        arrangement: NavigationArrangement,
-        placementRule: HealthExtensionPlacementRule = .production
-    ) -> Set<NavigationPageID> {
-        var next = omitted
-        if omittedContains(omitted, healthExtensionHome) {
-            next.insert(health)
-        } else if omittedContains(omitted, health) {
-            if placementRule.hasExplicitPlacement(arrangement) {
-                next.remove(health)
-            } else {
-                next.insert(health)
-            }
-        }
-        return next
-    }
-
     /// Resolves whether a page is shown in the sidebar list once opted in via `sidebar_enabled`.
-    /// Built-in opt-in is gated separately by `showsEntry(..., enabling:)` so `isVisible` only checks whether
-    /// an opted-in (or extension) page is explicitly sent to More (`pages.hidden`).
+    /// Opt-in is gated separately by `showsEntry(..., enabling:)` so `isVisible` only checks whether
+    /// an opted-in page is explicitly sent to More (`pages.hidden`).
     nonisolated static func isVisible(_ page: PageItem, in arrangement: NavigationArrangement) -> Bool {
         switch visibility(of: page, in: arrangement) {
         case .hidden: false
-        case .shown: true
-        case .automatic: page.isExtension ? page.defaultVisible : true
+        case .shown, .automatic: true
         }
     }
 
@@ -228,8 +220,8 @@ enum SidebarNavigationCatalog {
     }
 
     /// Splits pages into currently visible (draggable) rows and hidden/opt-in rows.
-    /// Built-in pages (including `settings` and fixed places) start in `hidden` until listed in `enabled` (and not `omitted`).
-    /// Extension pages (`p:`) stay in `pages` unless listed in `omitted`.
+    /// All sidebar pages — built-in (including `settings` and fixed places) and extension (`p:`) — start in `hidden`
+    /// until listed in `enabled` (and not `omitted`).
     struct EditorPages {
         var pages: [PageItem] = []
         var hidden: [PageItem] = []
@@ -320,10 +312,11 @@ enum SidebarNavigationCatalog {
 
     /// Evaluates sidebar / More visibility for a page key under the v2 default-hidden contract:
     /// - Primary shell destinations (`assistant`/`persona`, `agents`) remain shown unless explicitly omitted.
-    /// - Extension pages (`p:`) remain shown unless explicitly omitted.
-    /// - The merged `health` entry follows extension defaults when the official Health extension is installed.
-    /// - All other built-in pages (including `settings`, `home`, `inbox`, `todos`, etc.) are shown only when
-    ///   `key ∈ enabled` AND `key ∉ omitted` (accepting local route aliases such as `published-pages` <-> `published`).
+    /// - The merged `health` entry requires `p:health/home ∈ enabled` (and not omitted) when the official Health
+    ///   extension is installed.
+    /// - All other sidebar pages — built-in (including `settings`, `home`, `inbox`, `todos`, etc.) and extension (`p:`) —
+    ///   are shown only when `key ∈ enabled` AND `key ∉ omitted` (accepting local route aliases such as
+    ///   `published-pages` <-> `published`).
     nonisolated static func showsEntry(
         _ key: String,
         omitting omitted: Set<NavigationPageID>,
@@ -334,15 +327,15 @@ enum SidebarNavigationCatalog {
     ) -> Bool {
         guard let canonical = NavigationSidebarVisibility.canonicalPageID(key) else { return false }
         if canonical == health && healthExtensionBacked {
-            return !isHealthExtensionOmitted(
+            guard !isHealthExtensionOmitted(
                 omitted, arrangement: arrangement, placementRule: placementRule
-            )
+            ) else { return false }
+            return isHealthExtensionEnabled(enabled)
         }
         let aliases = pageAliases(for: canonical)
         if aliases.contains(where: { omittedContains(omitted, $0) }) { return false }
         if primaryEntries.contains(canonical.rawValue) { return true }
-        if NavigationSidebarVisibility.isExtensionPage(canonical) { return true }
-        return aliases.contains(where: { enabled.contains($0) })
+        return aliases.contains(where: { enabledContains(enabled, $0) })
     }
 
     private nonisolated static func pageAliases(for canonical: NavigationPageID) -> [NavigationPageID] {
@@ -355,8 +348,8 @@ enum SidebarNavigationCatalog {
         }
     }
 
-    /// Returns visible pages in confirmed sidebar order, honoring `sidebar_enabled` (default-hidden built-ins),
-    /// `sidebar_omitted`, and `hiddenFallback` before the first store load completes.
+    /// Returns visible pages in confirmed sidebar order, honoring `sidebar_enabled` (default-hidden built-ins and
+    /// extension pages), `sidebar_omitted`, and `hiddenFallback` before the first store load completes.
     nonisolated static func visiblePages(
         _ available: [PageItem],
         using arrangement: NavigationArrangement,
@@ -367,14 +360,16 @@ enum SidebarNavigationCatalog {
         placementRule: HealthExtensionPlacementRule = .production
     ) -> [PageItem] {
         let healthExtensionBacked = hasHealthExtensionBackedPage(in: available)
-        let sidebarOmitted = healthExtensionBacked
-            ? healthExtensionOmitted(
+        var sidebarOmitted = rawSidebarOmitted
+        if healthExtensionBacked {
+            if isHealthExtensionOmitted(
                 rawSidebarOmitted, arrangement: arrangement, placementRule: placementRule
-            )
-            : rawSidebarOmitted
-        let sidebarEnabled = healthExtensionBacked
-            ? rawSidebarEnabled.union([health])
-            : rawSidebarEnabled
+            ) {
+                sidebarOmitted.insert(health)
+            } else {
+                sidebarOmitted = sidebarOmitted.filter { NavigationSidebarVisibility.canonicalPageID($0) != health }
+            }
+        }
         return orderedCatalog(available, using: arrangement).filter { page in
             guard showsEntry(page.id.rawValue, omitting: sidebarOmitted) else { return false }
             if !isLoaded, let legacy = hubVisibilityPage(for: page.id), hiddenFallback.contains(legacy) {
@@ -382,12 +377,19 @@ enum SidebarNavigationCatalog {
             }
             return isVisible(page, in: arrangement)
         }.filter { page in
-            showsEntry(page.id.rawValue, omitting: sidebarOmitted, enabling: sidebarEnabled)
+            showsEntry(
+                page.id.rawValue,
+                omitting: rawSidebarOmitted,
+                enabling: rawSidebarEnabled,
+                healthExtensionBacked: healthExtensionBacked,
+                arrangement: arrangement,
+                placementRule: placementRule
+            )
         }
     }
 
-    /// Builds the editable iOS sidebar catalog in default order. Built-in pages default to hidden (`defaultVisible: false`)
-    /// until explicitly opted in via `sidebar_enabled`; extension pages (`p:`) default to visible.
+    /// Builds the editable iOS sidebar catalog in default order. All sidebar pages — built-in and extension (`p:`) —
+    /// default to hidden (`defaultVisible: false`) until explicitly opted in via `sidebar_enabled`.
     @MainActor static func availablePages(
         hasMessages: Bool,
         hasStarred: Bool,
@@ -420,7 +422,7 @@ enum SidebarNavigationCatalog {
             let healthExtensionInstalled = hasHealthExtensionHomeSlot(in: extensionPages)
             items.append(PageItem(
                 id: health, title: String(localized: "Health"), subtitle: nil, symbol: Theme.Icon.health,
-                defaultVisible: healthExtensionInstalled, isExtension: healthExtensionInstalled
+                defaultVisible: false, isExtension: healthExtensionInstalled
             ))
         }
         items.append(PageItem(id: machines, title: String(localized: "Resources"), subtitle: nil, symbol: Theme.Icon.machines, defaultVisible: false, isExtension: false))
@@ -436,7 +438,7 @@ enum SidebarNavigationCatalog {
                 title: place.title,
                 subtitle: place.ownerName,
                 symbol: ExtensionSlots.icon(place.icon),
-                defaultVisible: true,
+                defaultVisible: false,
                 isExtension: true
             ))
         }
@@ -464,12 +466,20 @@ nonisolated struct HealthExtensionPlacementRule: Sendable {
     }
 }
 
-/// Pure two-step write plan for the merged Health entry when the official Health extension is installed.
-/// Web keys the extension entry as `p:health/home`, so iOS mirrors its writes: the extension key first, then legacy
-/// `health` cleanup when still present. Every follow-up write re-checks the generation fence immediately before it is
-/// sent, with no `await` in between.
+/// Pure multi-step write plan for the merged Health entry when the official Health extension is installed.
+/// Web keys the extension entry as `p:health/home`, so iOS mirrors its writes:
+/// - On v2 hubs (`canUpdateV2 == true`):
+///   - Show (`visible: true`): `enable_page p:health/home`, then `restore_page p:health/home` if omitted, then
+///     `restore_page health` if legacy `health` is omitted (when v1 omission writes are supported).
+///   - Hide (`visible: false`): `disable_page p:health/home`, then `disable_page health` if legacy `health` is enabled, then `omit_page p:health/home` when v1 omission writes are supported so N-1 clients also hide Health.
+/// - On v1-only hubs (`canUpdateV2 == false`):
+///   - Show (`visible: true`): `restore_page p:health/home` / `restore_page health` if omitted, paired with local opt-in.
+///   - Hide (`visible: false`): `omit_page p:health/home`, paired with clearing local opt-in for `p:health/home` & `health`.
+/// Every follow-up write re-checks the generation fence immediately before it is sent, with no `await` in between.
 nonisolated enum HealthExtensionVisibilityPolicy {
-    enum Step: Equatable, Sendable {
+    enum Step: Equatable, Hashable, Sendable {
+        case enableHealthHome
+        case disableHealthHome
         case restoreHealthHome
         case restoreLegacyHealth
         case omitHealthHome
@@ -477,6 +487,10 @@ nonisolated enum HealthExtensionVisibilityPolicy {
 
         var update: NavigationClient.SidebarUpdate? {
             switch self {
+            case .enableHealthHome:
+                NavigationClient.SidebarUpdate(.enable, page: SidebarNavigationCatalog.healthExtensionHome)
+            case .disableHealthHome:
+                NavigationClient.SidebarUpdate(.disable, page: SidebarNavigationCatalog.healthExtensionHome)
             case .restoreHealthHome:
                 NavigationClient.SidebarUpdate(.restore, page: SidebarNavigationCatalog.healthExtensionHome)
             case .restoreLegacyHealth:
@@ -489,21 +503,50 @@ nonisolated enum HealthExtensionVisibilityPolicy {
         }
     }
 
-    static func firstStep(visible: Bool) -> Step {
-        visible ? .restoreHealthHome : .omitHealthHome
+    static func firstStep(
+        visible: Bool,
+        omitted: Set<NavigationPageID> = [],
+        canUpdateV1: Bool = true,
+        canUpdateV2: Bool
+    ) -> Step? {
+        if canUpdateV2 {
+            return visible ? .enableHealthHome : .disableHealthHome
+        }
+        guard canUpdateV1 else { return nil }
+        if visible {
+            if omitted.contains(SidebarNavigationCatalog.healthExtensionHome) {
+                return .restoreHealthHome
+            }
+            if omitted.contains(SidebarNavigationCatalog.health) {
+                return .restoreLegacyHealth
+            }
+            return nil
+        }
+        return .omitHealthHome
     }
 
-    /// The follow-up legacy cleanup still needed after the first write succeeded, given the hub state that write left.
+    /// The next follow-up cleanup still needed after a prior write succeeded, given the hub state it left.
     static func followUpStep(
         visible: Bool,
         omitted: Set<NavigationPageID>,
         enabled: Set<NavigationPageID>,
+        canUpdateV1: Bool = true,
         canUpdateV2: Bool
     ) -> Step? {
         if visible {
+            guard canUpdateV1 else { return nil }
+            if omitted.contains(SidebarNavigationCatalog.healthExtensionHome) {
+                return .restoreHealthHome
+            }
             return omitted.contains(SidebarNavigationCatalog.health) ? .restoreLegacyHealth : nil
         }
-        return enabled.contains(SidebarNavigationCatalog.health) && canUpdateV2 ? .disableLegacyHealth : nil
+        if canUpdateV2 && enabled.contains(SidebarNavigationCatalog.health) {
+            return .disableLegacyHealth
+        }
+        if canUpdateV1 && !omitted.contains(SidebarNavigationCatalog.healthExtensionHome) {
+            return .omitHealthHome
+        }
+        return nil
     }
 
     /// Generation fence re-checked immediately before each follow-up write.
@@ -623,7 +666,7 @@ nonisolated struct SidebarPlaceAvailability: Equatable, Sendable {
     private(set) var isDemoMode = false
     private(set) var updatingEntry: NavigationPageID?
     private(set) var sidebarFailure: NavigationFailure?
-    /// Local opt-in built-in page keys used when the bound hub lacks `navigation_sidebar_visibility_v2` or in Demo Mode.
+    /// Local opt-in sidebar page keys used when the bound hub lacks `navigation_sidebar_visibility_v2` or in Demo Mode.
     private(set) var localEnabledPages: Set<NavigationPageID> = []
     /// Latched once `navigation_sidebar_visibility_v2` is observed or restored from the persisted cache for this hub
     /// binding, so cold offline launches and reconnects keep showing the hub's cached `sidebar_enabled` until a live
@@ -664,7 +707,7 @@ nonisolated struct SidebarPlaceAvailability: Equatable, Sendable {
         usesSyncedSidebarEnabled(features: features) ? snapshot.sidebarEnabled : localEnabledPages
     }
 
-    /// Whether the user can toggle built-in sidebar visibility (via v2 hub sync, v1/legacy local fallback, or Demo Mode).
+    /// Whether the user can toggle sidebar visibility locally (v1/legacy hub fallback or Demo Mode).
     func canToggleLocalSidebarVisibility(features: Set<String>) -> Bool {
         if isDemoMode { return true }
         return isBound && hasFullAccess && !usesSyncedSidebarEnabled(features: features)
@@ -940,11 +983,11 @@ nonisolated struct SidebarPlaceAvailability: Equatable, Sendable {
     }
 
     /// Toggles a page's visibility in the sidebar / More list:
-    /// - Built-in pages (including `settings`) use `enable_page` / `disable_page` on v2 hubs (and automatically clear
-    ///   `sidebar_omitted` via `restore_page` when enabling), or device-local `StateCache` fallback on older hubs.
-    /// - Extension pages (`p:`) use `omit_page` / `restore_page` on v1/v2 hubs.
-    /// - The merged `health` entry uses the installed Health extension's `p:health/home` omission when
-    ///   `extensionPages` contains its nav page slot, and clears legacy `health` omission/enabling too.
+    /// - All sidebar pages (built-in including `settings`, and extension `p:*`) use `enable_page` / `disable_page` on
+    ///   v2 hubs (automatically clearing `sidebar_omitted` via `restore_page` when enabling), or device-local
+    ///   `StateCache` fallback on older hubs / Demo Mode (preserving v1 hub `restore_page` / extension `omit_page`).
+    /// - The merged `health` entry mirrors Web's `p:health/home` key when `extensionPages` contains the official
+    ///   Health extension's nav page slot, and clears legacy `health` omission/enabling too.
     @discardableResult
     func setPageVisible(
         _ page: NavigationPageID,
@@ -957,18 +1000,54 @@ nonisolated struct SidebarPlaceAvailability: Equatable, Sendable {
            SidebarNavigationCatalog.hasHealthExtensionHomeSlot(in: extensionPages) {
             return setHealthExtensionVisible(visible, features: features)
         }
-        if NavigationSidebarVisibility.isBuiltInPage(canonical) {
-            if canUpdateSidebarEnabled(features: features) {
-                return updateSidebar(visible ? .enable : .disable, page: canonical, features: features)
-            }
-            // Local fallback when the hub predates navigation_sidebar_visibility_v2.
-            updateLocalEnabledPage(canonical, visible: visible)
-            if visible, snapshot.sidebarOmitted.contains(canonical), canUpdateSidebar(features: features) {
-                return updateSidebar(.restore, page: canonical, features: features)
-            }
-            return nil
+        if canUpdateSidebarEnabled(features: features) {
+            return updateSidebar(visible ? .enable : .disable, page: canonical, features: features)
         }
-        return updateSidebar(visible ? .restore : .omit, page: canonical, features: features)
+        guard canToggleLocalSidebarVisibility(features: features) else { return nil }
+        // Local fallback when the hub predates navigation_sidebar_visibility_v2 (or Demo Mode).
+        if canUpdateSidebar(features: features) {
+            if visible, snapshot.sidebarOmitted.contains(canonical) {
+                return updateLocalPageWithSidebarPatch(
+                    .restore, page: canonical, localVisible: true, features: features
+                )
+            }
+            if !visible, NavigationSidebarVisibility.isExtensionPage(canonical) {
+                return updateLocalPageWithSidebarPatch(
+                    .omit, page: canonical, localVisible: false, features: features
+                )
+            }
+        }
+        updateLocalEnabledPage(canonical, visible: visible)
+        return nil
+    }
+
+    @discardableResult
+    private func updateLocalPageWithSidebarPatch(
+        _ op: NavigationClient.SidebarUpdate.Operation,
+        page: NavigationPageID,
+        localVisible: Bool,
+        features: Set<String>
+    ) -> Task<Void, Never>? {
+        guard canUpdateSidebar(features: features), updatingEntry == nil, !snapshot.isSaving,
+              let edit = NavigationClient.SidebarUpdate(op, page: page), let store, let binding else { return nil }
+        let gen = generation
+        let previous = pendingEdits
+        updatingEntry = edit.page
+        sidebarFailure = nil
+        return Task {
+            await previous?.value
+            guard self.generation == gen else { return }
+            let before = self.snapshot.confirmedArrangement
+            let failure = await store.updateSidebar(edit, restoreIfOmitted: false)
+            let latest = Snapshot(await store.state)
+            guard self.generation == gen else { return }
+            if failure == nil {
+                self.updateLocalEnabledPage(edit.page, visible: localVisible)
+            }
+            self.updatingEntry = nil
+            self.sidebarFailure = failure
+            self.publish(latest, previousConfirmed: before, binding: binding)
+        }
     }
 
     private func persistLocalEnabledPages() {
@@ -985,39 +1064,83 @@ nonisolated struct SidebarPlaceAvailability: Equatable, Sendable {
 
     @discardableResult
     private func setHealthExtensionVisible(_ visible: Bool, features: Set<String>) -> Task<Void, Never>? {
-        guard canUpdateSidebar(features: features), updatingEntry == nil, !snapshot.isSaving,
+        let canUpdateV2 = canUpdateSidebarEnabled(features: features)
+        let canUpdateV1 = canUpdateSidebar(features: features)
+        if !canUpdateV2 && !canUpdateV1 {
+            guard canToggleLocalSidebarVisibility(features: features) else { return nil }
+            if visible {
+                updateLocalEnabledPage(SidebarNavigationCatalog.healthExtensionHome, visible: true)
+            } else {
+                updateLocalEnabledPage(SidebarNavigationCatalog.healthExtensionHome, visible: false)
+                updateLocalEnabledPage(SidebarNavigationCatalog.health, visible: false)
+            }
+            return nil
+        }
+        let initialStep = HealthExtensionVisibilityPolicy.firstStep(
+            visible: visible, omitted: snapshot.sidebarOmitted,
+            canUpdateV1: canUpdateV1, canUpdateV2: canUpdateV2
+        )
+        if initialStep == nil {
+            guard canToggleLocalSidebarVisibility(features: features) else { return nil }
+            if visible {
+                updateLocalEnabledPage(SidebarNavigationCatalog.healthExtensionHome, visible: true)
+            } else {
+                updateLocalEnabledPage(SidebarNavigationCatalog.healthExtensionHome, visible: false)
+                updateLocalEnabledPage(SidebarNavigationCatalog.health, visible: false)
+            }
+            return nil
+        }
+        guard updatingEntry == nil, !snapshot.isSaving,
               let store, let binding else { return nil }
         let gen = generation
         let previous = pendingEdits
         updatingEntry = SidebarNavigationCatalog.health
         sidebarFailure = nil
-        let first = HealthExtensionVisibilityPolicy.firstStep(visible: visible)
-        let canUpdateV2 = canUpdateSidebarEnabled(features: features)
         return Task {
             await previous?.value
             guard self.generation == gen else { return }
             let before = self.snapshot.confirmedArrangement
             var failure: NavigationFailure?
-            if let update = first.update {
-                failure = await store.updateSidebar(update)
+            var attempted: Set<HealthExtensionVisibilityPolicy.Step> = []
+            let initialState = await store.state
+            guard HealthExtensionVisibilityPolicy.allowsFollowUp(
+                captured: gen, current: self.generation
+            ) else { return }
+            if let first = HealthExtensionVisibilityPolicy.firstStep(
+                visible: visible, omitted: initialState.sidebarOmitted,
+                canUpdateV1: canUpdateV1, canUpdateV2: canUpdateV2
+            ), let update = first.update {
+                attempted.insert(first)
+                // Always pass restoreIfOmitted: false so every follow-up write passes through the generation fence.
+                failure = await store.updateSidebar(update, restoreIfOmitted: false)
             }
             if failure == nil {
-                let state = await store.state
+                var state = await store.state
                 guard HealthExtensionVisibilityPolicy.allowsFollowUp(
                     captured: gen, current: self.generation
                 ) else { return }
-                if !visible {
-                    // Clear any v1 local opt-in even when the hub lacks v2, so uninstalling the extension later
-                    // cannot bring the legacy Health entry back.
+                if visible {
+                    if !canUpdateV2 {
+                        self.updateLocalEnabledPage(SidebarNavigationCatalog.healthExtensionHome, visible: true)
+                    }
+                } else {
+                    // Clear any v1 local opt-in even when the hub lacks v2, so uninstalling the extension
+                    // or downgrading later cannot bring Health back.
+                    self.updateLocalEnabledPage(SidebarNavigationCatalog.healthExtensionHome, visible: false)
                     self.updateLocalEnabledPage(SidebarNavigationCatalog.health, visible: false)
                 }
-                let followUp = HealthExtensionVisibilityPolicy.followUpStep(
+                while let followUp = HealthExtensionVisibilityPolicy.followUpStep(
                     visible: visible, omitted: state.sidebarOmitted,
-                    enabled: state.sidebarEnabled, canUpdateV2: canUpdateV2
-                )
-                if let followUp, let update = followUp.update {
+                    enabled: state.sidebarEnabled, canUpdateV1: canUpdateV1, canUpdateV2: canUpdateV2
+                ), !attempted.contains(followUp), let update = followUp.update {
+                    attempted.insert(followUp)
                     // The generation fence above ran with no `await` between it and this write.
-                    failure = await store.updateSidebar(update)
+                    failure = await store.updateSidebar(update, restoreIfOmitted: false)
+                    guard failure == nil else { break }
+                    state = await store.state
+                    guard HealthExtensionVisibilityPolicy.allowsFollowUp(
+                        captured: gen, current: self.generation
+                    ) else { return }
                 }
             }
             let latest = Snapshot(await store.state)
@@ -1028,8 +1151,8 @@ nonisolated struct SidebarPlaceAvailability: Equatable, Sendable {
         }
     }
 
-    /// Resets sidebar visibility back to defaults (`sidebar_enabled: []`, `sidebar_omitted: []`), hiding all built-in
-    /// pages (including `settings`) and restoring all extension pages. Never touches `pages`.
+    /// Resets sidebar visibility back to defaults (`sidebar_enabled: []`, `sidebar_omitted: []`), hiding all sidebar
+    /// pages (built-in including `settings`, and extension pages). Never touches `pages`.
     @discardableResult
     func resetSidebarVisibility(features: Set<String>) -> Task<Void, Never>? {
         guard updatingEntry == nil, !snapshot.isSaving else { return nil }

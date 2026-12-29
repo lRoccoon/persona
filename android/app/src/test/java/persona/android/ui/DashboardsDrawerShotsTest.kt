@@ -144,7 +144,7 @@ class DashboardsDrawerShotsTest {
                                     onTodos = null, todoCount = 0, showTodos = false, inboxCount = 0,
                                     settingsCount = 0, settingsDot = false, settingsBadge = null, pages = rows(w, pages),
                                     onPage = {}, onRetired = {},
-                                    sidebarEnabled = listOf("machines"))
+                                    sidebarEnabled = listOf("machines") + pages.map { extensionSidebarKey(it.extension, it.id) })
                             }
                         }
                     }

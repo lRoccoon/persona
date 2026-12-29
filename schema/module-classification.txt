@@ -209,6 +209,8 @@ go server/internal/assistant/cardburst core
 go server/internal/assistant/cardburst/integration core
 go server/internal/assistant/cardpolicy core
 go server/internal/assistant/cardpolicy/cardledger core
+go server/internal/assistant/conversation/cardbook core
+go server/internal/assistant/conversation/cardbook/cardbooktest core
 go server/internal/assistant/conversation/cardroute core
 go server/internal/assistant/cardreceipt core
 go server/internal/assistant/cardreport core
@@ -232,6 +234,8 @@ go server/internal/assistant/codexq/codexqtest core
 go server/internal/assistant/commandgate core
 go server/internal/assistant/convattention core
 go server/internal/assistant/conversation/archive core
+go server/internal/assistant/conversation/direction core
+go server/internal/assistant/conversation/direction/directiontest core
 go server/internal/assistant/conversation/mainchat core
 go server/internal/assistant/conversation/relay core
 go server/internal/assistant/conversation/titles core
@@ -601,6 +605,9 @@ go server/internal/assistant/task core
 go server/internal/assistant/task/acceptance core
 go server/internal/assistant/task/acceptance/acceptancetest core
 go server/internal/assistant/task/afterwake core
+go server/internal/assistant/task/background core
+go server/internal/assistant/task/background/backgroundtest core
+go server/internal/assistant/task/background/internal/door core
 go server/internal/assistant/task/briefs core
 go server/internal/assistant/task/briefs/briefstest core
 go server/internal/assistant/task/events core
@@ -610,6 +617,9 @@ go server/internal/assistant/task/lifecycleapi core
 go server/internal/assistant/task/lifecycleapi/integration core
 go server/internal/assistant/task/links core
 go server/internal/assistant/task/links/linksadapt core
+go server/internal/assistant/task/orphans core
+go server/internal/assistant/task/orphans/internal/door core
+go server/internal/assistant/task/orphans/orphantest core
 go server/internal/assistant/task/permconfirm core
 go server/internal/assistant/task/planproposal core
 go server/internal/assistant/task/planproposal/integration core
@@ -1067,6 +1077,7 @@ go server/internal/node/launchhook core
 go server/internal/node/localclitest core
 go server/internal/node/localext core
 go server/internal/node/localext/pluginlease core
+go server/internal/node/localext/program core
 go server/internal/node/machineops core
 go server/internal/node/machineops/displays core
 go server/internal/node/machineops/doctor core

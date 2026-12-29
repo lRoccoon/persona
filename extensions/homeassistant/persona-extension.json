@@ -78,6 +78,16 @@
           "type": "string"
         }
       },
+      "camera_stream_links": {
+        "type": "array",
+        "title": "摄像头实时画面链接",
+        "description": "每行填一个摄像头实体 ID 和 HTTPS 查看地址，用空格隔开。请勿填写账号、密码或令牌。 camera.porch https://cameras.example.com/porch",
+        "maxItems": 50,
+        "items": {
+          "type": "string",
+          "maxLength": 2304
+        }
+      },
       "watches": {
         "type": "array",
         "title": "提醒规则",

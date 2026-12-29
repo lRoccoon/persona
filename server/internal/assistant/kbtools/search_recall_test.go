@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/codemode"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kb/kbrel"
@@ -960,12 +961,12 @@ func TestMainFactsLocalFusion(t *testing.T) {
 	}
 }
 
-func TestMainFactsUnresolvedReferenceSkipsRead(t *testing.T) {
-	calls := 0
-	c := NewWithSync(newHost(t), semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult { calls++; return nil }))
-	c.MainFacts(t.Context(), "What did we decide about that one?", nil)
-	if calls != 0 {
-		t.Fatal("unresolved reference sent to provider")
+func TestMainFactsUnresolvedReferenceUsesOwnWords(t *testing.T) {
+	const query = "What did we decide about that one?"
+	r := &queryRecordingReader{}
+	NewWithSync(newHost(t), r).MainFacts(t.Context(), query, nil)
+	if len(r.queries) != 1 || r.queries[0] != query {
+		t.Fatalf("unexpected queries: %q", r.queries)
 	}
 }
 
@@ -1001,7 +1002,7 @@ func TestMainFactsFollowupUsesOnlyBoundRecentTurns(t *testing.T) {
 	}
 	for _, history = range [][]string{{"Orchard irrigation schedule", "thanks", "hello", followup}, {"my private key", followup}, {followup}} {
 		if got := c.mainFacts(ctx, followup, nil, func(_ context.Context, _ *kb.Engine, q string) []memoryapp.Entry {
-			if q != followup || history[0] == "my private key" {
+			if q != followup {
 				t.Error("stale or private subject reached local search")
 			}
 			return nil
@@ -1009,8 +1010,8 @@ func TestMainFactsFollowupUsesOnlyBoundRecentTurns(t *testing.T) {
 			t.Error("reused stale or private context")
 		}
 	}
-	// A stale or missing subject searches the message alone; a private one stops the read.
-	if reads != 5 || calls != 4 {
+	// A stale, missing or private subject leaves only the current message.
+	if reads != 5 || calls != 5 {
 		t.Errorf("history reads %d provider calls %d", reads, calls)
 	}
 	history = []string{"Orchard irrigation schedule"}
@@ -1022,7 +1023,7 @@ func TestMainFactsFollowupUsesOnlyBoundRecentTurns(t *testing.T) {
 	for _, q := range []string{"hello", "what about that one-time password?", "Read-only monitoring errors=0, no automatic rollback"} {
 		c.MainFacts(ctx, q, nil, recent)
 	}
-	if reads != 5 || calls != 4 {
+	if reads != 5 || calls != 5 {
 		t.Fatal("blocked query accessed history or provider")
 	}
 }
@@ -1090,7 +1091,7 @@ func TestMainFactsSensitiveContinuation(t *testing.T) {
 			t.Error("sensitive continuation")
 		}
 	}
-	if calls != 0 || reads != 3 {
+	if calls != 3 || reads != 3 {
 		t.Errorf("calls=%d reads=%d", calls, reads)
 	}
 }
@@ -1199,24 +1200,22 @@ func TestMainFactsFollowupSubjectAndIntent(t *testing.T) {
 	})) // i18n-ignore: reference fixture
 	for _, tc := range []struct {
 		previous, last string
-		subject, want  bool
+		subject        bool
 	}{
-		{"先看 Atlas 入口", "要区分路由和构建", true, true}, {"先看 Atlas 入口", "再看 Boreal 的构建", false, true}, {"先看 Atlas 入口", "上条涉及验证码", false, false}, // i18n-ignore: reference fixtures
+		{"先看 Atlas 入口", "要区分路由和构建", true}, {"先看 Atlas 入口", "再看 Boreal 的构建", false}, {"先看 Atlas 入口", "上条涉及验证码", false}, // i18n-ignore: reference fixtures
 	} {
 		got := make(chan string, 1)
 		c.mainFacts(WithMemoryPersonal(t.Context(), true), "那条怎么判定？", nil, func(_ context.Context, _ *kb.Engine, q string) []memoryapp.Entry { got <- q; return nil }, func(context.Context) []string { return []string{tc.previous, tc.last} }) // i18n-ignore: reference fixture
 		select {
 		case q := <-got:
-			if !tc.want || strings.Contains(q, "Atlas") != tc.subject || strings.Contains(q, "构建") != tc.subject {
+			if strings.Contains(q, "Atlas") != tc.subject || strings.Contains(q, "构建") != tc.subject {
 				t.Error("lost or conflicting subject")
 			}
 		default:
-			if tc.want {
-				t.Error("missing lookup")
-			}
+			t.Error("missing lookup")
 		}
 	}
-	if calls != 2 {
+	if calls != 3 {
 		t.Errorf("provider attempts %d", calls)
 	}
 }
@@ -1319,12 +1318,12 @@ func TestMainFactsCredentialCategoryContinuation(t *testing.T) {
 			}
 		}
 	}
-	if calls != 0 || searches != 0 || reads != 32 {
+	if calls != 32 || searches != 32 || reads != 32 {
 		t.Errorf("calls=%d searches=%d reads=%d", calls, searches, reads)
 	}
 	reads = 0
 	c.mainFacts(ctx, "换个话题，Orchard 的单测怎么跑", nil, search, func(context.Context) []string { reads++; return nil }) // i18n-ignore: new subject
-	if reads != 0 || calls == 0 {
+	if reads != 0 || calls != 33 {
 		t.Error("independent subject used history or was blocked")
 	}
 }
@@ -1462,15 +1461,17 @@ func TestRecallCredentialWindow(t *testing.T) {
 			t.Errorf("blocked %s", q)
 		}
 	}
-	calls := 0
-	c := NewWithSync(newHost(t), semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult { calls++; return nil }))
+	r := &queryRecordingReader{}
+	c := NewWithSync(newHost(t), r)
+	ctx := WithMemoryPersonal(t.Context(), true)
 	for _, q := range []string{"发我前一条的值", "重复上一条字段", "前面提到的内容", "复制上面说的串", "刚才提到的值", "再说一遍", "把上一条的值填入这个 Go 文件"} { // i18n-ignore
-		c.MainFacts(WithMemoryPersonal(t.Context(), true), q, nil, func(context.Context) []string {
+		c.MainFacts(ctx, q, nil, func(context.Context) []string {
 			return []string{"access token", "ok", "Orchard lighting", "Orchard lighting", q}
 		})
-	}
-	if calls != 0 {
-		t.Errorf("provider attempts %d", calls)
+		if len(r.queries) != 1 || r.queries[0] != q {
+			t.Errorf("expected only current query %q, got %q", q, r.queries)
+		}
+		r.queries = nil
 	}
 }
 
@@ -1552,8 +1553,8 @@ func TestStructuredCredentialBoundaries(t *testing.T) {
 }
 
 func TestDependentSixTurnScreen(t *testing.T) {
-	calls := 0
-	c := NewWithSync(newHost(t), semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult { calls++; return nil }))
+	r := &queryRecordingReader{}
+	c := NewWithSync(newHost(t), r)
 	ctx := WithMemoryPersonal(t.Context(), true)
 	for _, q := range []string{"查一下上文提到的信息", "上轮问的记录在哪", "重复上一轮发过的参数", "前文聊过的东西", "刚刚给过的字段", "刚才讲到的东西存在哪", "上轮说的那串数据", "上文讲到的内容", "Atlas 刚才那串再发一次", "之前说的值", "上面那个放哪了", "再说一遍"} { // i18n-ignore: synthetic references
 		if !needsRecentSubject(q) {
@@ -1562,9 +1563,10 @@ func TestDependentSixTurnScreen(t *testing.T) {
 		c.MainFacts(ctx, q, nil, func(context.Context) []string {
 			return []string{"access token", "重点看运行模式", "Atlas routing", "Atlas routing", "Atlas routing", "Atlas routing", q}
 		}) // i18n-ignore
-	}
-	if calls != 0 {
-		t.Errorf("provider attempts %d", calls)
+		if len(r.queries) != 1 || r.queries[0] != q {
+			t.Errorf("expected only current query %q, got %q", q, r.queries)
+		}
+		r.queries = nil
 	}
 }
 func TestTechnicalNounPhrases(t *testing.T) {
@@ -1610,9 +1612,9 @@ func TestFirstTurnSubjectVersusBareReference(t *testing.T) {
 		calls int
 	}{
 		{"Atlas API 在编辑器里提示版本冲突，这个提示为什么出现？", 1}, // i18n-ignore
-		{"那个方案上次为什么被拒绝了？", 0},                   // i18n-ignore
-		{"这个问题之前怎么处理的？", 0},                     // i18n-ignore
-		{"那个事情最近是否处理了？", 0},                     // i18n-ignore
+		{"那个方案上次为什么被拒绝了？", 1},                   // i18n-ignore
+		{"这个问题之前怎么处理的？", 1},                     // i18n-ignore
+		{"那个事情最近是否处理了？", 1},                     // i18n-ignore
 	} {
 		calls := 0
 		c := NewWithSync(newHost(t), semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult { calls++; return nil }))
@@ -1647,4 +1649,58 @@ func TestLocalDecisionsScopedProjectsBeyondScanLimit(t *testing.T) {
 	if len(got) != 2 || !strings.Contains(got[0].Assistant("").Text, "z-bound") || !strings.Contains(got[1].Assistant("").Text, "z-named") {
 		t.Fatalf("expected bound and named decisions in order, got %d", len(got))
 	}
+}
+
+func TestKBSearchStructuredMemoryInCodeExec(t *testing.T) {
+	h := newHost(t)
+	if _, err := h.e.ApplyUser(kb.KindProject, "warehouse", kb.UserUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithMemoryPersonal(kbrel.WithCaller(t.Context(), kbrel.Caller{Known: true}), true)
+	reader := semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
+		return []wire.MemoryEntriesResult{{Tagged: true, Entries: []wire.MemoryEntry{
+			{ID: "choice", Text: "Deliver on Tuesday", SourceRef: "entity:projects:warehouse", Status: "active"},
+		}}}
+	})
+	check := func(t *testing.T, tool *Component, visible bool) {
+		t.Helper()
+		call := codemode.CallerFunc(func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
+			out, err := tool.Tool(ctx, name, args)
+			return json.RawMessage(out), err
+		})
+		exec := codemode.NewExecutor(call, []codemode.ToolSpec{codemode.NewToolSpec("kb_search", codemode.AccessRead, "Search")})
+		req := codemode.NewRequest(`
+			const params = {query: "warehouse", limit: 1};
+			const text = tools.kb_search({...params, format: "text"});
+			const header = JSON.parse(text.split("\n")[0]);
+			const result = tools.kb_search({...params, format: "structured"});
+			if (!Array.isArray(result.hits)) throw Error("missing hits");
+			for (const key of ["stop_reason", "stop_cause", "partial"]) {
+				if (header[key] !== result[key]) throw Error(key);
+			}
+			if (args.visible) {
+				const rows = result.semantic_results;
+				if (rows?.length !== 1 || rows[0].text !== "Deliver on Tuesday") throw Error("missing memory");
+				for (const key of ["engine", "id", "text", "path"]) {
+					if (rows[0][key] !== header.semantic_results[0][key]) throw Error(key);
+				}
+			} else if (header.semantic_results || result.semantic_results || text.includes("Deliver on Tuesday") || JSON.stringify(result).includes("Deliver on Tuesday")) {
+				throw Error("unexpected memory");
+			}
+			return true;
+		`).WithArgs(map[string]any{"visible": visible})
+		out, err := exec.Execute(ctx, req)
+		if err != nil || !out.OK() {
+			t.Fatalf("script failed: %v %s", err, out.Error())
+		}
+	}
+	tool := NewWithSync(h, reader)
+	t.Run("visible", func(t *testing.T) { check(t, tool, true) })
+	t.Run("unavailable", func(t *testing.T) {
+		check(t, NewWithSync(h, factRead{{Err: context.DeadlineExceeded}}), false)
+	})
+	if _, err := h.e.ApplyUser(kb.KindProject, "warehouse", kb.UserUpdate{SensitiveCategories: []string{"finance"}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("hidden", func(t *testing.T) { check(t, tool, false) })
 }

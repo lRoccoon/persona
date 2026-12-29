@@ -131,6 +131,13 @@ type Runner interface {
 	Run(ctx context.Context)
 }
 
+// WorkGate admits one unit of the connector's own background work (a poll, a cursor migration) while a package
+// replacement drains the program. The drain seam is the extension SDK's ext.DrainGate (same Begin signature); this
+// interface keeps the connector package free of the SDK's lifecycle types. A nil gate admits every unit.
+type WorkGate interface {
+	Begin() (release func(), ok bool)
+}
+
 // Machines is a connector that depends on one of the user's computers (a token read there, data on its disk): the
 // hub tells it when one connects.
 type Machines interface {

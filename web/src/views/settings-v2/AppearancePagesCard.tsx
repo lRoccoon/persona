@@ -4,8 +4,8 @@
 // Visible pages (Sidebar / More) stay in their group hierarchy with drag-and-drop, ↑ / ↓ ordering,
 // group assignment, and New group / rename / reorder / remove controls.
 // Hidden pages stay separated in a quiet collapsible section at the bottom of the same card so hidden
-// built-in pages never display active switches, while still allowing one-click promotion to Sidebar or More.
-// Reset to defaults restores both visibility (all built-in pages hidden, all extension pages shown per #44445)
+// pages never display active switches, while still allowing one-click promotion to Sidebar or More.
+// Reset to defaults restores both visibility (all built-in and extension pages hidden by default)
 // and arrangement/groups, with a single Undo toast restoring both.
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
@@ -47,7 +47,7 @@ import {
   setPageOrder,
   undoSidebarPrefsReset,
 } from "../../lib/sidebar-page-more";
-import { patchSidebarEnabled, patchSidebarVisibility, putSidebarVisibility } from "../../lib/start-page";
+import { patchSidebarEnabled, patchSidebarVisibility, putSidebarVisibility } from "../../lib/sidebar-visibility-write";
 import { useStartPageSynced } from "../../lib/start-page-choice";
 import { Button, Collapse, cx, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -179,9 +179,13 @@ export function SidebarPagesGroup() {
     all,
     hiddenNavPages: rawHidden,
     enabledBuiltInPages: enabledBuiltIns,
+    rawHiddenNavPages,
+    rawEnabledPages,
     syncedVisibility,
     syncedVisibilityV2,
   } = useNavPages();
+  const storedHidden = rawHiddenNavPages ?? rawHidden;
+  const storedEnabled = rawEnabledPages ?? enabledBuiltIns;
   const prefs = useSidebarPrefs();
   const effectivePrefs = projectLegacyHealthPrefs(all.map((p) => p.k), prefs);
   const synced = useStartPageSynced() !== false;
@@ -211,8 +215,7 @@ export function SidebarPagesGroup() {
 
   const name = (id: string) => groups.find((g) => g.id === id)?.title ?? t("sidebar.pages");
 
-  const extensionOmitted = [...rawHidden].filter((k) => !isBuiltInSidebarPage(k));
-  const hasVisibilityChanges = enabledBuiltIns.size > 0 || extensionOmitted.length > 0;
+  const hasVisibilityChanges = enabledBuiltIns.size > 0 || rawHidden.size > 0;
   const canReset = chosen(prefs) || hasVisibilityChanges;
 
   const [dragging, setDragging] = useState<string | null>(null);
@@ -349,8 +352,6 @@ export function SidebarPagesGroup() {
     if (next === current) return;
     if (next === "hidden" && isProtectedNavPage(page.k)) return;
 
-    const builtIn = isBuiltInSidebarPage(page.k);
-
     // Switching an already-visible page between Sidebar and More updates placement only.
     if (current !== "hidden" && next !== "hidden") {
       if (pendingRef.current) return;
@@ -362,19 +363,17 @@ export function SidebarPagesGroup() {
     const targetOwner = owner;
     const epoch = scopeEpochRef.current;
 
-    // Promoting Hidden -> Sidebar or More atomically enables/restores visibility AND sets placement.
+    // Promoting Hidden -> Sidebar or More atomically enables visibility (and clears any prior omission) AND sets placement.
     if (current === "hidden") {
+      const needsEnable = !enabledBuiltIns.has(page.k);
+      const needsUnomit = rawHidden.has(page.k);
       const needsNetwork =
-        (builtIn && (syncedVisibilityV2 || (rawHidden.has(page.k) && syncedVisibility))) ||
-        (!builtIn && rawHidden.has(page.k) && syncedVisibility);
+        (needsEnable && syncedVisibilityV2) ||
+        (needsUnomit && syncedVisibility);
       if (!needsNetwork) {
         if (pendingRef.current) return;
-        if (builtIn) {
-          if (rawHidden.has(page.k)) toggleNavPageHidden(page.k, true);
-          setLocalEnabledNavPage(page.k, true);
-        } else if (rawHidden.has(page.k)) {
-          toggleNavPageHidden(page.k, true);
-        }
+        if (needsUnomit) toggleNavPageHidden(page.k, true);
+        if (needsEnable) setLocalEnabledNavPage(page.k, true);
         setPageShown(page.k, next === "sidebar");
         return;
       }
@@ -383,19 +382,19 @@ export function SidebarPagesGroup() {
         targetOwner,
         epoch,
         async () => {
-          if (builtIn) {
+          if (needsEnable) {
             if (syncedVisibilityV2) {
               if (!(await saveEnabledUnlocked([page.k], true, targetScope, targetOwner, epoch)) || !isSameScope(targetScope, targetOwner, epoch)) return;
-              if (rawHidden.has(page.k) && syncedVisibility) {
-                if (!(await saveOmitUnlocked([page.k], false, targetScope, targetOwner, epoch)) || !isSameScope(targetScope, targetOwner, epoch)) return;
-              }
             } else {
-              if (rawHidden.has(page.k)) {
+              if (needsUnomit) {
                 if (!(await saveOmitUnlocked([page.k], false, targetScope, targetOwner, epoch)) || !isSameScope(targetScope, targetOwner, epoch)) return;
               }
               setLocalEnabledNavPage(page.k, true);
+              setPageShown(page.k, next === "sidebar");
+              return;
             }
-          } else if (rawHidden.has(page.k)) {
+          }
+          if (needsUnomit && syncedVisibility) {
             if (!(await saveOmitUnlocked([page.k], false, targetScope, targetOwner, epoch)) || !isSameScope(targetScope, targetOwner, epoch)) return;
           }
           setPageShown(page.k, next === "sidebar");
@@ -405,33 +404,36 @@ export function SidebarPagesGroup() {
       return;
     }
 
-    // Hiding a visible page disables built-ins or omits extension pages.
-    if (builtIn) {
-      if (syncedVisibilityV2) {
-        await runSerialized(
-          targetScope,
-          targetOwner,
-          epoch,
-          async () => {
-            await saveEnabledUnlocked([page.k], false, targetScope, targetOwner, epoch);
-          },
-          undefined,
-        );
-      } else if (!pendingRef.current) {
-        setLocalEnabledNavPage(page.k, false);
-      }
-    } else if (syncedVisibility) {
+    // Hiding a visible page disables it in sidebar_enabled on v2 hubs (clearing legacy "health" when hiding
+    // p:health/home) and mirrors extension hides to v1 sidebar_omitted so N-1 clients also hide the extension.
+    if (syncedVisibilityV2) {
+      const mirrorOmit = !isBuiltInSidebarPage(page.k) && syncedVisibility && !storedHidden.has(page.k);
       await runSerialized(
         targetScope,
         targetOwner,
         epoch,
         async () => {
-          await saveOmitUnlocked([page.k], true, targetScope, targetOwner, epoch);
+          if (!(await saveEnabledUnlocked([page.k], false, targetScope, targetOwner, epoch)) || !isSameScope(targetScope, targetOwner, epoch)) return;
+          if (mirrorOmit) {
+            await saveOmitUnlocked([page.k], true, targetScope, targetOwner, epoch);
+          }
+        },
+        undefined,
+      );
+    } else if (syncedVisibility && !isBuiltInSidebarPage(page.k)) {
+      await runSerialized(
+        targetScope,
+        targetOwner,
+        epoch,
+        async () => {
+          if (await saveOmitUnlocked([page.k], true, targetScope, targetOwner, epoch) && isSameScope(targetScope, targetOwner, epoch)) {
+            setLocalEnabledNavPage(page.k, false);
+          }
         },
         undefined,
       );
     } else if (!pendingRef.current) {
-      toggleNavPageHidden(page.k, false);
+      setLocalEnabledNavPage(page.k, false);
     }
   };
 
@@ -476,8 +478,8 @@ export function SidebarPagesGroup() {
     const epoch = scopeEpochRef.current;
     const beforePrefs = getSidebarPrefs();
     const hadArrangement = chosen(beforePrefs);
-    const beforeEnabled = [...enabledBuiltIns];
-    const beforeOmitted = syncedVisibility ? [...rawHidden] : resetHiddenNavPages();
+    const beforeEnabled = [...storedEnabled];
+    const beforeOmitted = syncedVisibility ? [...storedHidden] : resetHiddenNavPages();
 
     const saveVisibility = async (restore: boolean, fromUserToast = false) => {
       const stillInScope = () =>

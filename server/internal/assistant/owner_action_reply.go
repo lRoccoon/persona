@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -49,7 +50,7 @@ func (s *Service) resolveAppOwnerReply(ctx context.Context, machine, session, cl
 			if !origin.Terminal {
 				// A restart can leave a durable unanswered proposal unrestored.
 				// Never turn that state into a successful approval receipt.
-				return false, errNotPending
+				return false, cardanswer.ErrNotPending
 			}
 			return true, nil // the first terminal decision already won; a retry has no new effect
 		}
@@ -132,7 +133,7 @@ func (s *Service) botApproveOwnerAction(ctx context.Context, ev botcard.MessageE
 			(ref.CreatedAt.IsZero() || origin.CreatedAt.Equal(ref.CreatedAt)) {
 			s.chat().Note(ctx, larkhost.Target{}, msg.MessageID, i18n.T(s.botLang(ctx), "assistant-channels_plugin.answered_elsewhere"))
 		} else {
-			fail(errNotPending)
+			fail(cardanswer.ErrNotPending)
 		}
 		return true
 	}
@@ -179,7 +180,7 @@ func (s *Service) botApproveOwnerAction(ctx context.Context, ev botcard.MessageE
 		EventID:            "feishu:" + got.Proof.MessageID,
 	}, &interactionExpectation{occurrence: &ix})
 	if err != nil {
-		if errors.Is(err, errNotPending) {
+		if errors.Is(err, cardanswer.ErrNotPending) {
 			s.chat().Note(ctx, larkhost.Target{}, msg.MessageID, i18n.T(s.botLang(ctx), "assistant-channels_plugin.answered_elsewhere"))
 		} else {
 			fail(err)

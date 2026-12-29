@@ -10,6 +10,7 @@ package assembly
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/entitylinks"
@@ -20,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/readiness"
 	"github.com/nwverse/persona/server/internal/assistant/savedplaces"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -57,6 +59,10 @@ type readinessRoutes struct{ component *readiness.Component }
 func (m readinessRoutes) Name() seam.ModuleName { return seam.NewModuleName("readiness") }
 func (m readinessRoutes) Register(k seam.Kernel) {
 	m.component.RoutesOn(kernelRoutes{k})
+	k.Bus(seam.NewTypedBusMethod(assistantwire.ReadinessInvalidateMethod, func(ctx context.Context, p assistantwire.ReadinessInvalidateParams) (buswire.None, error) {
+		m.component.InvalidateMachine(ctx, strings.TrimSpace(string(p.MachineID)))
+		return buswire.None{}, nil
+	}))
 }
 
 // kernelRoutes is platform.Routes over the kernel: the components keep their existing Host port while their routes are
