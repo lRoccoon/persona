@@ -90,6 +90,14 @@ export function isStandaloneCompaction(it: Item): boolean {
   return Boolean(it.compact?.notes?.some((n) => n.trim() === COMMAND_TEXT));
 }
 
+/** What a notice says about a compaction: "ended" when it closes the exchange above it, "inside" when work can go on
+ *  around it (docs/protocol/protocol.md, "Exchanges"). */
+export function compactionNotice(it: Item): "ended" | "inside" | undefined {
+  const note = isCompactedNote(it);
+  if (isCompactionCommand(it) || isStandaloneCompaction(it) || (note && isIdleNote(it))) return "ended";
+  return note || isCompaction(it) ? "inside" : undefined;
+}
+
 /**
  * One compaction is one item: the /compact that asked for it (before the boundary, or after it as claude -p writes it), the boundary, the summary after it and Claude Code's idle
  * note fold into the boundary (its `compact`, the texts in `notes`). A summary whose boundary is on an older page

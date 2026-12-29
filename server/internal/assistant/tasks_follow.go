@@ -1144,7 +1144,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		reconcileBudget()
 	}
 	handledDecision := read && !stopped && answer != "" && s.decisionReplyTurnEnded(cctx, t, last, items, text)
-	cctx = feedwindow.WithTurnAnchor(cctx, turn.Key, cmp.Or(turn.Open, turnOpen(items)))
+	cctx = feedwindow.WithTurnAnchor(cctx, last.SessionID, turn.Key, cmp.Or(turn.Open, turnOpen(items)))
 	switch id := receiptID(t.ID, turn); {
 	case again && turn.Receipt:
 		// Taken up before it had a name, and its receipt went out then (under an id of its own): no second one.

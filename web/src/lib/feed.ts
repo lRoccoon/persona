@@ -21,7 +21,7 @@ export type { PlanTaskPrerequisite };
 import { BUILTIN_MANAGER, conversationManager, defaultManager, itemHeaders, MANAGER_HEADER, managerHeaderFor, noteConversation, routedConversationManager, stampedHeaders } from "./manager-choice";
 import { currentRoster, initialRosterRead, managerOf } from "./managers";
 import { readPersonaToolCall } from "./persona-tool-call";
-import { stripToolResultTimestampHeaders, type ChatLine } from "./turns";
+import { exchangeOpenings, isLateRecord, stripToolResultTimestampHeaders, type ChatLine, type ExchangeOpening } from "./turns";
 import { sameValue } from "./stable-lines";
 import type { TimelineEntryMeta } from "./assistant-timeline-wire";
 import type { Item } from "./types";
@@ -2871,6 +2871,32 @@ function chatLineTimestamp(line: ChatLine): string | undefined {
   }
 }
 
+/** A row that only ends the exchange above it: a recap, a compaction, an interruption, a refusal, an error, or a late
+ *  picture of its work. */
+function endsExchange(line: ChatLine): boolean {
+  if (line.kind === "segment") return !line.live && !line.seg.user && chatLineItems(line).every(isLateRecord);
+  return line.kind === "notice" || line.kind === "recaps" || line.kind === "compact" || line.kind === "apiError";
+}
+
+/** The exchange of each item (exchangeOpenings). Without the transcript, the lines' own items stand for it. */
+function openingsOf(lines: readonly ChatLine[], items: readonly Item[] | undefined, complete: boolean): Map<string, ExchangeOpening> {
+  return exchangeOpenings(items ? [...items] : lines.flatMap(chatLineItems), complete);
+}
+
+/** The time each row's exchange began, for the rows that open one: a card from before it stays above it. */
+function exchangeBounds(lines: readonly (ChatLine | undefined)[], openings: ReadonlyMap<string, ExchangeOpening>): (bigint | undefined)[] {
+  let current: ExchangeOpening | undefined;
+  return lines.map((line) => {
+    if (!line) return undefined;
+    // A result is drawn under its call, also one that woke the agent for a later exchange.
+    const opening = chatLineItems(line).map((item) => (item.kind === "tool_result" ? undefined : openings.get(item.id)))
+      .findLast((found) => found !== undefined);
+    const at = inputTimestamp(line) ?? (opening === current ? undefined : opening?.at);
+    current = opening ?? current;
+    return timeKey(at);
+  });
+}
+
 function buildCausalLineEntries(lines: readonly ChatLine[], rawItems?: readonly Item[]): CausalLineEntry[] {
   const rawById = new Map((rawItems ?? []).map((item) => [item.id, item]));
   const entries: CausalLineEntry[] = [];
@@ -2919,20 +2945,17 @@ function feedCardAnchorId(card: FeedItem): string | null {
   return typeof card.after_item_id === "string" && card.after_item_id.length > 0 ? card.after_item_id : null;
 }
 
-function weaveChronologicalFeedRows(rows: DisplayLine[], cards: readonly FeedItem[]): DisplayLine[] {
+function weaveChronologicalFeedRows(rows: DisplayLine[], cards: readonly FeedItem[], openings: ReadonlyMap<string, ExchangeOpening>): DisplayLine[] {
   if (!cards.length) return rows;
+  const bounds = exchangeBounds(rows.map((row) => (row.kind === "chat" ? row.line : undefined)), openings);
   const sorted = [...cards].sort(compareFeedTime);
   const cardKeys = sorted.map((item) => u7TimeKey({ at: item.at }));
-  // Bound chronological interleaving against anchored/settled feed rows by the next chat line's input time so a
+  // Bound chronological interleaving against anchored/settled feed rows by the next exchange's start so a
   // clock-skewed anchored row never pulls an unanchored card ahead of a later turn.
   const nextChatAt: (bigint | undefined)[] = new Array(rows.length);
   let upcoming: bigint | undefined;
   for (let index = rows.length - 1; index >= 0; index--) {
-    const row = rows[index]!;
-    if (row.kind === "chat") {
-      const at = timeKey(inputTimestamp(row.line));
-      if (at !== undefined) upcoming = at;
-    }
+    upcoming = bounds[index] ?? upcoming;
     nextChatAt[index] = upcoming;
   }
   const merged: DisplayLine[] = [];
@@ -2940,7 +2963,7 @@ function weaveChronologicalFeedRows(rows: DisplayLine[], cards: readonly FeedIte
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index]!;
     if (row.kind === "chat") {
-      const at = timeKey(inputTimestamp(row.line));
+      const at = bounds[index];
       if (at !== undefined) {
         const previous = rows[index - 1];
         const tiesBeforeFold = row.line.kind === "background_fold"
@@ -2978,14 +3001,15 @@ function appendQuickResults(targetRows: DisplayLine[], line: ChatLine): void {
   }
 }
 
-function legacyDisplayLines(lines: ChatLine[], feed: readonly FeedItem[]): DisplayLine[] {
+function legacyDisplayLines(lines: ChatLine[], feed: readonly FeedItem[], items: readonly Item[] | undefined, complete: boolean): DisplayLine[] {
+  const bounds = feed.length ? exchangeBounds(lines, openingsOf(lines, items, complete)) : [];
   const orderedFeed = [...feed].sort(compareFeedTime);
   const feedKeys = orderedFeed.map((item) => u7TimeKey({ at: item.at }));
   const result: DisplayLine[] = [];
   let next = 0;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     const line = lines[lineIndex]!;
-    const at = timeKey(inputTimestamp(line));
+    const at = bounds[lineIndex];
     if (at !== undefined) {
       // Two adjacent background rounds can share a timestamp after compression. A card at that instant belongs
       // between them rather than after the second one; strict ordering is kept for every other line kind.
@@ -3039,9 +3063,9 @@ function causalDisplayLines(
   // causal_seq/causal_epoch) keep their chronological placement bounded by the loaded history window `from`, while
   // still honoring the feed clear fence and branch-rewind retirement (#44369, #42523). They are never held during
   // active turns and never persisted into settledFallbacks.
+  const beforeWindow = (card: FeedItem) => from !== undefined && Date.parse(card.at) < from;
   const activeUnanchored = unanchoredCards.filter((card) =>
-    feedCardSurvivesClearFence(card, fence, floorAtNs)
-    && (from === undefined || !(Date.parse(card.at) < from)),
+    feedCardSurvivesClearFence(card, fence, floorAtNs) && !beforeWindow(card),
   );
   const cards = activeAnchored.map(feedCardEntry);
   const cardById = new Map(activeAnchored.map((card) => [card.id, card]));
@@ -3058,6 +3082,8 @@ function causalDisplayLines(
       resolved.add(card.id);
       continue;
     }
+    // The page with its anchor can still load. A failed turn at the end is no reason to draw it there (#47742).
+    if (options?.hasMore && beforeWindow(card)) continue;
     if (persisted) settled.add(card.id);
     else if (!allAnchorIndex.has(anchorId) && settleMissingAnchor) settled.add(card.id);
   }
@@ -3082,18 +3108,25 @@ function causalDisplayLines(
     resolved,
     settled,
   });
+  const openings = openingsOf(lines, options?.items, from === undefined && !options?.hasMore);
+  const shown = projected.order.flatMap((id) => lineById.get(id) ?? []);
+  const starts = exchangeBounds(shown, openings);
+  const opens = new Set(shown.filter((_, index) => starts[index] !== undefined));
   const result: DisplayLine[] = [];
   for (const id of projected.order) {
     const line = lineById.get(id);
     if (line !== undefined) {
-      result.push({ kind: "chat", id: line.id, line });
+      // The anchored cards are at the end of their exchange, after the rows that end it.
+      let at = result.length;
+      if (endsExchange(line) && !opens.has(line)) while (result[at - 1]?.kind === "feed") at--;
+      result.splice(at, 0, { kind: "chat", id: line.id, line });
       appendQuickResults(result, line);
       continue;
     }
     const card = cardById.get(id);
     if (card !== undefined) result.push({ kind: "feed", id: "feed-" + card.id, item: card });
   }
-  return weaveChronologicalFeedRows(result, activeUnanchored);
+  return weaveChronologicalFeedRows(result, activeUnanchored, openings);
 }
 
 /** The chat's lines with the feed among them (each item at the end of the exchange it happened in), each exchange's
@@ -3112,7 +3145,7 @@ export function displayLines(lines: ChatLine[], all: FeedItem[], from?: number, 
   const causalActive = options?.causalFields ?? drawn.some((item) => u7HasCausalFields(item));
   if (!causalActive) {
     const feed = drawn.filter((item) => from === undefined || !(Date.parse(item.at) < from));
-    return withDays(legacyDisplayLines(lines, feed));
+    return withDays(legacyDisplayLines(lines, feed, options?.items, from === undefined && !options?.hasMore));
   }
   const anchoredCards = drawn.filter((item) => feedCardAnchorId(item) !== null);
   const unanchoredCards = drawn.filter((item) => feedCardAnchorId(item) === null);

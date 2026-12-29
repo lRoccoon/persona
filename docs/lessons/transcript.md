@@ -671,3 +671,25 @@ nothing looked broken: every bubble had text in it.
   session was read, and remember it when the other app takes its mark away.
 - A reader that searches for an end mark from every start is quadratic on text with many starts and no end. Look for the
   one end the format allows once.
+
+## A card placed by time needs a boundary that is always there
+
+Task cards from one afternoon sat below every reply of the next morning. The merge bounded a card by the next line with a
+user message's time. After a night of background wakes and a compaction there was no such line, so every older card fell
+through to the end of the list. An earlier fix had stopped cards from outside the loaded window. These were inside it.
+
+- Ask what bounds the last item of a merge, not only the ones between two messages. Wakes, work after a recap and the first
+  row of a complete transcript start an exchange as much as a message does.
+- Read the boundaries from the transcript, not from the drawn lines. Two reviews in a row found one more line that says
+  nothing about its exchange: an error alone, a refusal drawn below later work, a late result. One pass over the items has
+  one place for each rule.
+- A list of cases proves only the cases in it. Random windows compared with the reference model found more defects on two
+  clients, one of them new in that same change. Pin what such a run finds as a shared case.
+- Build the boundaries before rows are hidden. The phone's main chat drops quiet rounds, and their times went with them.
+- A merge that places cards must move no row. The Apple merge sorted rows by place and then by time, so an opened step, which
+  has no time, left its work row and could rise above the message it answers. A row that marked the start of an exchange
+  moved the same way and took the older cards with it. Compare the rows before and after the merge as well as the cards.
+- A window's edge is a boundary only when nothing is earlier. With older pages left, the first row is the middle of
+  something, and an older card waits for its page.
+- An anchor belongs to one conversation. A context that carries one into a write for another chat makes that chat wait for
+  a row it never gets.

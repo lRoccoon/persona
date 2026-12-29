@@ -904,7 +904,8 @@ func (c *Component) ShowView(ctx context.Context, st ViewStore, machine, convers
 	if err != nil {
 		return wire.AssistantView{}, err
 	}
-	feed := db.FeedRow{ID: "feed_" + randomHex(8), Conversation: conversation, At: at, Kind: assistantwire.FeedView, Ref: row.ID, Body: body}
+	feed := feedwindow.FeedRowOfItem(feedwindow.Anchored(ctx, assistantwire.FeedItem{ID: "feed_" + randomHex(8), Conversation: conversation, At: at,
+		Kind: assistantwire.FeedView, Ref: row.ID, Body: body}))
 	if causal, ok := st.(interface {
 		CreateAssistantViewWithFeed(context.Context, db.AssistantViewRow, *db.FeedRow) error
 	}); ok {
@@ -914,8 +915,7 @@ func (c *Component) ShowView(ctx context.Context, st ViewStore, machine, convers
 	} else if err := st.CreateAssistantView(ctx, row, feed); err != nil {
 		return wire.AssistantView{}, err
 	}
-	c.host.BroadcastFeedItem(ctx, conversation, feedwindow.NormalizeFeedItem(assistantwire.FeedItem{ID: feed.ID, Conversation: conversation, At: at, Kind: assistantwire.FeedView, Ref: row.ID, Body: body,
-		TurnID: assistantwire.FeedTurnID(feed.TurnID), AfterItemID: assistantwire.FeedAnchorItemID(feed.AfterItemID), CausalSeq: feed.CausalSeq, CausalEpoch: feed.CausalEpoch}))
+	c.host.BroadcastFeedItem(ctx, conversation, feedwindow.FeedItemOfRow(feed))
 	c.ViewChanged(out)
 	return out, nil
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
@@ -48,7 +49,7 @@ func TestClaimedDraftCardFirstBroadcastAndReplayCarryStoredCausalAnchor(t *testi
 		viewStore:       database,
 	}
 	c.SetClaimHost(host)
-	ctx := context.Background()
+	ctx := feedwindow.WithTurnAnchor(context.Background(), session, "u1", "u2")
 	call := healthhost.ToolCall{Name: healthhost.StrengthTool, Machine: "mac", Session: session, Args: json.RawMessage(`{"action":"draft"}`)}
 
 	if _, err := c.InvokeTool(ctx, call); err != nil {
@@ -68,14 +69,19 @@ func TestClaimedDraftCardFirstBroadcastAndReplayCarryStoredCausalAnchor(t *testi
 	if stored.CausalSeq != first.CausalSeq || stored.CausalEpoch != first.CausalEpoch {
 		t.Fatalf("first card causal %d/%d != stored %d/%d", first.CausalSeq, first.CausalEpoch, stored.CausalSeq, stored.CausalEpoch)
 	}
+	if stored.TurnID != "u1" || stored.AfterItemID != "u2" || first.TurnID != "u1" || first.AfterItemID != "u2" {
+		t.Fatalf("card anchor %q/%q, stored %q/%q, want the turn that drafted it", first.TurnID, first.AfterItemID, stored.TurnID, stored.AfterItemID)
+	}
 	if stored.ID != first.FeedID {
 		t.Fatalf("stored feed id = %q, want %q", stored.ID, first.FeedID)
 	}
 
-	if _, err := c.InvokeTool(ctx, call); err != nil {
+	// A replay in a later turn shows the stored card where it was, not under the turn that asked again.
+	if _, err := c.InvokeTool(feedwindow.WithTurnAnchor(context.Background(), session, "u9", "u9"), call); err != nil {
 		t.Fatalf("replay InvokeTool: %v", err)
 	}
 	if len(host.shown) != 2 || host.shown[1].ID != first.ID || host.shown[1].FeedID != first.FeedID ||
+		host.shown[1].TurnID != first.TurnID || host.shown[1].AfterItemID != first.AfterItemID ||
 		host.shown[1].CausalSeq != first.CausalSeq || host.shown[1].CausalEpoch != first.CausalEpoch {
 		t.Fatalf("replay shown = %+v, want same stored causal anchor as %+v", host.shown, first)
 	}

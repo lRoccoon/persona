@@ -690,60 +690,39 @@ var (
 	TurnScheduled   = TurnProvenance{2}
 )
 
-type turnProvenanceCtxKey struct{}
-
-type cachedTurnProvenance struct {
-	machine string
-	session string
-	prov    TurnProvenance
-}
-
-// WithTurnProvenance caches one turn-provenance lookup on ctx for downstream checks within the same request.
-func WithTurnProvenance(ctx context.Context, machine, session string, prov TurnProvenance) context.Context {
-	return context.WithValue(ctx, turnProvenanceCtxKey{}, cachedTurnProvenance{machine: machine, session: session, prov: prov})
-}
-
 // TurnProvenance classifies the latest turn of session on machine as TurnScheduled (active round or
 // definite scheduled/automated prompt, even on a capped page), TurnInteractive (verified non-empty,
 // complete, non-truncated ordinary user prompt), or TurnUnknown (unreadable, empty, partial/fallback,
 // truncated, or unrecognized source).
 func (c *Component) TurnProvenance(ctx context.Context, machine, session string) TurnProvenance {
-	if session == "" {
-		return TurnUnknown
-	}
-	if cached, ok := ctx.Value(turnProvenanceCtxKey{}).(cachedTurnProvenance); ok && cached.machine == machine && cached.session == session {
-		return cached.prov
-	}
-	if c.roundUnderWay(machine, session) || c.CleanRoundSession(session) {
-		return TurnScheduled
-	}
-	res, ok := c.readTurnOriginPage(ctx, machine, session)
-	if !ok {
-		return TurnUnknown
-	}
+	return c.latestTurn(ctx, machine, session).prov
+}
+
+// turnPageProvenance classifies the latest turn of a page and returns the items it was judged by, the opening one first.
+func turnPageProvenance(res proto.TurnOriginPage) (TurnProvenance, []proto.Item) {
 	if len(res.Items) == 0 {
-		return TurnUnknown
+		return TurnUnknown, nil
 	}
 	// When the source supplied an authoritative, complete TurnOrigin on a non-partial/non-fallback read, classify
 	// directly from the full turn's opening item and every non-tool-result user item through the tail — even when
 	// the single turn exceeded the 2,000-item session.items page cap (#45430). Older nodes omit TurnOrigin and keep
 	// the existing fail-closed page-cap path below.
 	if !res.Partial && !res.Fallback && res.TurnOrigin != nil {
-		return classifyTurnOrigin(res.TurnOrigin)
+		return classifyTurnOrigin(res.TurnOrigin), res.TurnOrigin.UserItems
 	}
 	_, turn := splitLastTurn(res.Items)
 	if len(turn) == 0 {
-		return TurnUnknown
+		return TurnUnknown, nil
 	}
 	first := turn[0]
 	// Preserve definite unattended / scheduled provenance BEFORE treating a 2,000-item page cap as unknown.
 	if !res.Partial && !res.Fallback && isScheduledTurnFirstItem(first) {
-		return TurnScheduled
+		return TurnScheduled, turn
 	}
 	if res.Partial || res.Fallback || len(res.Items) >= sharedelegation.HandoffTurnMost {
-		return TurnUnknown
+		return TurnUnknown, turn
 	}
-	return classifyTurnItems(first, turn)
+	return classifyTurnItems(first, turn), turn
 }
 
 func (c *Component) readTurnOriginPage(ctx context.Context, machine, session string) (proto.TurnOriginPage, bool) {

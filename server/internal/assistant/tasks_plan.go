@@ -641,8 +641,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	}
 	turnProv := schedule.TurnUnknown
 	if scope == nil {
-		turnProv = s.schedule().TurnProvenance(ctx, machine, sessionID)
-		ctx = schedule.WithTurnProvenance(ctx, machine, sessionID, turnProv)
+		ctx, turnProv = s.schedule().WithTurn(ctx, machine, sessionID) // its card takes the same read
 	}
 	hasWritable := slices.ContainsFunc(a.Tasks, func(t PlanTask) bool { return !t.Readonly && !s.pureReadOnlyRolePipeline(ctx, t) })
 	if scope == nil && slices.ContainsFunc(a.Tasks, func(t PlanTask) bool { return t.UserRequested }) {

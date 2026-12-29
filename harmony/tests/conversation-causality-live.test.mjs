@@ -148,17 +148,76 @@ test('B22 the wire clear floor clips an old cached user and never compares it to
   assert.deepEqual(ids(), ['u2', 'done']);
 });
 
-test('B22 a roster-only transition to idle settles an unanchored card without refreshing the feed', t => {
+test('B22 a roster-only transition to idle settles a missing anchor without refreshing the feed', t => {
   const { model, view, publish, ids } = fixture(t);
   model.selected.state = 'working';
   model.conversations = [model.selected];
-  assert.deepEqual(publish([user], [{ ...card, after_item_id: undefined }]), ['u1']);
+  assert.deepEqual(publish([user], [{ ...card, after_item_id: 'gone' }]), ['u1']);
   model.selected.state = 'idle';
   model.conversations = [model.selected];
   assert.equal(model.turnWorking(), false);
   onModelChange(view, model, 'conversations');
   assert.deepEqual(ids(), ['u1', 'done']);
 });
+
+test('B22 a card without an anchor shows at once, stays in its exchange and never settles', t => {
+  const { model, view, feed, publish, ids } = fixture(t);
+  const free = { ...card, after_item_id: undefined, at: '2026-10-10T10:00:03Z' };
+  model.transcriptHistoryReady = model.itemsAnchored = false;
+  assert.deepEqual(publish([user], [free]), ['u1']);
+  assert.deepEqual([...feed.timeline.heldIds], ['done']);
+  model.transcriptHistoryReady = model.itemsAnchored = true;
+  model.selected.state = 'working';
+  model.conversations = [model.selected];
+  view.syncTimeline();
+  assert.deepEqual(ids(), ['u1', 'done']);
+  assert.deepEqual(publish([user, answer], []), ['u1', 'answer', 'done']);
+  model.selected.state = 'idle';
+  view.syncTimeline();
+  assert.deepEqual(publish([user, answer, next], []), ['u1', 'answer', 'done', 'u2']);
+});
+
+test('B22 a card without an anchor stays above a message still being sent, whatever the clocks say', t => {
+  const { publish, view, ids, model } = fixture(t);
+  assert.deepEqual(publish([user, answer], [{ ...card, after_item_id: undefined }]), ['u1', 'answer', 'done']);
+  model.messages.push({ ...model.messages[0], id: 'local:n', itemId: 'pending', localOperation: 'n', at: Date.parse(next.ts) });
+  view.syncTimeline();
+  assert.deepEqual(ids(), ['u1', 'answer', 'done', 'pending']);
+});
+
+test('B22 a settled card waits while its page is unloaded and comes back to the same place', t => {
+  const { model, publish } = fixture(t);
+  const early = { ...card, after_item_id: 'gone', at: '2026-10-10T10:00:02Z' };
+  assert.deepEqual(publish([next], [early]), ['u2', 'done']);
+  model.hasMoreMessages = true;
+  model.itemsPageError = 'read_failed';
+  assert.deepEqual(publish([next], []), ['u2']);
+  model.hasMoreMessages = false;
+  assert.deepEqual(publish([next], []), ['u2', 'done']);
+});
+
+// The cases every client shares, from raw items and deliveries through the production projection.
+const placement = JSON.parse(readFileSync(new URL('../../spec/fixtures/chat-timeline/time_placement.json', import.meta.url)));
+const placementTime = ms => new Date(Date.parse('2026-10-10T10:00:00Z') + ms).toISOString();
+for (const scenario of placement.cases) {
+  // Cards from before the hub stamped them have no anchor either, and keep the same places.
+  for (const stamped of scenario.cards.some(row => row.after_item_id) ? [true] : [true, false]) {
+    test('B22 time placement: ' + scenario.name + (stamped ? '' : ' (old hub)'), t => {
+      const { model, publish } = fixture(t);
+      model.hasMoreMessages = scenario.has_more;
+      model.itemsPageError = scenario.error ? 'read_failed' : '';
+      const items = scenario.items.map(({ at_ms, drawn, ...row }) => ({ text: row.id, ...row, ts: placementTime(at_ms) }));
+      const cards = scenario.cards.map(({ at_ms, causal_seq, causal_epoch, ...row }) => ({
+        ...row, kind: 'notice', at: placementTime(at_ms), ...(stamped ? { causal_seq, causal_epoch } : {})
+      }));
+      const shown = publish(items, cards);
+      // Tools, compactions and folds share the row of the reply after them here. Every message has its own.
+      const folded = new Set(scenario.items.filter(row => row.kind !== 'text' && !shown.includes(row.id)).map(row => row.id));
+      const undrawn = new Set(scenario.items.filter(row => row.drawn === false).map(row => row.id));
+      assert.deepEqual(shown.filter(id => !undrawn.has(id)), scenario.expected_order.filter(id => !folded.has(id)));
+    });
+  }
+}
 
 test('B22 a newer feed epoch can reuse a retired ID but cannot resurrect a retracted anchor', t => {
   const { publish } = fixture(t);

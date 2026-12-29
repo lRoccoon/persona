@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistant/task/supervision"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1084,19 +1085,18 @@ func TestOwnerResultDeliveryDuringSupervision(t *testing.T) {
 	}
 }
 
-func assertOwnerResultNotice(t *testing.T, s *Service, todo Todo, after time.Time) {
+func assertOwnerResultNotice(t *testing.T, s *Service, todo Todo, after time.Time) (notice FeedItem) {
 	t.Helper()
 	items, err := s.feedItems(t.Context(), todo.Origin, time.Time{})
 	requireSupervisionOK(t, err)
 	count := 0
 	for _, item := range items {
 		if item.Kind == feedNotice && item.Ref == todo.ID && item.At.After(after) && strings.Contains(string(item.Body), investigationAnswer) {
-			count++
+			count, notice = count+1, item
 		}
 	}
-	if count != 1 {
-		t.Fatalf("expected one visible result notice in %s, got %d", todo.Origin, count)
-	}
+	failSupervisionIf(t, count != 1, "expected one visible result notice in %s, got %d", todo.Origin, count)
+	return notice
 }
 
 func TestOwnerResultVisibleReplyKeepsExplicitHumanGates(t *testing.T) {
@@ -1133,11 +1133,9 @@ func TestOwnerResultDeliveryPersistsWithReview(t *testing.T) {
 	s, f, todo, at := ownerDeliveryTask(t, database)
 	requireSupervisionOK(t, s.holdPushes(t.Context(), todo.Origin))
 	ownerDeliveryHistory(f, todo.Origin, ownerDeliveryInput(at.Add(time.Nanosecond), true))
-	if _, err := s.runTool(t.Context(), "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{
-		"verdict": reviewAccepted, "reason": investigationAnswer,
-	})); err != nil {
-		t.Fatal(err)
-	}
+	turn := feedwindow.WithTurnAnchor(t.Context(), todo.Origin, "input", "input")
+	_, err := s.runTool(turn, "server", todo.Origin, "task_review", reviewRaw(t, todo.ID, map[string]any{"verdict": reviewAccepted, "reason": investigationAnswer}))
+	requireSupervisionOK(t, err)
 	// The V2 projection files the unseen delivery under Just finished (phase done) with no Pass or attention count (#21481).
 	assertOwnerResultClosed(t, s, todo.ID, assistantwire.TodoPhaseDone)
 	if projection, err := s.todoViewsOf(t.Context(), map[string]bool{todo.ID: true}, time.Now()); err != nil {
@@ -1151,9 +1149,10 @@ func TestOwnerResultDeliveryPersistsWithReview(t *testing.T) {
 	}
 	// A new manager reads the result and the promotion from storage, before the model writes any final reply.
 	restarted, _ := newQuietServiceTimed(t, database, heldSuperviseTimings())
-	assertOwnerResultNotice(t, restarted, todo, at)
+	notice := assertOwnerResultNotice(t, restarted, todo, at)
+	failSupervisionIf(t, notice.TurnID != "input" || notice.AfterItemID != "input", "the notice names turn %q after %q, want the turn that accepted the work", notice.TurnID, notice.AfterItemID)
 	restarted.supervise.mu.Lock()
-	err := restarted.loadSupervisionHoldsLocked(t.Context())
+	err = restarted.loadSupervisionHoldsLocked(t.Context())
 	held := restarted.supervise.holds[todo.Origin]
 	restarted.supervise.mu.Unlock()
 	failSupervisionIf(t, err != nil || !held.active(time.Now()) || !held.Visible, "expected the active promotion from storage: %+v, %v", held, err)

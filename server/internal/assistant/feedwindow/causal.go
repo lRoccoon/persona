@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -86,16 +87,22 @@ func (a anchor) Merge(b anchor) anchor {
 
 type anchorKey struct{}
 
-// withAnchor carries an explicit causal anchor to the feed write path (the central
-// appendFeedItem and its direct writers) without changing every helper's signature.
-func withAnchor(ctx context.Context, a anchor) context.Context {
-	return context.WithValue(ctx, anchorKey{}, a.Normalize())
+// boundAnchor is the anchor a context carries for the cards of one conversation, the one the turn runs in. The zero
+// boundAnchor anchors nothing.
+type boundAnchor struct {
+	conversation string
+	find         func(context.Context) anchor
 }
 
-// anchorFromContext returns the explicit anchor carried by ctx, if any.
-func anchorFromContext(ctx context.Context) (anchor, bool) {
-	a, ok := ctx.Value(anchorKey{}).(anchor)
-	return a.Normalize(), ok
+// anchorFromContext returns the anchor ctx carries for a card written to conversation. A card written to any other
+// conversation than the turn's gets none: that conversation has no row of the turn, so a client would hold the card
+// for a row that never arrives.
+func anchorFromContext(ctx context.Context, conversation string) anchor {
+	bound, _ := ctx.Value(anchorKey{}).(boundAnchor)
+	if bound.find == nil || bound.conversation != conversation {
+		return anchor{}
+	}
+	return bound.find(ctx)
 }
 
 // anchorFromBody recovers an explicit anchor a feed body already proves. A notice that names
@@ -180,34 +187,56 @@ type CausalAllocator interface {
 	NextFeedCausal(context.Context, string) (int64, int64, error)
 }
 
-// WithTurnAnchor carries a turn identity and optional transcript anchor item to the feed
-// write path.
-func WithTurnAnchor(ctx context.Context, turnID, afterItemID string) context.Context {
-	return withAnchor(ctx, anchor{TurnID: turnID, AfterItemID: afterItemID})
+// WithTurnAnchor carries the identity of a turn of conversation, and the transcript item its cards render after, to the
+// feed write path. Only cards written to conversation take them.
+func WithTurnAnchor(ctx context.Context, conversation, turnID, afterItemID string) context.Context {
+	known := anchor{TurnID: turnID, AfterItemID: afterItemID}.Normalize()
+	return context.WithValue(ctx, anchorKey{}, boundAnchor{conversation: conversation, find: func(context.Context) anchor { return known }})
 }
 
-// WithoutTurnAnchor drops the turn anchor ctx carries, for a card written to another
-// conversation than the one its turn ran in: that conversation has no row of the turn, so a
-// client would hold the card for a row that never arrives. An anchor the item or its body
-// names still applies.
+// WithTurnLookup is WithTurnAnchor for a request that seldom writes a card: find reads the turn when the first card
+// needs it, and every later card of the request takes the same answer. Empty results leave the cards unanchored.
+func WithTurnLookup(ctx context.Context, conversation string, find func(context.Context) (turnID, afterItemID string)) context.Context {
+	var once sync.Once
+	var found anchor
+	return context.WithValue(ctx, anchorKey{}, boundAnchor{conversation: conversation, find: func(ctx context.Context) anchor {
+		once.Do(func() {
+			turnID, afterItemID := find(ctx)
+			found = anchor{TurnID: turnID, AfterItemID: afterItemID}.Normalize()
+		})
+		return found
+	}})
+}
+
+// WithoutTurnAnchor drops the turn anchor ctx carries, for a card that no turn of its conversation caused. An anchor the
+// item or its body names still applies.
 func WithoutTurnAnchor(ctx context.Context) context.Context {
-	return withAnchor(ctx, anchor{})
+	return context.WithValue(ctx, anchorKey{}, boundAnchor{})
 }
 
-// ResolveWrite fills the optional causal anchor of one feed write. Explicit existing or
-// context anchor fields win; a notice body that names its owner item contributes the
-// remaining fields. All anchor fields are normalized before allocation. When store implements
+// Anchored fills the turn and the transcript item of one feed write and allocates nothing. Explicit existing fields win,
+// then the anchor ctx carries for the item's conversation; a notice body that names its owner item contributes the
+// remaining fields. A writer whose insert allocates the sequence in its own transaction calls it instead of
+// ResolveWrite, before the transaction and outside any lock: the anchor can need a transcript read.
+func Anchored(ctx context.Context, item assistantwire.FeedItem) assistantwire.FeedItem {
+	return anchored(ctx, item.Kind, item)
+}
+
+func anchored(ctx context.Context, kind string, item assistantwire.FeedItem) assistantwire.FeedItem {
+	item = NormalizeFeedItem(item)
+	existing := anchor{TurnID: string(item.TurnID), AfterItemID: string(item.AfterItemID)}
+	resolved := existing.Merge(anchorFromContext(ctx, item.Conversation)).Merge(anchorFromBody(kind, item.Body))
+	item.TurnID, item.AfterItemID = assistantwire.FeedTurnID(resolved.TurnID), assistantwire.FeedAnchorItemID(resolved.AfterItemID)
+	return item
+}
+
+// ResolveWrite is Anchored with the sequence of the write. When store implements
 // CausalAllocator the server-assigned causal sequence and epoch are allocated atomically
 // before the insert and are therefore identical on the live broadcast, the stored row and
 // every later read. Stores without causal allocation (older managers or test doubles) keep
 // zero fields, the U7 legacy path.
 func ResolveWrite(ctx context.Context, kind string, item assistantwire.FeedItem, store any) (assistantwire.FeedItem, error) {
-	item = NormalizeFeedItem(item)
-	existing := anchor{TurnID: string(item.TurnID), AfterItemID: string(item.AfterItemID), CausalSeq: item.CausalSeq, CausalEpoch: item.CausalEpoch}
-	ctxAnchor, _ := anchorFromContext(ctx)
-	bodyAnchor := anchorFromBody(kind, item.Body)
-	resolved := existing.Merge(ctxAnchor).Merge(bodyAnchor)
-	item.TurnID, item.AfterItemID = assistantwire.FeedTurnID(resolved.TurnID), assistantwire.FeedAnchorItemID(resolved.AfterItemID)
+	item = anchored(ctx, kind, item)
 	if alloc, ok := store.(CausalAllocator); ok {
 		seq, epoch, err := alloc.NextFeedCausal(ctx, item.Conversation)
 		if err != nil {

@@ -23,6 +23,9 @@ Wire clear_floor_seq mapping (docs/protocol/protocol.md, "### Direction conversa
 clear_floor_seq is an exclusive lower bound (seq > clear_floor_seq). The fixture contract's clear_floor is the
 inclusive minimum kept effective causal sequence (effective_causal_seq >= clear_floor), so an active wire
 clear_floor_seq maps directly to clear_floor = clear_floor_seq + 1; clear_floor = 0 when no clear floor is active.
+
+time_placement.json covers what cases.json leaves to the clock: where a card without an anchor goes among exchanges
+that no user message opened, and which cards wait for an earlier page. TimePlacementFixtureTests replays it.
 """
 import importlib.util
 import json
@@ -39,6 +42,7 @@ SCHEMA_PATH = DIR / "schema.json"
 CASES_PATH = DIR / "cases.json"
 MANIFEST_PATH = DIR / "replay_manifest.json"
 MANIFEST_REL = "spec/fixtures/chat-timeline/replay_manifest.json"
+TIME_PLACEMENT_PATH = DIR / "time_placement.json"
 README_PATH = DIR / "README.md"
 REPLAY_LANES = ("web", "apple", "android", "harmony")
 CASES_REFERENCE = "chat-timeline/cases.json"
@@ -1958,6 +1962,165 @@ class ChatTimelineFixtureTests(unittest.TestCase):
         bad_base["lanes"]["web"] = {"status": "covered"}
         errors = coverage_problems(self.manifest, bad_base)
         self.assertTrue(errors and all(error.startswith("base ") for error in errors), errors)
+
+
+def compaction_notice(item):
+    """What a notice says about a compaction: "command", "idle" (the note), "manual", "auto", or None for other items."""
+    text = item.get("text", "")
+    if item["kind"] != "notice" or item.get("wake"):
+        return None
+    if text == "\u538b\u7f29\u4e0a\u4e0b\u6587":  # The hub's text for /compact.
+        return "command"
+    if text.startswith("Compacted"):
+        return "idle" if text.startswith("Compacted while idle") else "auto"
+    if "compact" in item or text == "\u5df2\u4ece\u538b\u7f29\u7684\u4e0a\u4e0b\u6587\u7ee7\u7eed":  # The summary's notice.
+        return item.get("compact", {}).get("trigger", "auto")
+    return None
+
+
+def late_record(item):
+    """A call's result or picture, or the record of a turn's end: it belongs to earlier work, wherever it lands."""
+    if item.get("wake"):
+        return False
+    return item["kind"] in ("tool_result", "turn_duration") or (item["kind"] == "image" and "tool_use_id" in item)
+
+
+def place_by_time(case):
+    """The reference order of one time_placement.json case.
+
+    An exchange opens at a user message, at a wake, at a background fold, at the first work after a boundary, and at the
+    first row of a complete transcript. A recap, a model switch and a fold are boundaries. So is a compaction, unless it
+    interrupts work of its exchange that the window shows. Every other row is work, also an error or a refusal. A late
+    record is neither work nor a boundary. A card stays at the end of its exchange: its anchor's, or the last one open
+    when the card was written.
+    """
+    items = case["items"]
+    exchanges = []
+    ended, working, started = not case["has_more"], False, False
+    for item in items:
+        if late_record(item):
+            if not exchanges:
+                exchanges.append({"at": 0, "items": []})
+            exchanges[-1]["items"].append(item)
+            continue
+        compaction = compaction_notice(item)
+        fold = item["kind"] == "fold" and item.get("fold", {}).get("scope") == "background"
+        closes = item["kind"] == "recap" or "model_switch" in item or fold
+        work = not closes and not compaction
+        opens = item["role"] == "user" or item.get("wake") or fold or (ended and work)
+        first = not started and not case["has_more"]
+        started = True
+        if opens or first or not exchanges:
+            # A window that opens inside an exchange does not show when that exchange began.
+            exchanges.append({"at": item["at_ms"] if opens or first else 0, "items": []})
+        if opens or work:
+            ended, working = False, True
+        if closes or compaction in ("command", "idle", "manual") or (compaction and not working):
+            ended, working = True, False
+        exchanges[-1]["items"].append(item)
+    placed = {index: [] for index in range(-1, len(exchanges))}
+    for card in case["cards"]:
+        waits = case["has_more"] and card["at_ms"] < items[0]["at_ms"]
+        anchor = card.get("after_item_id")
+        home = next((n for n, e in enumerate(exchanges) if any(i["id"] == anchor for i in e["items"])), None)
+        if home is None and waits:
+            continue
+        if home is None and anchor is not None:
+            if not case["error"] and case["has_more"]:
+                continue
+            home = max(n for n, e in enumerate(exchanges) if any(i["role"] == "user" for i in e["items"]))
+        elif home is None:
+            home = max((n for n, e in enumerate(exchanges) if e["at"] <= card["at_ms"]), default=-1)
+        placed[home].append(card)
+    order = []
+    for index in range(-1, len(exchanges)):
+        if index >= 0:
+            order += [item["id"] for item in exchanges[index]["items"] if item.get("drawn", True)]
+        order += [card["id"] for card in sorted(placed[index], key=lambda card: (card["at_ms"], card["id"]))]
+    return order
+
+
+class TimePlacementFixtureTests(unittest.TestCase):
+    NAMES = (
+        "old_cards_stay_above_later_wakes",
+        "complete_window_can_open_inside_an_exchange",
+        "work_after_a_recap_starts_an_exchange",
+        "a_card_follows_the_reply_of_its_wake",
+        "older_cards_wait_for_their_page",
+        "an_anchored_card_stays_above_later_wakes",
+        "a_failed_turn_does_not_pull_down_unloaded_cards",
+        "work_after_a_manual_compaction_starts_an_exchange",
+        "work_after_an_idle_compaction_starts_an_exchange",
+        "work_after_a_compact_command_starts_an_exchange",
+        "an_automatic_compaction_inside_work_starts_none",
+        "a_window_can_open_with_a_compaction",
+        "a_compaction_inside_a_partial_window_bounds_its_cards",
+        "work_after_a_model_switch_starts_an_exchange",
+        "a_turn_end_record_starts_none",
+        "a_wake_before_the_answer_starts_an_exchange",
+        "a_background_fold_is_an_exchange_of_its_own",
+        "every_boundary_in_one_window",
+        "an_error_notice_alone_starts_an_exchange",
+        "a_refusal_alone_starts_an_exchange",
+        "a_late_result_starts_none",
+        "a_complete_window_can_open_with_a_late_result",
+        "a_complete_window_can_open_with_work",
+        "a_report_under_its_call_moves_no_row",
+        "an_agents_picture_starts_an_exchange",
+        "a_failed_day_in_one_window",
+    )
+    OPTIONAL_ITEM_KEYS = {
+        "wake", "text", "compact", "model_switch", "model_refusal", "turn_duration", "fold", "tool_use_id", "image",
+        "task", "drawn",
+    }
+    READERS = (
+        "web/src/lib/feed-time-placement.test.ts",
+        "apple/Packages/PersonaKit/Tests/PersonaKitTests/ChatTimelineU7PlacementTests.swift",
+        "apple/PersonaTests/ChatTimelineU7Tests.swift",
+        "harmony/tests/conversation-causality-live.test.mjs",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.document = json.loads(TIME_PLACEMENT_PATH.read_text(encoding="utf-8"))
+
+    def test_cases_are_well_formed_and_none_is_missing(self):
+        self.assertEqual({"version", "cases"}, set(self.document))
+        self.assertEqual(1, self.document["version"])
+        self.assertEqual(self.NAMES, tuple(case["name"] for case in self.document["cases"]))
+        item_keys, card_keys = {"id", "seq", "role", "kind", "at_ms"}, {"id", "causal_seq", "causal_epoch", "at_ms"}
+        for case in self.document["cases"]:
+            with self.subTest(case=case["name"]):
+                self.assertEqual({"name", "description", "has_more", "error", "items", "cards", "expected_order"}, set(case))
+                for item in case["items"]:
+                    self.assertEqual(item_keys, set(item) - self.OPTIONAL_ITEM_KEYS)
+                    self.assertIs(False, item.get("drawn", False))
+                for card in case["cards"]:
+                    self.assertEqual(card_keys, set(card) - {"after_item_id"})
+                self.assertEqual(sorted(i["seq"] for i in case["items"]), [i["seq"] for i in case["items"]])
+                self.assertEqual(sorted(i["at_ms"] for i in case["items"]), [i["at_ms"] for i in case["items"]])
+                ids = [entry["id"] for entry in case["items"] + case["cards"]]
+                self.assertEqual(len(ids), len(set(ids)))
+
+    def test_every_case_replays_to_its_order(self):
+        for case in self.document["cases"]:
+            with self.subTest(case=case["name"]):
+                self.assertEqual(case["expected_order"], place_by_time(case))
+
+    def test_a_card_below_a_later_exchange_is_rejected(self):
+        for case in self.document["cases"]:
+            wrong = json.loads(json.dumps(case))
+            first_card = next(entry for entry in wrong["expected_order"] if entry.startswith("c"))
+            wrong["expected_order"].remove(first_card)
+            wrong["expected_order"].append(first_card)
+            if wrong["expected_order"] != case["expected_order"]:
+                with self.subTest(case=case["name"]):
+                    self.assertNotEqual(wrong["expected_order"], place_by_time(wrong))
+
+    def test_every_replaying_client_reads_the_shared_file(self):
+        for reader in self.READERS:
+            with self.subTest(reader=reader):
+                self.assertIn("chat-timeline/time_placement.json", (ROOT / reader).read_text(encoding="utf-8"))
 
 
 class ReplayManifestBaseTests(unittest.TestCase):

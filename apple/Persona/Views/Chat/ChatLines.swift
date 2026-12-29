@@ -713,6 +713,7 @@ struct ChatLines {
                 // Work a background task woke the agent for opens with that notice, where a message would be (a
                 // subagent's report that woke it is drawn under its call, so that one opens with the work).
                 var woke: Item?
+                let blockStart = out.count
                 if let first = t.ordered.first, case .notice(let n) = first, n.wake == true {
                     if !SubagentDelivery.isWake(first) { out.append(.row(first)) }
                     t.ordered.removeFirst()
@@ -925,6 +926,7 @@ struct ChatLines {
                     }
                 }
                 out += t.trailing.map { .row($0) }
+                Self.markExchanges(t, woke: woke, in: &out, from: blockStart)
             }
         }
         return Self.foldRecaps(Self.foldAPIErrors(out))
@@ -1024,10 +1026,14 @@ struct ChatLines {
                case .apiError(let first, let prev, let n) = out[last].content, prev.signature == info.signature,
                out[(last + 1)...].allSatisfy(isRetry) {
                 out.removeSubrange((last + 1)...)
+                let opening = out[last].exchangeOpening
                 out[last] = .apiError(item: first, info: info, count: n + 1)
+                out[last].exchangeOpening = opening
                 continue
             }
-            out.append(.apiError(item: item, info: info, count: 1))
+            var error = ChatLine.apiError(item: item, info: info, count: 1)
+            error.exchangeOpening = line.exchangeOpening
+            out.append(error)
         }
         return out
     }
@@ -2129,10 +2135,14 @@ extension ChatLines {
     /// receipt follows the answer of its turn instead of splitting it; what came after the last message goes last.
     /// `earliest`: while older transcript pages are still unloaded (`hasMore`), the time of the oldest loaded item
     /// (`loadedFrom`); older historical feed cards wait for the page that covers them instead of piling up above the
-    /// newest window.
+    /// newest window. An exchange also starts where no message does (`exchangeStarts`): at every wake, also one the
+    /// owner's unanswered turn took in, and at the first work after a recap, a model switch or a compaction that ended the
+    /// work above it (by hand or while idle). An automatic compaction in the middle of work and the record of a turn's
+    /// end start none. Without those times, everything older went below the newest reply.
     static func mergeFeed(_ lines: [ChatLine], _ feed: [FeedItem], earliest: Date? = nil,
                           compactBackgroundSources: Bool = false, u7: U7Context? = nil,
                           processRecords: Set<String>? = nil) -> [ChatLine] {
+        let complete = earliest == nil && u7?.hasMore != true
         // nil is the standard timeline. The phone may have an open work disclosure even with no receipts.
         func legacy() -> [ChatLine] {
             let window = feed.filter { item in
@@ -2141,7 +2151,7 @@ extension ChatLines {
                 return timeline.cardSurvivesFeedClearFence(item.u7Card)
             }
             let shown = compactBackgroundSources ? withoutDuplicateInboxForwards(window, in: lines) : window
-            return weaveLegacyFeedCards(lines, shown, processRecords: processRecords ?? [])
+            return weaveLegacyFeedCards(lines, shown, processRecords: processRecords ?? [], complete: complete)
         }
         guard let u7, let timeline = u7.timeline else { return legacy() }
         let shown = compactBackgroundSources ? withoutDuplicateInboxForwards(feed, in: lines) : feed
@@ -2150,7 +2160,7 @@ extension ChatLines {
         var details: [String: [ChatLine]] = [:]
         let phone = processRecords != nil
         let roots = phone ? phoneCausalRoots(lines, details: &details) : lines
-        let lineEntries = causalLineEntries(roots, rawItems: u7.items, phone: phone)
+        let lineEntries = causalLineEntries(roots, rawItems: u7.items)
         // Rebuild causal state from the complete cached feed when provided, while rendering only the drawn subset.
         let stateCards = u7.stateFeed?.map(\.u7Card)
         var input = U7.LiveProjectInput(
@@ -2171,10 +2181,9 @@ extension ChatLines {
         input.processRecords = processRecords ?? []
         if shown.contains(where: { U7.nonEmpty($0.afterItemID) == nil }) {
             var times: [String: U7.Timestamp] = [:]
-            for line in roots {
-                if let at = inputTime(line) {
-                    times[line.id] = U7.Timestamp(date: at)
-                } else if !input.processRecords.isEmpty {
+            for (line, start) in zip(roots, exchangeStarts(roots, complete: complete)) {
+                if let start { times[line.id] = U7.Timestamp(date: start) }
+                if !input.processRecords.isEmpty {
                     switch line.content {
                     case .row(.assistant), .row(.page), .row(.notice), .apiError:
                         input.processEnds[line.id] = U7.Timestamp(date: time(line))
@@ -2223,73 +2232,66 @@ extension ChatLines {
     /// Maps each rendered chat line to its U7 effective causal sequence and covered transcript item anchors: a line
     /// containing a user input opens the next 1-based turn; each transcript item uses its positive effective causal
     /// sequence (`causal_seq` else `seq`), falling back to the turn when it has none; the line takes the minimum.
+    /// An exchange no message opened has the place of what opened it. With the place of the message before it, a card
+    /// anchored to that message went below every later wake. A line without items, such as an opened step, has the place
+    /// of the line above it. The lines of one place keep their order: a step has no time, and work above an answer can
+    /// have begun after it.
     private static func causalLineEntries(
-        _ lines: [ChatLine], rawItems: [Item], phone: Bool
+        _ lines: [ChatLine], rawItems: [Item]
     ) -> [(line: ChatLine, entry: U7.ProjectedEntry)] {
         let rawByID = Dictionary(rawItems.map { ($0.id, $0) }, uniquingKeysWith: { _, newer in newer })
         let coordinates = rawItems.u7CausalSequences()
         var out: [(line: ChatLine, entry: U7.ProjectedEntry)] = []
         out.reserveCapacity(lines.count)
         var turn: Int64 = 0
-        for line in lines {
-            let items: [Item]
-            if phone, case .supervision(_, let trace, _, _) = line.content {
-                // The phone defers the report's children. Its inputs must still resolve feed anchors.
-                items = trace.flatMap(Self.lineItems)
-            } else {
-                items = lineItems(line)
-            }
+        var opened: Int64?
+        for (index, line) in lines.enumerated() {
+            let items = coveredItems(line)
             let hasUser = items.contains { $0.role == "user" && $0.isUserInput }
             if hasUser { turn += 1 }
+            if let opening = opening(line), opening.seq > 0 {
+                opened = Int64(opening.seq)
+            } else if hasUser {
+                opened = nil
+            }
+            let place = opened ?? (turn > 0 ? turn : 1)
             var anchors: [U7.Anchor] = []
             anchors.reserveCapacity(items.count)
             var effective: Int64 = Int64.max
             for item in items {
                 let raw = rawByID[item.id] ?? item
-                let mapped = coordinates[item.id].map(Int64.init) ?? Int64(raw.effectiveCausalSeq)
-                let seq = mapped > 0 ? mapped : (turn > 0 ? turn : 1)
+                let explicit = Int64(raw.causalSeq ?? 0)
+                let mapped = explicit > 0 ? explicit
+                    : opened ?? coordinates[item.id].map(Int64.init) ?? Int64(raw.effectiveCausalSeq)
+                let seq = mapped > 0 ? mapped : place
                 anchors.append(U7.Anchor(id: item.id, causalSeq: seq))
                 if seq < effective { effective = seq }
             }
-            let causalSeq = effective != Int64.max ? effective : (turn > 0 ? turn : 1)
-            let stamp = U7.Timestamp(date: lineTimestamp(line, items: items))
+            let causalSeq = effective != Int64.max ? effective : out.last?.entry.causalSeq ?? place
             out.append((line, U7.ProjectedEntry(
                 id: line.id, role: hasUser ? .user : .assistant,
                 turn: turn > 0 ? turn : 1, causalSeq: causalSeq,
-                atNs: stamp.atNs, atMs: stamp.atMs, anchors: anchors
+                atNs: Int64(index + 1), anchors: anchors
             )))
         }
         return out
     }
 
-    private static func lineTimestamp(_ line: ChatLine, items: [Item]) -> Date? {
-        switch line.content {
-        case .feed(let item):
-            return item.at.isMeaningful ? item.at : nil
-        case .day(let date):
-            return date.isMeaningful ? date : nil
-        default:
-            if let input = items.first(where: { $0.role == "user" && $0.isUserInput })?.ts, input.isMeaningful {
-                return input
-            }
-            return items.lazy.compactMap(\.ts).first(where: \.isMeaningful)
-        }
-    }
-
     /// Weave only the legacy window, in its existing order, without reordering the projected transcript.
     private static func weaveLegacyFeedCards(_ lines: [ChatLine], _ shown: [FeedItem],
-                                              processRecords: Set<String>) -> [ChatLine] {
+                                              processRecords: Set<String>, complete: Bool) -> [ChatLine] {
         guard !shown.isEmpty else { return lines }
         var out: [ChatLine] = []
         out.reserveCapacity(lines.count + shown.count)
         var next = 0
-        for line in lines {
-            if let at = inputTime(line) {
-                while next < shown.count, shown[next].at < at {
+        for (line, start) in zip(lines, exchangeStarts(lines, complete: complete)) {
+            if let start {
+                while next < shown.count, shown[next].at < start {
                     out.append(.feed(shown[next]))
                     next += 1
                 }
-            } else if !processRecords.isEmpty, let at = time(line) {
+            }
+            if !processRecords.isEmpty, let at = time(line) {
                 // A real reply ends the time slot even when there were no tools. A hand-off or other card
                 // is not work: keep its order if a receipt follows it, otherwise keep its usual end slot.
                 switch line.content {
@@ -2601,6 +2603,54 @@ extension ChatLines {
             }.min()
         case .backgroundFold(let item): item.ts ?? item.fold?.until
         default: nil
+        }
+    }
+
+    /// The line's transcript items. A closed round draws none of its own, and its inputs must still resolve feed anchors.
+    private static func coveredItems(_ line: ChatLine) -> [Item] {
+        switch line.content {
+        case .supervision(_, let trace, _, _): return trace.flatMap(coveredItems)
+        case .backgroundGroup(_, let members, _, _):
+            return members.flatMap { member -> [Item] in
+                if case .round(let round) = member { return coveredItems(round) }
+                if case .serverFold(let item) = member { return [item] }
+                return []
+            }
+        default: return lineItems(line)
+        }
+    }
+
+    /// What opened the line's exchange when no message did. A round's lines keep the place of the round, open or folded.
+    /// Folded background activity opens one of its own with the first thing it holds.
+    private static func opening(_ line: ChatLine) -> ChatLine.ExchangeOpening? {
+        if line.inFoldedRound { return nil }
+        switch line.content {
+        case .backgroundFold, .backgroundGroup:
+            return coveredItems(line).first.map {
+                .init(itemID: $0.id, seq: $0.effectiveCausalSeq, at: inputTime(line), wake: true)
+            }
+        default: return line.exchangeOpening
+        }
+    }
+
+    /// When the exchange each line opens began; nil for a line inside one. The first line of the `complete` transcript
+    /// opens one whatever it is. While earlier pages can still load, work without its message at the window's edge
+    /// began on one of them, so its first loaded step is no start.
+    private static func exchangeStarts(_ lines: [ChatLine], complete: Bool) -> [Date?] {
+        var current: ChatLine.ExchangeOpening?
+        var started = false
+        return lines.map { line in
+            let input = inputTime(line), first = !started
+            if input != nil || time(line) != nil { started = true }
+            if let input {
+                current = nil
+                return input
+            }
+            if let opening = opening(line), opening != current {
+                current = opening
+                return !first || complete || opening.wake ? opening.at : nil
+            }
+            return first && complete ? time(line) : nil
         }
     }
 

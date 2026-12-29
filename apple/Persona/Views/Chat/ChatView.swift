@@ -11603,6 +11603,8 @@ struct ChatLine: Identifiable {
     var collaborationTrace: CollaborationCall?
     /// The first visible line of a photo-only or wake exchange (`ChatLines.flatLines`).
     var startsExchange = false
+    /// What opened this line's exchange when no message did (`ChatLines.flatLines`); nil in one a message opened.
+    var exchangeOpening: ExchangeOpening?
     /// Set on the exchange's process rows before arranging them for display.
     var processExchange: String?
     var liveReplyBefore = false
@@ -11621,6 +11623,15 @@ struct ChatLine: Identifiable {
     /// Explicit first/last line ids when an answer spans multiple rows (e.g. text + pages or multiple pages, #41874).
     var questionReadSpan: ChatQuestionReadSpan?
     #endif
+
+    /// A background wake, or the first step of work after a recap or a compaction, where a message would be.
+    struct ExchangeOpening: Equatable {
+        let itemID: String
+        /// Its effective causal sequence, the place of the whole exchange in the transcript.
+        let seq: Int
+        let at: Date?
+        let wake: Bool
+    }
 
     indirect enum Content {
         /// One compact header for the entire quiet round; children are flattened only when it is opened. `source`: the

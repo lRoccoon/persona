@@ -220,8 +220,9 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 			return proto.TextResult(err.Error(), true)
 		}
 	}
-	// A model's call says which conversation asked (task_brief.go callerOrigin); the hub's own runTool calls do not.
-	ctx = kbtools.WithMemoryPersonal(withToolCaller(ctx, call.MachineID, call.SessionID), s.canReadPersonalMemory(ctx, call.MachineID, call.SessionID))
+	// A model's call says which conversation asked (task_brief.go callerOrigin), and its cards follow the message its turn
+	// answers; the hub's own runTool calls do neither.
+	ctx = kbtools.WithMemoryPersonal(s.schedule().WithTurnAnchor(withToolCaller(ctx, call.MachineID, call.SessionID), call.MachineID, call.SessionID), s.canReadPersonalMemory(ctx, call.MachineID, call.SessionID))
 	outward := s.outwardReader(ctx, call.MachineID, call.SessionID)
 	if outward {
 		ctx = requestrole.WithVisitor(withOutwardReader(ctx), s.visitor(ctx, call.MachineID, call.SessionID)) // and a visitor's, whose tree

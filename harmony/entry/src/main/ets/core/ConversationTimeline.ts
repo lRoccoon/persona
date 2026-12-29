@@ -1,5 +1,5 @@
 import {
-  compareClocks, compareIDs, compareTimelineCardTimes, positive, timelineAnchors, timelineMessages, visibleAnchors
+  compareClocks, compareIDs, compareTimelineCardTimes, loadedFrom, positive, timelineAnchors, timelineMessages, visibleAnchors
 } from './TimelineCoordinates.ts';
 import type { AnchorPoint, TimelineCard, TimelineClock, TimelineEntry, TimelineMessage, VisibleMessage } from './TimelineCoordinates';
 import type { TranscriptItem } from './Domain';
@@ -21,10 +21,13 @@ export interface TimelineFrame {
   readonly authoritative?: boolean;
   readonly error?: boolean;
   readonly hasMore?: boolean;
+  /** When the oldest loaded item happened. While `hasMore`, a card from before it waits for its page. */
+  earliest?: number;
   readonly beforeClear?: boolean;
   readonly causal?: boolean;
   /** Explicit receipt events when available; otherwise resolve from the visible projection. */
   readonly resolved?: ReadonlySet<string>;
+  /** The contract replay names its settled cards. A live frame has none, and places cards without an anchor by time. */
   readonly settled?: ReadonlySet<string>;
   readonly rewrite?: TimelineRewrite;
   /** Minimum retained effective coordinate. Wire callers instead use observeClear(exclusive). */
@@ -56,20 +59,45 @@ function orderIfNeeded(rows: Ordered[]): void {
   }
 }
 
-/** No invented anchors for old Hubs. Legacy activities still follow their complete streamed exchange. */
-function withLegacy(rows: readonly Ordered[], legacy: TimelineCard[]): TimelineEntry[] {
-  legacy.sort(compareTimelineCardTimes);
+/** When each row's exchange began, for the rows that open one. */
+function exchangeStarts(rows: readonly Ordered[]): (TimelineClock | undefined)[] {
+  let current: string | undefined;
+  return rows.map((row: Ordered): TimelineClock | undefined => {
+    if (row.rank === 2) return undefined;
+    const opening = row.rank === 1 ? (row.clock as TimelineMessage).opening : undefined;
+    const opens = row.rank === 0 || (!!opening && opening.id !== current);
+    if (row.rank === 0 || opening) current = opening?.id;
+    const start = opening ?? row.clock;
+    return opens && (start.at > 0 || positive(start.atNs)) ? start : undefined;
+  });
+}
+
+/** No invented anchors. A card without one goes by its time, at the end of the exchange it was written in: after the
+ * complete streamed answer, before whatever opened the next exchange. */
+function weaveByTime(rows: readonly Ordered[], cards: TimelineCard[]): TimelineEntry[] {
+  cards.sort(compareTimelineCardTimes);
+  const starts = exchangeStarts(rows);
+  const next: (TimelineClock | undefined)[] = [];
+  for (let i = rows.length - 1; i >= 0; i--) next[i] = starts[i] ?? next[i + 1];
+  // A bubble still being sent has this device's clock. No card goes below it before its message is back.
+  let sent = rows.length;
+  while (sent > 0 && (rows[sent - 1].clock as TimelineMessage).echoOf) sent--;
   const entries: TimelineEntry[] = [];
   let cursor = 0;
-  for (const row of rows) {
-    if (row.rank === 0 && (row.clock.at > 0 || positive(row.clock.atNs))) {
-      while (cursor < legacy.length && compareClocks(legacy[cursor], row.clock) < 0) {
-        entries.push(cardEntry(legacy[cursor++].id));
-      }
+  const place = (before: (card: TimelineCard) => boolean): void => {
+    while (cursor < cards.length && before(cards[cursor])) entries.push(cardEntry(cards[cursor++].id));
+  };
+  rows.forEach((row: Ordered, index: number): void => {
+    const start = starts[index], bound = next[index];
+    if (index === sent) place((): boolean => true);
+    else if (start) place((card: TimelineCard): boolean => compareClocks(card, start) < 0);
+    else if (row.rank === 2) {
+      place((card: TimelineCard): boolean => compareTimelineCardTimes(card, row.clock) < 0 &&
+        (!bound || compareClocks(card, bound) < 0));
     }
     entries.push(row.entry);
-  }
-  while (cursor < legacy.length) entries.push(cardEntry(legacy[cursor++].id));
+  });
+  place((): boolean => true);
   return entries;
 }
 
@@ -286,7 +314,10 @@ export class ConversationCausality {
       for (const item of frame.anchors.values()) if (item.seq >= this.floor) snapshot.set(item.id, item);
     }
     this.updateBranch(frame, this.floor ? snapshot : frame.anchors ?? snapshot, cards);
-    const legacy: TimelineCard[] = [];
+    const timed: TimelineCard[] = [];
+    let anchored = false;
+    // Its page can still load, with the anchor if it has one.
+    const waits = (card: TimelineCard): boolean => !!frame.hasMore && card.at > 0 && card.at < positive(frame.earliest);
     const held = new Set<string>(), resolved = new Set<string>(), settled = new Map<string, number>();
     const deferred = new Map<string, TimelineCard>();
     const retired: string[] = [];
@@ -300,7 +331,7 @@ export class ConversationCausality {
       this.observedEpoch = Math.max(this.observedEpoch, positive(card.causalEpoch));
       const id = card.id;
       if (!(frame.causal ?? causalCard(card))) {
-        legacy.push(card);
+        if (!waits(card)) timed.push(card);
         continue;
       }
       const verdict = this.branch?.classify(card, liveVisible);
@@ -311,12 +342,26 @@ export class ConversationCausality {
         continue;
       }
       const anchor = card.afterItemId || '';
+      if (!anchor && !frame.settled) {
+        if (!this.floorIsWire && this.floor > positive(card.causalSeq)) continue;
+        if (!(frame.ready || frame.authoritative || frame.error)) {
+          if (held.size < ACTIVE_LIMIT) held.add(id);
+        } else if (!waits(card)) timed.push(card);
+        continue;
+      }
+      anchored = true;
       const target = visible.get(anchor);
       const prior = this.branch?.replacement(id) || this.deferred.has(id) || this.resolved.has(id);
       // Never jump back across a user after a terminal fallback. A confirmed
       // rewrite starts a fresh placement epoch and may legitimately move it.
       const watermark = this.settled.get(id) || 0;
       const isResolved = target !== undefined && target >= watermark && (prior || !frame.resolved || frame.resolved.has(id));
+      if (!isResolved && waits(card)) {
+        // A failed turn at the end is no reason to draw it there.
+        if (this.settled.has(id)) settled.set(id, watermark);
+        if (held.size < ACTIVE_LIMIT) held.add(id);
+        continue;
+      }
       const canSettle = frame.error || (frame.ready && (!anchor || !frame.hasMore));
       const isSettled = !isResolved && (this.settled.has(id) || (frame.settled ? frame.settled.has(id) : canSettle));
       // An on-wire feed counter and a node clear floor are unrelated. Only a known node
@@ -339,8 +384,8 @@ export class ConversationCausality {
     this.deferred = deferred;
     this.resolved = resolved;
     this.settled = settled;
-    if (causal && cards.length !== legacy.length) orderIfNeeded(rows);
-    return withLegacy(rows, legacy);
+    if (causal && anchored) orderIfNeeded(rows);
+    return weaveByTime(rows, timed);
   }
 }
 
@@ -399,8 +444,9 @@ export class TimelineViewport {
       frame.pendingReplacement, frame.ownerTarget, frame.clearFloor, frame.beforeClear, frame.causal]);
     if (!dynamic && source && this.source === source && this.generation === source.version && revision === this.revision &&
       flags === this.flags && this.sameCards(cards) && this.sameRows(display)) return this.order;
-    const projection = timelineMessages(display, raw, frame.ownerTarget, frame.pendingReplacement);
+    const projection = timelineMessages(display, raw, frame.ownerTarget, frame.pendingReplacement, !frame.hasMore);
     frame.anchors = projection.anchors;
+    if (frame.hasMore) frame.earliest = loadedFrom(raw);
     if (projection.waitingForEcho) frame.ready = false;
     const order = mergeConversationTimeline(projection.messages, cards, frame);
     let identities = display.length;

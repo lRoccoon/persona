@@ -12,6 +12,7 @@ contract on the four clients).
 | --- | --- |
 | `schema.json` | JSON Schema (draft 2020-12 subset used by `scripts/test/test_extension_schema.py`) for `cases.json`. |
 | `cases.json` | `{"version": 1, "cases": [...]}` with the 13 original required scenarios plus 7 branch-rewind defer/reconcile/truncation scenarios (20 total). |
+| `time_placement.json` | `{"version": 1, "cases": [...]}`: loaded windows with cards placed by time, for the exchanges that no user message opened ("Time placement" below). |
 | `replay_manifest.json` | `{"version": 1, "lanes": {...}, "server_formal_trace": {...}}`: per-client replay status for the four client lanes plus the server formal trace emitter. Covered lanes cite an existing test path whose text references `chat-timeline/cases.json` and replays all 20 cases; pending lanes cite a reason and a tracking reference. `server_formal_trace` names the existing server trace test (whose text references `ChatTimelineU7.tla`) and the existing model; it is not a replay of the 20 client cases. Coverage only goes up against the base commit. |
 | `scripts/test/test_chat_timeline_fixtures.py` | Pure Python standard-library validator: schema check plus a reference replay of every event sequence and every expected field, including deferred-buffer promotion, scope-change reconciliation, fail-closed truncated retraction, non-resurrection, the bounded anchor window, the replay-manifest ratchet and tamper probes. |
 
@@ -251,6 +252,38 @@ is an inclusive effective-causal-sequence boundary.
 | `branch_rewind_truncated_retraction_turns_fail_closed` | U7-CONVERGENCE | With `anchor_window_limit` 2, a branch rewind removes three turn identities (`u3`, `u4`, `u5`) so the bounded removed-turn/removed-item/retired-card sets overflow and record truncation. All three retired turn-only cards leave active state immediately. While earlier history is pending, an unknown turn-only card and a stale replay of the evicted `c-removed-0` fail closed to `defer` while the genuinely surviving `c-alive` also waits; loading the older page proving `turn-alive` survives promotes `c-alive`, and unknown/stale cards retire once history is no longer pending and stay retired on a later stale replay; final `u0, u1, u2, c-alive`. |
 | `branch_rewind_chained_stale_surviving_proof_fails_closed` | U7-CONVERGENCE | With `anchor_window_limit` 3, rewrite 1 retracts only `u-tail` and leaves turn `turn-t` surviving; chained rewrite 2 retracts `turn-t` plus three queued node-log items so accumulated removals overflow and evict `turn-t` from both bounded removed sets. `survivingTurnIds` is rebuilt fresh from the post-rewrite snapshot only (never carrying `turn-t` forward). The delayed pre-rewrite turn-only card `c-stale-turn` for `turn-t` defers while history is pending, retires once complete, and stays retired on a stale feed page replay; `c-unknown` also defers then retires. The genuinely surviving post-rewrite-2 `c-survivor` keeps immediately and `c-older` promotes when the older page proves `turn-older-alive` through reconciliation; final `u-old, u-s, c-older, c-survivor`. |
 
+## Time placement
+
+`cases.json` settles an unanchored card after the newest user item, which its transcripts always have. A real
+conversation can go on for hours without one: background wakes, supervision rounds, work after a recap, a model switch,
+a server background fold, or a compaction. `time_placement.json` pins what the clients draw there across 26 loaded
+windows. Each case is one loaded window:
+
+- `has_more`: an earlier page can still load. `error`: the latest turn failed.
+- `items`: the loaded transcript in order. Optional fields model real transcript records: `wake: true` (a turn opened
+  without a user message, or a wake arriving inside an unanswered turn), `text`, `compact` (with `trigger` such as
+  `manual` or `auto`), `model_switch`, `model_refusal`, `turn_duration`, `fold` (`scope: "background"`), `tool_use_id`,
+  `image`, `task`, and `drawn: false` for items that not every client renders as a row of its own, or not at the same place in
+  their exchange (replays drop `drawn: false` ids before comparing with `expected_order`).
+- `cards`: feed cards with their own time, anchored only where `after_item_id` is set.
+- `expected_order`: the visible inline ids after the window settles. A card that waits for an earlier page is missing
+  from it.
+
+An exchange opens at a user message, at any `wake: true` item (including one before the answer of an unanswered turn),
+at a server background fold, at the first work after a boundary, and at the first item of a complete transcript
+(`docs/protocol/protocol.md`, "Exchanges"). A `recap`, a `model_switch`, a server background fold, and a standalone
+compaction (trigger `manual` or `idle`, an idle compaction note, or the `/compact` command notice) end the exchange
+above them. An automatic compaction inside ongoing work shown in the window does not split the exchange, while a
+compaction with no shown work above it stands alone and ends before the work below it. An error notice or a refusal is
+work, also when it is all there is of its exchange. A late record is neither work nor a boundary: a call's result or
+picture (`tool_use_id`), unless it is a wake, and a `turn_duration`.
+
+An unanchored card goes to the end of the last exchange open at its time, or above all of them. An anchored card goes
+to the end of its anchor's exchange, whatever its time. With `has_more`, a card older than the first loaded item waits
+unless its anchor is loaded (even after a failed turn), and a partial window's first row bounds nothing unless it is
+itself an exchange opener. Cards without causal fields keep the same places. Web, Apple and HarmonyOS replay the file.
+Android merges cards with its own code, which bounds them by user messages only, and does not replay it yet.
+
 ## Replay manifest
 
 `replay_manifest.json` records which client lanes replay all 20 shared cases through their production
@@ -298,6 +331,7 @@ out-of-band separation. Synthetic regression cases additionally cover anchors wh
 differs from `turn`, both clear-floor clipping directions, clipped-anchor before card fallback
 ordering, accepted optimistic send pruning on clear floor and branch rewind, branch rewind followed by
 non-resume catch-up, and reused replacement card ids for settled, resolved and below-clear-floor states.
+`TimePlacementFixtureTests` replays `time_placement.json` through a separate small model of the rules above.
 Both this validator and the Web contract replay (`web/src/lib/chat-timeline-u7.contract.test.ts`)
 include tamper probes that reject altered expectations, a reversed/omitted promoted card, an altered
 held/window/deferred checkpoint, an oversized anchor window and a cross-coordinate verdict. The validator

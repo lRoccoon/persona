@@ -1,0 +1,525 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "old_cards_stay_above_later_wakes",
+      "description": "Task cards from one day stay with their exchange. The next day only background wakes run, so no later message bounds the cards.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "w1", "seq": 3, "role": "system", "kind": "notice", "wake": true, "at_ms": 100000 },
+        { "id": "a2", "seq": 4, "role": "assistant", "kind": "text", "at_ms": 101000 },
+        { "id": "w2", "seq": 5, "role": "system", "kind": "notice", "wake": true, "at_ms": 105000 },
+        { "id": "a3", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 106000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 4000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 5000 }
+      ],
+      "expected_order": ["u1", "a1", "c1", "c2", "c3", "w1", "a2", "w2", "a3"]
+    },
+    {
+      "name": "complete_window_can_open_inside_an_exchange",
+      "description": "The complete transcript starts with a reply whose message is gone, as after a compaction. Older cards go above it.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "a1", "seq": 1, "role": "assistant", "kind": "text", "at_ms": 100000 },
+        { "id": "w1", "seq": 2, "role": "system", "kind": "notice", "wake": true, "at_ms": 105000 },
+        { "id": "a2", "seq": 3, "role": "assistant", "kind": "text", "at_ms": 106000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 4000 }
+      ],
+      "expected_order": ["c1", "c2", "a1", "w1", "a2"]
+    },
+    {
+      "name": "work_after_a_recap_starts_an_exchange",
+      "description": "A recap ends the exchange. The work after it has no message of its own and still bounds an older card.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "r1", "seq": 3, "role": "system", "kind": "recap", "at_ms": 50000 },
+        { "id": "a2", "seq": 4, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 }
+      ],
+      "expected_order": ["u1", "a1", "r1", "c1", "a2"]
+    },
+    {
+      "name": "a_card_follows_the_reply_of_its_wake",
+      "description": "A card written while a wake is worked on follows that reply, not the next one.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "w1", "seq": 3, "role": "system", "kind": "notice", "wake": true, "at_ms": 100000 },
+        { "id": "a2", "seq": 4, "role": "assistant", "kind": "text", "at_ms": 104000 },
+        { "id": "w2", "seq": 5, "role": "system", "kind": "notice", "wake": true, "at_ms": 109000 },
+        { "id": "a3", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 110000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 102000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 109500 }
+      ],
+      "expected_order": ["u1", "a1", "w1", "a2", "c1", "w2", "a3", "c2"]
+    },
+    {
+      "name": "older_cards_wait_for_their_page",
+      "description": "Earlier pages can still load. Cards from before the loaded window are not drawn at its edge.",
+      "has_more": true,
+      "error": false,
+      "items": [
+        { "id": "w2", "seq": 5, "role": "system", "kind": "notice", "wake": true, "at_ms": 100000 },
+        { "id": "a3", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 104000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 4000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 102000 }
+      ],
+      "expected_order": ["w2", "a3", "c3"]
+    },
+    {
+      "name": "an_anchored_card_stays_above_later_wakes",
+      "description": "An anchor names the message of its exchange. Wakes after that exchange do not carry the card down, whatever its clock says.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "w1", "seq": 3, "role": "system", "kind": "notice", "wake": true, "at_ms": 100000 },
+        { "id": "a2", "seq": 4, "role": "assistant", "kind": "text", "at_ms": 101000 },
+        { "id": "w2", "seq": 5, "role": "system", "kind": "notice", "wake": true, "at_ms": 105000 },
+        { "id": "a3", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 106000 },
+        { "id": "u2", "seq": 7, "role": "user", "kind": "text", "at_ms": 109000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000, "after_item_id": "u1" },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 105500, "after_item_id": "u1" }
+      ],
+      "expected_order": ["u1", "a1", "c1", "c2", "w1", "a2", "w2", "a3", "u2"]
+    },
+    {
+      "name": "a_failed_turn_does_not_pull_down_unloaded_cards",
+      "description": "The latest turn failed while earlier pages can still load. A card from before the window waits for its page. A card from the window is shown even though its anchor has not arrived.",
+      "has_more": true,
+      "error": true,
+      "items": [
+        { "id": "u8", "seq": 8, "role": "user", "kind": "text", "at_ms": 100000 },
+        { "id": "a8", "seq": 9, "role": "assistant", "kind": "text", "at_ms": 101000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000, "after_item_id": "u1" },
+        { "id": "c9", "causal_seq": 12, "causal_epoch": 1, "at_ms": 102000, "after_item_id": "u9" }
+      ],
+      "expected_order": ["u8", "a8", "c9"]
+    },
+    {
+      "name": "work_after_a_manual_compaction_starts_an_exchange",
+      "description": "The owner compacted the idle conversation. The work after it starts an exchange, also for a card written between the two.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "k1", "seq": 3, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 50000, "compact": { "trigger": "manual" } },
+        { "id": "k2", "seq": 4, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 50001, "drawn": false },
+        { "id": "a2", "seq": 5, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 60000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 101000, "after_item_id": "u1" }
+      ],
+      "expected_order": ["u1", "a1", "k1", "c1", "c2", "c3", "a2"]
+    },
+    {
+      "name": "work_after_an_idle_compaction_starts_an_exchange",
+      "description": "The runtime compacted while idle. Only the note after the summary says so.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "k1", "seq": 3, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 50000, "compact": { "trigger": "auto" } },
+        { "id": "k2", "seq": 4, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 50001, "drawn": false },
+        { "id": "k3", "seq": 5, "role": "system", "kind": "notice", "text": "Compacted while idle to save context.", "at_ms": 50002, "drawn": false },
+        { "id": "a2", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 }
+      ],
+      "expected_order": ["u1", "a1", "k1", "c1", "a2"]
+    },
+    {
+      "name": "work_after_a_compact_command_starts_an_exchange",
+      "description": "The compaction names no trigger. The command, written after it, says that the owner asked for it.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "k1", "seq": 3, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 50000, "compact": {} },
+        { "id": "k2", "seq": 4, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 50001, "drawn": false },
+        { "id": "k3", "seq": 5, "role": "system", "kind": "notice", "text": "压缩上下文", "at_ms": 50002, "drawn": false },
+        { "id": "a2", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 }
+      ],
+      "expected_order": ["u1", "a1", "k1", "c1", "a2"]
+    },
+    {
+      "name": "an_automatic_compaction_inside_work_starts_none",
+      "description": "The context filled up in the middle of the work. The answer is still the one to the message before it, and the card follows it.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "t1", "seq": 2, "role": "assistant", "kind": "tool_use", "at_ms": 2000 },
+        { "id": "k1", "seq": 3, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 50000, "compact": { "trigger": "auto" } },
+        { "id": "k2", "seq": 4, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 50001, "drawn": false },
+        { "id": "a1", "seq": 5, "role": "assistant", "kind": "text", "at_ms": 100000 },
+        { "id": "u2", "seq": 6, "role": "user", "kind": "text", "at_ms": 110000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 60000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 3500, "after_item_id": "u1" }
+      ],
+      "expected_order": ["u1", "t1", "k1", "a1", "c1", "c3", "c2", "u2"]
+    },
+    {
+      "name": "a_window_can_open_with_a_compaction",
+      "description": "The page starts at an automatic compaction. The work it interrupted is on an earlier page, so the work below starts an exchange.",
+      "has_more": true,
+      "error": false,
+      "items": [
+        { "id": "k1", "seq": 7, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 50000, "compact": { "trigger": "auto" } },
+        { "id": "k2", "seq": 8, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 50001, "drawn": false },
+        { "id": "a2", "seq": 9, "role": "assistant", "kind": "text", "at_ms": 100000 },
+        { "id": "u3", "seq": 10, "role": "user", "kind": "text", "at_ms": 110000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 60000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 101000 }
+      ],
+      "expected_order": ["k1", "c2", "a2", "c3", "u3"]
+    },
+    {
+      "name": "a_compaction_inside_a_partial_window_bounds_its_cards",
+      "description": "Earlier pages can still load. The first reply shows no start, and the work after the compaction does.",
+      "has_more": true,
+      "error": false,
+      "items": [
+        { "id": "a1", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 40000 },
+        { "id": "k1", "seq": 7, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 50000, "compact": { "trigger": "manual" } },
+        { "id": "k2", "seq": 8, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 50001, "drawn": false },
+        { "id": "a2", "seq": 9, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 45000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 101000 }
+      ],
+      "expected_order": ["a1", "k1", "c2", "a2", "c3"]
+    },
+    {
+      "name": "work_after_a_model_switch_starts_an_exchange",
+      "description": "The model was changed between two stretches of work. The switch draws no row on some clients and still bounds an older card.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "s1", "seq": 3, "role": "system", "kind": "notice", "text": "Model changed", "at_ms": 50000, "model_switch": "model-b", "drawn": false },
+        { "id": "a2", "seq": 4, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 }
+      ],
+      "expected_order": ["u1", "a1", "c1", "a2"]
+    },
+    {
+      "name": "a_turn_end_record_starts_none",
+      "description": "The first turn's end is written late, after the next message. Neither it nor a later end splits the exchange it lands in, and one after a recap is not the work that starts the next.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "u2", "seq": 3, "role": "user", "kind": "text", "at_ms": 10000 },
+        { "id": "d1", "seq": 4, "role": "system", "kind": "turn_duration", "turn_duration": { "duration_ms": 1000, "user_item_id": "u1" }, "drawn": false, "at_ms": 10500 },
+        { "id": "a2", "seq": 5, "role": "assistant", "kind": "text", "at_ms": 11000 },
+        { "id": "d2", "seq": 6, "role": "system", "kind": "turn_duration", "turn_duration": { "duration_ms": 1000, "user_item_id": "u2" }, "drawn": false, "at_ms": 11500 },
+        { "id": "a3", "seq": 7, "role": "assistant", "kind": "text", "at_ms": 20000 },
+        { "id": "r1", "seq": 8, "role": "system", "kind": "recap", "at_ms": 30000 },
+        { "id": "d3", "seq": 9, "role": "system", "kind": "turn_duration", "turn_duration": { "duration_ms": 1000, "user_item_id": "u2" }, "drawn": false, "at_ms": 30500 },
+        { "id": "a4", "seq": 10, "role": "assistant", "kind": "text", "at_ms": 40000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 10600 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 10700, "after_item_id": "u2" },
+        { "id": "c4", "causal_seq": 14, "causal_epoch": 1, "at_ms": 35000 }
+      ],
+      "expected_order": ["u1", "a1", "c1", "u2", "a2", "a3", "r1", "c2", "c3", "c4", "a4"]
+    },
+    {
+      "name": "a_wake_before_the_answer_starts_an_exchange",
+      "description": "The agent dispatched work and went idle without an answer. The wake that brings the answer bounds the dispatch cards.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "t1", "seq": 2, "role": "assistant", "kind": "tool_use", "at_ms": 2000 },
+        { "id": "w1", "seq": 3, "role": "system", "kind": "notice", "wake": true, "at_ms": 50000, "drawn": false },
+        { "id": "a1", "seq": 4, "role": "assistant", "kind": "text", "at_ms": 51000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 3500, "after_item_id": "u1" },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 50500 },
+        { "id": "c4", "causal_seq": 14, "causal_epoch": 1, "at_ms": 60000, "after_item_id": "u1" }
+      ],
+      "expected_order": ["u1", "t1", "c1", "c2", "c4", "a1", "c3"]
+    },
+    {
+      "name": "a_background_fold_is_an_exchange_of_its_own",
+      "description": "The server folded earlier background rounds into one row. It bounds an older card, and so does the work after it. A card anchored to the message before the fold stays above it, whatever its time.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "f1", "seq": 3, "role": "system", "kind": "fold", "fold": { "scope": "background", "rounds": 2, "from_seq": 3, "through_seq": 9, "through_id": "f9" }, "at_ms": 50000 },
+        { "id": "a2", "seq": 10, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 60000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 55000, "after_item_id": "u1" }
+      ],
+      "expected_order": ["u1", "a1", "c1", "c3", "f1", "c2", "a2"]
+    },
+    {
+      "name": "every_boundary_in_one_window",
+      "description": "One day of a conversation: a wake before the answer, a turn end, a recap, a compaction by hand, a model switch, an automatic compaction inside work, and a later wake.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "t1", "seq": 2, "role": "assistant", "kind": "tool_use", "at_ms": 2000 },
+        { "id": "w1", "seq": 3, "role": "system", "kind": "notice", "wake": true, "at_ms": 50000, "drawn": false },
+        { "id": "a1", "seq": 4, "role": "assistant", "kind": "text", "at_ms": 51000 },
+        { "id": "d1", "seq": 5, "role": "system", "kind": "turn_duration", "turn_duration": { "duration_ms": 1000, "user_item_id": "u1" }, "drawn": false, "at_ms": 51500 },
+        { "id": "r1", "seq": 6, "role": "system", "kind": "recap", "at_ms": 60000 },
+        { "id": "a2", "seq": 7, "role": "assistant", "kind": "text", "at_ms": 70000 },
+        { "id": "k1", "seq": 8, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 80000, "compact": { "trigger": "manual" } },
+        { "id": "k2", "seq": 9, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 80001, "drawn": false },
+        { "id": "a3", "seq": 10, "role": "assistant", "kind": "text", "at_ms": 90000 },
+        { "id": "s1", "seq": 11, "role": "system", "kind": "notice", "text": "Model changed", "at_ms": 100000, "model_switch": "model-b", "drawn": false },
+        { "id": "a4", "seq": 12, "role": "assistant", "kind": "text", "at_ms": 101000 },
+        { "id": "t2", "seq": 13, "role": "assistant", "kind": "tool_use", "at_ms": 103000 },
+        { "id": "k3", "seq": 14, "role": "system", "kind": "notice", "text": "上下文已压缩", "at_ms": 103500, "compact": { "trigger": "auto" } },
+        { "id": "k4", "seq": 15, "role": "system", "kind": "notice", "text": "已从压缩的上下文继续", "at_ms": 103501, "drawn": false },
+        { "id": "a5", "seq": 16, "role": "assistant", "kind": "text", "at_ms": 104000 },
+        { "id": "w2", "seq": 17, "role": "system", "kind": "notice", "wake": true, "at_ms": 200000 },
+        { "id": "a6", "seq": 18, "role": "assistant", "kind": "text", "at_ms": 201000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 21, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 22, "causal_epoch": 1, "at_ms": 52000 },
+        { "id": "c3", "causal_seq": 23, "causal_epoch": 1, "at_ms": 71000 },
+        { "id": "c4", "causal_seq": 24, "causal_epoch": 1, "at_ms": 91000 },
+        { "id": "c5", "causal_seq": 25, "causal_epoch": 1, "at_ms": 102000 },
+        { "id": "c6", "causal_seq": 26, "causal_epoch": 1, "at_ms": 202000 },
+        { "id": "c7", "causal_seq": 27, "causal_epoch": 1, "at_ms": 210000, "after_item_id": "u1" }
+      ],
+      "expected_order": ["u1", "t1", "c1", "c7", "a1", "r1", "c2", "a2", "k1", "c3", "a3", "c4", "a4", "t2", "k3", "a5", "c5", "w2", "a6", "c6"]
+    },
+    {
+      "name": "an_error_notice_alone_starts_an_exchange",
+      "description": "The work after a recap failed before it wrote a word, below a late result. Its error is all there is of the exchange and bounds the older cards, and a retry stays in it.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "r1", "seq": 3, "role": "system", "kind": "recap", "at_ms": 50000 },
+        { "id": "x1", "seq": 4, "role": "user", "kind": "tool_result", "tool_use_id": "earlier", "drawn": false, "at_ms": 60000 },
+        { "id": "e1", "seq": 5, "role": "system", "kind": "notice", "text": "API Error: 500 Internal server error", "at_ms": 100000 },
+        { "id": "u2", "seq": 6, "role": "user", "kind": "text", "at_ms": 200000 },
+        { "id": "r2", "seq": 7, "role": "system", "kind": "recap", "at_ms": 210000 },
+        { "id": "e2", "seq": 8, "role": "system", "kind": "notice", "text": "API Error: 529 Overloaded", "at_ms": 300000, "drawn": false },
+        { "id": "a2", "seq": 9, "role": "assistant", "kind": "text", "at_ms": 310000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 3500, "after_item_id": "u1" },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 100500 },
+        { "id": "c4", "causal_seq": 14, "causal_epoch": 1, "at_ms": 220000 },
+        { "id": "c5", "causal_seq": 15, "causal_epoch": 1, "at_ms": 305000 }
+      ],
+      "expected_order": ["u1", "a1", "r1", "c1", "c2", "e1", "c3", "u2", "r2", "c4", "a2", "c5"]
+    },
+    {
+      "name": "a_refusal_alone_starts_an_exchange",
+      "description": "The model declined after a recap. The refusal is a row of its own and bounds the older cards. Work that follows it stays in its exchange.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "r1", "seq": 3, "role": "system", "kind": "recap", "at_ms": 50000 },
+        { "id": "f1", "seq": 4, "role": "system", "kind": "notice", "text": "The model declined this request.", "at_ms": 100000, "model_refusal": { "subtype": "model_refusal", "text": "Declined" } },
+        { "id": "r2", "seq": 5, "role": "system", "kind": "recap", "at_ms": 210000 },
+        { "id": "f2", "seq": 6, "role": "system", "kind": "notice", "text": "The model declined this request.", "at_ms": 300000, "model_refusal": { "subtype": "model_refusal", "text": "Declined" }, "drawn": false },
+        { "id": "a2", "seq": 7, "role": "assistant", "kind": "text", "at_ms": 310000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 3500, "after_item_id": "u1" },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 100500 },
+        { "id": "c4", "causal_seq": 14, "causal_epoch": 1, "at_ms": 305000 }
+      ],
+      "expected_order": ["u1", "a1", "r1", "c1", "c2", "f1", "r2", "c3", "a2", "c4"]
+    },
+    {
+      "name": "a_late_result_starts_none",
+      "description": "A background call reports after a recap, with a picture. Both belong to the call above it, so the next words start the exchange.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "t1", "seq": 2, "role": "assistant", "kind": "tool_use", "tool_use_id": "call", "at_ms": 2000 },
+        { "id": "a1", "seq": 3, "role": "assistant", "kind": "text", "at_ms": 2500 },
+        { "id": "r1", "seq": 4, "role": "system", "kind": "recap", "at_ms": 50000 },
+        { "id": "x1", "seq": 5, "role": "user", "kind": "tool_result", "tool_use_id": "call", "drawn": false, "at_ms": 60000 },
+        { "id": "x2", "seq": 6, "role": "user", "kind": "image", "tool_use_id": "call", "drawn": false, "at_ms": 60001 },
+        { "id": "a2", "seq": 7, "role": "assistant", "kind": "text", "at_ms": 100000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 70000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 101000 }
+      ],
+      "expected_order": ["u1", "t1", "a1", "r1", "c1", "c2", "a2", "c3"]
+    },
+    {
+      "name": "a_complete_window_can_open_with_a_late_result",
+      "description": "The conversation was cleared while a call ran. Its result comes first and draws nothing, so the first words are the first row.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "x1", "seq": 5, "role": "user", "kind": "tool_result", "tool_use_id": "call", "drawn": false, "at_ms": 1000 },
+        { "id": "a1", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 10000 },
+        { "id": "u1", "seq": 7, "role": "user", "kind": "text", "at_ms": 20000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 5000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 11000 }
+      ],
+      "expected_order": ["c1", "a1", "c2", "u1"]
+    },
+    {
+      "name": "a_complete_window_can_open_with_work",
+      "description": "The conversation was cleared in the middle of a turn. Its first row is a call and bounds the older card.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "t1", "seq": 5, "role": "assistant", "kind": "tool_use", "tool_use_id": "call", "at_ms": 10000 },
+        { "id": "a1", "seq": 6, "role": "assistant", "kind": "text", "at_ms": 11000 },
+        { "id": "u1", "seq": 7, "role": "user", "kind": "text", "at_ms": 20000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 5000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 12000 }
+      ],
+      "expected_order": ["c1", "t1", "a1", "c2", "u1"]
+    },
+    {
+      "name": "a_report_under_its_call_moves_no_row",
+      "description": "A subagent's report wakes the agent. Clients draw it under the call, and the call stays in the exchange it was made in.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "w1", "seq": 3, "role": "system", "kind": "notice", "wake": true, "at_ms": 50000 },
+        { "id": "t1", "seq": 4, "role": "assistant", "kind": "tool_use", "tool_use_id": "call", "at_ms": 51000 },
+        { "id": "a2", "seq": 5, "role": "assistant", "kind": "text", "at_ms": 52000 },
+        { "id": "x1", "seq": 6, "role": "user", "kind": "tool_result", "tool_use_id": "call", "drawn": false, "at_ms": 100000, "wake": true, "task": { "task_id": "sub", "kind": "agent", "status": "completed", "title": "Explore" } },
+        { "id": "a3", "seq": 7, "role": "assistant", "kind": "text", "at_ms": 101000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 60000 },
+        { "id": "c3", "causal_seq": 13, "causal_epoch": 1, "at_ms": 102000 }
+      ],
+      "expected_order": ["u1", "a1", "c1", "w1", "t1", "a2", "c2", "a3", "c3"]
+    },
+    {
+      "name": "an_agents_picture_starts_an_exchange",
+      "description": "The first thing after a recap is a picture the agent sends by itself. It is work, unlike the picture of a call.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "a1", "seq": 2, "role": "assistant", "kind": "text", "at_ms": 2000 },
+        { "id": "r1", "seq": 3, "role": "system", "kind": "recap", "at_ms": 50000 },
+        { "id": "p1", "seq": 4, "role": "assistant", "kind": "image", "image": { "mime": "image/png", "data": "", "lazy": true }, "drawn": false, "at_ms": 100000 },
+        { "id": "a2", "seq": 5, "role": "assistant", "kind": "text", "at_ms": 110000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 11, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 12, "causal_epoch": 1, "at_ms": 105000 }
+      ],
+      "expected_order": ["u1", "a1", "r1", "c1", "a2", "c2"]
+    },
+    {
+      "name": "a_failed_day_in_one_window",
+      "description": "One bad day of a conversation: late results after a recap, an error and a refusal that are each all of their exchange, another late result, a reply, a wake, and an error that ends the exchange a message opened.",
+      "has_more": false,
+      "error": false,
+      "items": [
+        { "id": "u1", "seq": 1, "role": "user", "kind": "text", "at_ms": 1000 },
+        { "id": "t1", "seq": 2, "role": "assistant", "kind": "tool_use", "tool_use_id": "call", "at_ms": 2000 },
+        { "id": "r1", "seq": 3, "role": "system", "kind": "recap", "at_ms": 50000 },
+        { "id": "x1", "seq": 4, "role": "user", "kind": "tool_result", "tool_use_id": "call", "drawn": false, "at_ms": 60000 },
+        { "id": "x2", "seq": 5, "role": "user", "kind": "image", "tool_use_id": "call", "drawn": false, "at_ms": 60001 },
+        { "id": "e1", "seq": 6, "role": "system", "kind": "notice", "text": "API Error: 500 Internal server error", "at_ms": 70000 },
+        { "id": "r2", "seq": 7, "role": "system", "kind": "recap", "at_ms": 80000 },
+        { "id": "f1", "seq": 8, "role": "system", "kind": "notice", "text": "The model declined this request.", "at_ms": 90000, "model_refusal": { "subtype": "model_refusal", "text": "Declined" } },
+        { "id": "r3", "seq": 9, "role": "system", "kind": "recap", "at_ms": 100000 },
+        { "id": "x3", "seq": 10, "role": "user", "kind": "tool_result", "tool_use_id": "earlier", "drawn": false, "at_ms": 105000 },
+        { "id": "a2", "seq": 11, "role": "assistant", "kind": "text", "at_ms": 120000 },
+        { "id": "w1", "seq": 12, "role": "system", "kind": "notice", "wake": true, "at_ms": 130000 },
+        { "id": "a3", "seq": 13, "role": "assistant", "kind": "text", "at_ms": 131000 },
+        { "id": "u2", "seq": 14, "role": "user", "kind": "text", "at_ms": 140000 },
+        { "id": "e2", "seq": 15, "role": "system", "kind": "notice", "text": "API Error: 529 Overloaded", "at_ms": 141000 }
+      ],
+      "cards": [
+        { "id": "c1", "causal_seq": 21, "causal_epoch": 1, "at_ms": 3000 },
+        { "id": "c2", "causal_seq": 22, "causal_epoch": 1, "at_ms": 65000 },
+        { "id": "c3", "causal_seq": 23, "causal_epoch": 1, "at_ms": 75000 },
+        { "id": "c4", "causal_seq": 24, "causal_epoch": 1, "at_ms": 95000 },
+        { "id": "c5", "causal_seq": 25, "causal_epoch": 1, "at_ms": 110000 },
+        { "id": "c6", "causal_seq": 26, "causal_epoch": 1, "at_ms": 125000 },
+        { "id": "c7", "causal_seq": 27, "causal_epoch": 1, "at_ms": 150000, "after_item_id": "u1" },
+        { "id": "c8", "causal_seq": 28, "causal_epoch": 1, "at_ms": 142000 }
+      ],
+      "expected_order": ["u1", "t1", "r1", "c1", "c2", "c7", "e1", "r2", "c3", "f1", "r3", "c4", "c5", "a2", "c6", "w1", "a3", "u2", "e2", "c8"]
+    }
+  ]
+}

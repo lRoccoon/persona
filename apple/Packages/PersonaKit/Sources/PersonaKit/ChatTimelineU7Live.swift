@@ -9,7 +9,10 @@ public nonisolated extension U7 {
         public var entries: [ProjectedEntry]
         /// Every feed card of the conversation (causal and legacy).
         public var cards: [FeedCard]
+        /// The oldest loaded item while earlier pages can still load. A card from before it waits for its page.
         public var earliest: Timestamp?
+        /// When each exchange began, by the entry that opens it: a card from before it stays above. An exchange opens
+        /// with a message, a wake, or work no message opened. nil: the user entries.
         public var inputTimes: [String: Timestamp]? = nil
         public var processEnds: [String: Timestamp] = [:]
         public var processRecords: Set<String> = []
@@ -590,7 +593,9 @@ public nonisolated extension U7 {
                         result.append(cards[next].id)
                         next += 1
                     }
-                } else if let end = input.processEnds[id] {
+                }
+                // A reply with no message above it both opens its exchange and ends its process.
+                if let end = input.processEnds[id] {
                     processCursor = max(processCursor, next)
                     while processCursor < cards.count, cards[processCursor].timestamp.key.bucket == 0,
                           cards[processCursor].timestamp.key.valueNs < end.key.valueNs {
@@ -617,8 +622,7 @@ public nonisolated extension U7 {
 
         private func resolveCards(
             allCausalCards: [FeedCard], entries: [ProjectedEntry], clearFloor: Int64,
-            priorSettled: Set<String>, replacementIDs: Set<String>, settledFlag: Bool, errorFlag: Bool,
-            hasMore: Bool
+            priorSettled: Set<String>, replacementIDs: Set<String>, input: LiveProjectInput
         ) -> ResolutionResult {
             let visibleEntries = entries.filter { $0.effectiveCausalSeq >= clearFloor }
             let allAnchorIndex = U7.buildAnchorIndex(entries)
@@ -629,7 +633,7 @@ public nonisolated extension U7 {
                 }
                 return clearFloor <= 0 || target.causalSeq >= clearFloor
             }
-            let settleMissingAnchor = errorFlag || (settledFlag && !hasMore)
+            let settleMissingAnchor = input.error || (input.settled && !input.hasMore)
             var resolved = Set<String>()
             var settled = Set<String>()
             for card in activeCards {
@@ -637,6 +641,10 @@ public nonisolated extension U7 {
                 let persisted = priorSettled.contains(card.id) && !replacementIDs.contains(card.id)
                 if anchorIndex[anchorID] != nil {
                     resolved.insert(card.id)
+                } else if input.hasMore, let earliest = input.earliest, card.timestamp.key.bucket == 0,
+                          card.timestamp.key.valueNs < earliest.key.valueNs {
+                    // The page with its anchor can still load. A failed turn at the end is no reason to draw it there.
+                    continue
                 } else if persisted || (allAnchorIndex[anchorID] == nil && settleMissingAnchor) {
                     settled.insert(card.id)
                 }
@@ -711,8 +719,7 @@ public nonisolated extension U7 {
                 // default clear floor or branch rewind, and without mutating the active transcript/resolution state.
                 let resolvedResult = resolveCards(
                     allCausalCards: anchoredCards, entries: input.entries, clearFloor: 0,
-                    priorSettled: settledFallbackIDs, replacementIDs: [], settledFlag: input.settled,
-                    errorFlag: input.error, hasMore: input.hasMore
+                    priorSettled: settledFallbackIDs, replacementIDs: [], input: input
                 )
                 let activeIDs = Set(resolvedResult.activeCards.map(\.id))
                 persistSettledFallback(
@@ -744,8 +751,7 @@ public nonisolated extension U7 {
             let replacementIDs = Set(state.rewind?.replacementCards.map(\.id) ?? [])
             let resolvedResult = resolveCards(
                 allCausalCards: activeCausalCards, entries: input.entries, clearFloor: floor,
-                priorSettled: settledFallbackIDs, replacementIDs: replacementIDs,
-                settledFlag: input.settled, errorFlag: input.error, hasMore: input.hasMore
+                priorSettled: settledFallbackIDs, replacementIDs: replacementIDs, input: input
             )
             let activeIDs = Set(resolvedResult.activeCards.map(\.id))
             persistSettledFallback(

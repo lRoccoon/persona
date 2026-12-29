@@ -7,7 +7,7 @@ import { splitInlineTrailer } from "./inline-mentions";
 
 import { t } from "../i18n";
 import { errorSignature, CONTEXT_STALLED_CODE, CONTEXT_TOO_LONG_CODE, IMAGE_LIMIT_CODE, MEDIA_BUDGET_CODE, isRetryText, parseAPIError, parseRetryAPIError, type APIErrorInfo } from "./api-errors";
-import { foldCompactions, isCompaction, isCompactionCommand, isStandaloneCompaction } from "./compaction";
+import { compactionNotice, foldCompactions, isCompaction, isCompactionCommand, isStandaloneCompaction } from "./compaction";
 import { roundLocked, type RoundLocks } from "./background-fold";
 import { engineSwitchOf, type EngineSwitch } from "./engine-switch";
 import { IMAGE_EXTS, isImagePath } from "./files";
@@ -1565,6 +1565,44 @@ export function buildBlocks(items: readonly Item[], background = false, wide = f
 
 /** The notice of a switch of the model (Item.model_switch, #26534). */
 export const isModelSwitch = (it: Item): boolean => it.kind === "notice" && typeof it.model_switch === "string";
+
+/** What opened an exchange: a message, a wake, a background fold, or the first work after the one before it ended. */
+export interface ExchangeOpening {
+  id: string;
+  at?: string;
+}
+
+/** What belongs to earlier work wherever it lands: a call's result or picture, and the record of a turn's end. */
+export const isLateRecord = (it: Item): boolean => !isWake(it) &&
+  (it.kind === "tool_result" || (it.kind === "image" && Boolean(it.tool_use_id)) || (it.kind as string) === "turn_duration");
+
+/** The exchange each item is in, for placing the feed's cards (docs/protocol/protocol.md, "Exchanges"). It reads the
+ *  transcript and not the lines, which draw an error or a refusal apart from the work around it. The first row of a
+ *  `complete` transcript opens one whatever it is. Before that, rows began on a page not loaded yet and are absent, and
+ *  so is a late record, which says nothing about where it lands. */
+export function exchangeOpenings(items: Item[], complete: boolean): Map<string, ExchangeOpening> {
+  const attached = attachedAgentNotices(items);
+  const out = new Map<string, ExchangeOpening>();
+  let opening: ExchangeOpening | undefined;
+  let ended = complete, working = false;
+  for (const it of foldCompactions(withoutReplayedInputs(items).filter((i) => !attached.has(i.id)))) {
+    if (viewFeedbackOnly(it) || isLateRecord(it)) continue;
+    const fold = isBackgroundFoldItem(it), compaction = compactionNotice(it);
+    const closes = it.kind === "recap" || isModelSwitch(it) || fold;
+    const work = !closes && !compaction;
+    const opens = isUserInput(it) || isWake(it) || fold || (ended && work);
+    if (opens || (complete && !opening)) opening = { id: it.id, at: it.ts };
+    if (opens) ended = false;
+    if (work) working = true;
+    // An automatic compaction ends nothing in the middle of work. With no work above it, it stands alone.
+    if (closes || compaction === "ended" || (compaction && !working)) {
+      ended = true;
+      working = false;
+    }
+    if (opening) out.set(it.id, opening);
+  }
+  return out;
+}
 
 /** Whether a line is known to draw nothing: a switch of the model or a refusal that a divider or the next reply's label
  *  says already. The chat gives it no place. */

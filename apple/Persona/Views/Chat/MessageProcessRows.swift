@@ -91,6 +91,7 @@ extension ChatLines {
             if let previous = out.firstIndex(where: \.startsExchange) { out[previous].startsExchange = false }
             out[0].startsExchange = true
         }
+        Self.keepExchanges(of: lines, in: &out)
         return out
     }
 }

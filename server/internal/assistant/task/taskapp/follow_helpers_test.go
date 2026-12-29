@@ -32,7 +32,7 @@ func TestSoftFailNoticeNamesNoRowOfTheAgentsTurn(t *testing.T) {
 		}
 		wrote = append(wrote, it)
 	}
-	anchored := feedwindow.WithTurnAnchor(t.Context(), "turn-1", "item-9")
+	anchored := feedwindow.WithTurnAnchor(t.Context(), "conv1", "turn-1", "item-9")
 	EmitSoftFailNotice(anchored, res, "todo-1", "conv1", write)
 	if len(wrote) != 1 || wrote[0].ID != res.NoticeFeedID("todo-1") {
 		t.Fatalf("wrote %+v, want the one notice %q", wrote, res.NoticeFeedID("todo-1"))

@@ -151,7 +151,7 @@ func (c *Component) persistDraft(ctx context.Context, machine, session string, d
 		h.Logf("Health draft card read: %v", err)
 		return
 	}
-	feed := db.FeedRow{ID: feedID, Conversation: session, At: now, Kind: "view", Ref: draft.CardID()}
+	feed := feedwindow.FeedRowOfItem(feedwindow.Anchored(ctx, assistantwire.FeedItem{ID: feedID, Conversation: session, At: now, Kind: assistantwire.FeedView, Ref: draft.CardID()}))
 	if causal, ok := st.(interface {
 		CreateAssistantViewWithFeed(context.Context, db.AssistantViewRow, *db.FeedRow) error
 	}); ok {

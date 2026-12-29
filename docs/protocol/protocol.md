@@ -8580,10 +8580,54 @@ resume replays the stored frame unchanged, and non-resume catch-up rereads the s
 duplicates, pagination and reconnect converge on one server-assigned sequence and one epoch for every feed ID.
 `after_item_id` anchors a card to the turn or item that caused it; a card anchored to the turn's user item renders
 after the assistant reply of that turn and before the next user item (`U7-CAUSAL-PRECEDENCE`). Cards whose anchor is
-not in the loaded transcript window stay held until the page that contains it arrives (`U7-ANCHOR-RESOLUTION`);
-unanchored or legacy cards use the deterministic settled fallback (`U7-SETTLED-LIVENESS`). A card the hub writes to
-another conversation than the one its turn ran in, such as a task's "paused automatic retries" notice in the chat the
-task came from, carries no `turn_id` or `after_item_id`: that conversation has no row of the turn to wait for.
+not in the loaded transcript window stay held until the page that contains it arrives (`U7-ANCHOR-RESOLUTION`). Once
+no page can bring the anchor, the deterministic settled fallback applies (`U7-SETTLED-LIVENESS`).
+
+A card a conversation's own tool call writes, such as a plan, a dispatched task, a routed message, a view, a dashboard
+preview, a claimed draft or an owner result notice, is anchored to the message its turn answers. `turn_id` is the item
+that opened the turn and `after_item_id` is the owner's newest message in it. The hub sets both only when one read of
+the transcript shows a turn the owner started with that call still running. A scheduled, woken or supervised turn, a
+partial read and a read behind the call leave the card unanchored. A card the hub writes to another conversation than
+the one its turn ran in, such as a delegated task's card in the main conversation or a task's "paused automatic retries"
+notice in the chat the task came from, carries no `turn_id` or `after_item_id`: that conversation has no row of the turn
+to wait for.
+
+#### Exchanges
+
+A card without `after_item_id`, stamped or legacy, is placed by its time alone and is never held for a settled turn. It
+goes to the end of the exchange that was open at its time, above the next one.
+
+An exchange opens at:
+
+- a user or automated message;
+- any `wake: true` item, including a wake that arrives inside an owner's still-unanswered turn (even if a client keeps
+  that turn visually grouped as one block, the wake opens an exchange for feed placement);
+- a server background fold (`kind: "fold"`, `fold.scope: "background"`), which is an exchange of its own and closes the
+  exchange before it;
+- the first work after an exchange boundary: a `recap`, a `model_switch`, a server background fold, or a compaction that
+  ends the exchange above it; and
+- the first row of a complete transcript (`has_more` is false), whatever it is.
+
+Work is every row that is neither a boundary nor a late record. An error notice, a refusal (`model_refusal`) or an
+interruption is work even when it is all there is of the exchange: the exchange opens at its time, and work that follows
+it stays in that exchange, also where a client draws the notice below that work.
+
+A late record belongs to earlier work wherever it lands: a `tool_result` or an `image` with a `tool_use_id` belongs to
+its call, and a `turn_duration` record to its turn. It is neither work nor a boundary. It never splits an exchange, never
+counts as the first work after a boundary or as the first row of a transcript, and does not change what a later
+compaction ends. A result with `wake: true` is a wake and opens an exchange. Where a client draws a result under its call,
+the call's row stays in the exchange of the call.
+
+A standalone compaction (trigger `manual` or `idle`, an idle compaction note, or the `/compact` command notice) ends the
+exchange above it so the work after it starts a new exchange. An automatic compaction inside ongoing work that the
+loaded window already shows does not split that exchange; when a compaction has no shown work above it (for example, a
+window opening with a compaction), it stands alone and ends before the work below it.
+
+While `has_more` says an earlier page exists, a card older than the oldest loaded item waits for that page and is not
+drawn at the window's edge. That holds for a card whose anchor is missing too, even after a failed turn. A window that
+opens inside an exchange does not show when that exchange began, so its first row bounds nothing until the earlier page
+arrives unless that row itself opens an exchange (a message, a wake or a server background fold).
+`spec/fixtures/chat-timeline/time_placement.json` pins these places for Web, Apple and HarmonyOS.
 
 #### Clear floor and branch rewind for the feed
 
