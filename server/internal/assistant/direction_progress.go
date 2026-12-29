@@ -103,16 +103,13 @@ func (s *Service) leaderProgressReport(ctx context.Context, lead string, p leade
 		if b.told.Progress == nil {
 			b.told.Progress = map[string]leaderProgress{}
 		}
-		s.refreshDirectionTree(false)
 		b.told.Progress[seat.Space+"/"+lead] = p
-		err := s.saveLeaderReportsLocked(ctx)
-		if err != nil {
+		if err := s.saveLeaderReportsLocked(ctx); err != nil {
 			b.loaded = false
-		}
-		b.mu.Unlock()
-		if err != nil {
+			b.mu.Unlock()
 			return false, err
 		}
+		b.mu.Unlock()
 	} else {
 		cfg := s.settings(ctx)
 		leadMachine := s.directionMachine(ctx, cfg, lead)
@@ -143,8 +140,8 @@ func (s *Service) leaderProgressReport(ctx context.Context, lead string, p leade
 			return false, err
 		}
 		b.mu.Unlock()
-		s.refreshDirectionTree(false)
 	}
+	s.refreshDirectionTree(false)
 	if !s.todoEventsOn() {
 		return false, nil
 	}

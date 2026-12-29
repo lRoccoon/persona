@@ -3,6 +3,7 @@ package readonlyreport
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,12 +46,12 @@ func TestPresenceNormalizesIdentityAndWaitingRows(t *testing.T) {
 		}
 		return a.SessionID()
 	}
-	p := BuildPresence(panes, nil, map[string]host.Agent{public: agent}, nil, true).WithCodexIdentity(resolve)
+	p := resolvedBy(BuildPresence(panes, nil, map[string]host.Agent{public: agent}, nil, true), resolve)
 	if !SessionLive(public, pane, p) {
 		t.Fatal("normalized non-default Codex home identity was treated as another session")
 	}
 	other := codexAgent(pane, otherUUID)
-	if SessionLive(public, pane, BuildPresence(panes, nil, map[string]host.Agent{otherUUID: other}, nil, true).WithCodexIdentity(resolve)) {
+	if SessionLive(public, pane, resolvedBy(BuildPresence(panes, nil, map[string]host.Agent{otherUUID: other}, nil, true), resolve)) {
 		t.Fatal("true session switch kept the old grant live")
 	}
 	waiting := BuildPresence(map[string]string{pane: waitIDVal}, nil,
@@ -86,7 +87,7 @@ func TestPerHostReadinessKeepsUnobservedHostGrant(t *testing.T) {
 	if _, status := reg.Check(tokB, partial); status != StatusPending || !reg.Has(tokB) {
 		t.Fatalf("unobserved host grant status = %s has=%v", status, reg.Has(tokB))
 	}
-	reg.Prune(partial)
+	reg.Prune(partial, nil)
 	if !reg.Has(tokB) {
 		t.Fatal("Prune revoked a grant while its terminal host was unobserved")
 	}
@@ -147,18 +148,28 @@ func TestNodeReadinessPerHostPartialSnapshot(t *testing.T) {
 	agents := map[string]host.Agent{testSess1: codexAgent(herdrPane, testSess1), testSess2: codexAgent(orcaPane, testSess2)}
 	registry := host.NewRegistry(hostStub{kind: host.Herdr}, hostStub{kind: host.Orca})
 	partial := BuildPresenceWithWaiting(bound, agents, nil, nil, false).
-		WithNodeReadiness(false, nil, 1, 0, 0, map[string][]host.Agent{host.Herdr: {}}, registry)
+		WithNodeReadiness(false, nil, 1, 0, 0, true, answeredBy(host.Herdr), registry)
 	if !partial.ReadyFor(herdrPane) || partial.ReadyFor(orcaPane) {
 		t.Fatalf("partial snapshot readiness herdr=%v orca=%v", partial.ReadyFor(herdrPane), partial.ReadyFor(orcaPane))
 	}
 	recovered := BuildPresenceWithWaiting(bound, agents, nil, nil, false).
-		WithNodeReadiness(false, nil, 1, 0, 0, map[string][]host.Agent{host.Herdr: {}, host.Orca: {}}, registry)
+		WithNodeReadiness(false, nil, 1, 0, 0, true, answeredBy(host.Herdr, host.Orca), registry)
 	if !recovered.ReadyFor(orcaPane) {
 		t.Fatal("recovered host not ready")
 	}
 	removed := BuildPresenceWithWaiting(bound, agents, nil, nil, false).
-		WithNodeReadiness(false, nil, 1, 0, 0, map[string][]host.Agent{host.Herdr: {}}, host.NewRegistry(hostStub{kind: host.Herdr}))
+		WithNodeReadiness(false, nil, 1, 0, 0, true, answeredBy(host.Herdr), host.NewRegistry(hostStub{kind: host.Herdr}))
 	if !removed.ReadyFor(orcaPane) {
 		t.Fatal("removed host should be judged rather than left pending")
 	}
+}
+
+// resolvedBy is p with every Codex row resolved by resolve.
+func resolvedBy(p Presence, resolve func(id string, a host.Agent) string) Presence {
+	p.codexIdentity = func(id string, a host.Agent) (string, bool) { return resolve(id, a), true }
+	return p
+}
+
+func answeredBy(kinds ...string) func(kind string) bool {
+	return func(kind string) bool { return slices.Contains(kinds, kind) }
 }

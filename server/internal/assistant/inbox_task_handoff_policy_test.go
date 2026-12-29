@@ -24,7 +24,7 @@ func TestInboxTaskOwnerBotHandoffPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			it := &InboxItem{Source: tc.source, Kind: tc.kind, Connector: taskNotification("ou_example")}
-			if got := inboxTaskLinkEligible(it); got != tc.want {
+			if got := it.TaskLinkEligible(); got != tc.want {
 				t.Fatalf("eligibility = %v, want %v", got, tc.want)
 			}
 		})

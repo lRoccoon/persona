@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
@@ -86,6 +87,13 @@ func ObserveHandoffRules(logf func(string, ...any), role, scene string, selected
 	}
 	logf("memory: [handoff_rules] over threshold role=%s scene=%s entries=%d text_bytes=%d warn_bytes=%d sent=all",
 		role, SceneLabel(scene), len(rules), textBytes, warnBytes)
+}
+
+// SelectHandoff picks what a dispatched Agent receives and reports an oversized rule set.
+func SelectHandoff(logf func(string, ...any), role, scene string, all []proto.AssistantEntry, f memoryapp.Assembly, info func(proto.AssistantEntry) sceneuse.InfoUse, rule func(sceneuse.InfoUse, sceneuse.Scene) sceneuse.UsageRule, ext []memoryapp.Entry) ([]proto.AssistantEntry, []string) {
+	entries, sensitive := memoryapp.SelectHandoff(all, f, info, rule, ext)
+	ObserveHandoffRules(logf, role, scene, entries, memoryapp.HandoffRuleIDs(ext))
+	return entries, sensitive
 }
 
 func handoffRoleLabel(role string) string {

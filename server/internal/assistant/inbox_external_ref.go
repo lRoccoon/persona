@@ -161,7 +161,7 @@ func (b *inboxBook) reconcileExternalEntityStateLocked(excludeIDs map[string]boo
 		fKind, fRef, fPending := inboxview.EntityFollowState(it.Follow, now)
 		cands = append(cands, inboxview.NewEntityCandidate(
 			it.ID, it.Kind, it.Tier, true, rc.itemExcludedLocked(b, it), b.MutedByLocked(it) != nil,
-			hasUnsentReply, activeHandling, it.ExternalPath, fKind, fRef, fPending, taskEventKey(it, string(markID)) == string(state),
+			hasUnsentReply, activeHandling, it.ExternalPath, fKind, fRef, fPending, it.TaskEventMark(markID).Key == string(state),
 		))
 	}
 	plan := inboxview.PlanEntityStateReconciliation(excludeIDs, ref, state, cands)
@@ -215,7 +215,7 @@ func (b *inboxBook) reconcileExternalEntityStateLocked(excludeIDs map[string]boo
 			continue
 		}
 		record(target, func() {
-			setTaskEventKey(target, markID, string(state))
+			target.MarkTaskEvent(markID, string(state))
 			text := inboxview.EntityTerminalChainText(lang, state)
 			if n := len(target.Chain); n == 0 || target.Chain[n-1].Kind != ChainCheck || target.Chain[n-1].Text != text {
 				b.ChainAdd(target, InboxChainEntry{Kind: ChainCheck, At: now.UTC(), Via: ViaAssistant, Text: text, Detail: target.Follow.Next})

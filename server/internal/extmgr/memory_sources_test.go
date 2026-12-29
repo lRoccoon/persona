@@ -259,7 +259,7 @@ func TestMemoryConnector(t *testing.T) {
 	if !extension.DeclaresMemorySources(memory) || extension.DeclaresMemorySources(other) {
 		t.Fatal("declares")
 	}
-	if !memoryConnectorIn([]*extension.Extension{other, memory}, "qamem") || memoryConnectorIn([]*extension.Extension{other, memory}, "qaother") {
+	if !memoryhost.MemoryConnectorIn([]*extension.Extension{other, memory}, "qamem") || memoryhost.MemoryConnectorIn([]*extension.Extension{other, memory}, "qaother") {
 		t.Error("memoryConnectorIn")
 	}
 }

@@ -162,7 +162,7 @@ func RenderKBGetTool(
 		recordingsAt:   recordingsAt,
 		priority:       priority,
 	}
-	if !outward && kind == kb.KindProject && (section == "" || section == "all") && (offset <= 0 || limit > 0) {
+	if !outward && kind == kb.KindProject && (section == "compact" || (section == "" || section == "all") && (offset <= 0 || limit > 0)) {
 		if rows := projectContext(ctx, workspaces, d.ID); len(rows) > 0 {
 			return render.projectWithContext(rows, maxBytes), nil
 		}

@@ -124,7 +124,7 @@ type liveOptions struct {
 // liveCodexNode is a node on the isolated herdr that knows no app-server.
 func liveCodexNode(c *herdr.Client) *Node {
 	home, _ := os.UserHomeDir()
-	return &Node{home: home, hosts: herdrHosts(c), panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), paths: map[string]string{},
+	return &Node{home: home, hosts: herdrHosts(c), panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), paths: map[string]string{},
 		files: map[string]*transcript.File{}, watches: map[string]*watch{},
 		state: &stateFile{Sessions: map[string]sessionState{}}}
 }
@@ -281,7 +281,7 @@ func (lc *liveCodex) sync() string {
 		status = a.AgentStatus
 	}
 	lc.n.mu.Lock()
-	seedLiveAgentLocked(lc.n, lc.id, host.Agent{Agent: "codex", PaneID: lc.pane, Cwd: lc.dir, AgentStatus: status})
+	seedLiveAgent(lc.n, lc.id, host.Agent{Agent: "codex", PaneID: lc.pane, Cwd: lc.dir, AgentStatus: status})
 	lc.n.mu.Unlock()
 	return status
 }

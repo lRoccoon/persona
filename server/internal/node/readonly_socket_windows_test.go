@@ -329,7 +329,7 @@ func TestWindowsReadonlyClearKeepsFreshLazyThreadBinding(t *testing.T) {
 	if reply["ok"] != true || reply["previous_session_id"] != sidB || !isCodexWaitID(id) || id == sidB {
 		t.Fatalf("clear did not create a fresh waiting identity: %+v", reply)
 	}
-	w := n.codexWaitByID(id)
+	w := n.panes.View().WaitByID(id)
 	if w == nil || w.Pane() != clearPaneID || w.Excluded() != sidB {
 		t.Fatalf("clear lost its previous-thread exclusion: %+v", w)
 	}
@@ -367,7 +367,7 @@ func TestWindowsReadonlyClearKeepsFreshLazyThreadBinding(t *testing.T) {
 	f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", switchedThread, proto.StatusIdle, clearPaneID, "w1:t1", "w1", cwd, "")}, nil))
 	_ = listSessions(t, n)
 	n.lookForCodexThreadsOnce(t.Context(), []*panes.Wait{w}, true)
-	if got := n.codexAttachedThread(id); got != switchedThread {
+	if got := n.panes.View().Attached(id); got != switchedThread {
 		t.Fatalf("discovery did not replace the waiting identity: %q", got)
 	}
 	var current []proto.Session

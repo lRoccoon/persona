@@ -59,9 +59,7 @@ func terminalSpeedUnconfirmed() error {
 
 func (n *Node) setTerminalSpeed(ctx context.Context, id, tier string) error {
 	a, live := n.agent(id)
-	n.mu.Lock()
-	parked := n.panes.OnAgentsList(id)
-	n.mu.Unlock()
+	parked := n.panes.View().OnAgentsList(id)
 	if parked || !live || n.isAssistantSession(id) || a.AgentStatus == proto.StatusOffline || a.AgentStatus == proto.StatusInterrupted {
 		return speedUnsupported()
 	}

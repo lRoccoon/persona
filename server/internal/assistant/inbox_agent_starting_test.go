@@ -27,7 +27,7 @@ func TestInboxNotesToldWhileTheAgentStartsAreKept(t *testing.T) {
 			hook := func(f *fakeHub, p map[string]any) {
 				called = true
 				h.Service.inbox.Hold()
-				h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages}, wake, time.Now())
+				it.Tell(inboxNote{Name: prompts.NoteNewMessages}, wake, time.Now())
 				h.Service.inbox.Release()
 			}
 			h.f.mu.Lock()
@@ -66,7 +66,7 @@ func fullPending(h *inboxHub, it *InboxItem) {
 	h.Service.inbox.Hold()
 	defer h.Service.inbox.Release()
 	for i := range 20 {
-		h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: fmt.Sprintf("old-%d", i)}, false, time.Now())
+		it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: fmt.Sprintf("old-%d", i)}, false, time.Now())
 	}
 }
 
@@ -86,7 +86,7 @@ func TestInboxNoteToldWhileTheAgentStartsWithFullPendingIsKept(t *testing.T) {
 		}
 		called = true
 		h.Service.inbox.Hold()
-		h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: "new-during-start"}, false, time.Now())
+		it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: "new-during-start"}, false, time.Now())
 		h.Service.inbox.Release()
 	}
 	h.f.mu.Lock()
@@ -134,7 +134,7 @@ func TestInboxNoteToldWhileDeliveringFullPendingIsKept(t *testing.T) {
 		}
 		called = true
 		h.Service.inbox.Hold()
-		h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: "new-during-send"}, false, time.Now())
+		it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: "new-during-send"}, false, time.Now())
 		h.Service.inbox.Release()
 	}
 	h.f.mu.Unlock()
@@ -163,7 +163,7 @@ func TestInboxClosedNoteWhileDeliveringIsKept(t *testing.T) {
 	it.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: "s1", Task: "查 1013 是否合入"}
 	h.Service.inbox.look().Items()[it.ID] = it
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: "before-close"}, false, time.Now())
+	it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: "before-close"}, false, time.Now())
 	h.Service.inbox.Release()
 	called, closed := false, false
 	h.f.mu.Lock()

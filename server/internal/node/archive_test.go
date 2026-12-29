@@ -111,7 +111,7 @@ func TestNativeArchiveCodexAnswersAreCheckedOnDisk(t *testing.T) {
 	th.turn = ""
 	c.threads[remoteRaw] = th
 	c.mu.Unlock()
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "codex", PaneID: "w1:p3", AgentStatus: proto.StatusIdle}) // its TUI on the daemon
+	seedLiveAgent(n, id, host.Agent{Agent: "codex", PaneID: "w1:p3", AgentStatus: proto.StatusIdle}) // its TUI on the daemon
 	if _, err := n.nativeArchive(ctx, id, true); refusalCode(err) != nativeArchiveLive || f.count("thread/archive") != calls {
 		t.Fatalf("open in a pane: %v", err)
 	}
@@ -162,15 +162,15 @@ func TestNativeArchiveCodexCommandLine(t *testing.T) {
 		t.Fatalf("unknown holders: %v (runs %v)", err, r.runs)
 	}
 	n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
-	seedLiveAgentLocked(n, remoteOther, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
+	seedLiveAgent(n, remoteOther, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
 	if _, err := n.nativeArchive(ctx, remoteOther, true); refusalCode(err) != nativeArchiveBusy {
 		t.Fatalf("working: %v", err)
 	}
-	seedLiveAgentLocked(n, remoteOther, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
+	seedLiveAgent(n, remoteOther, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
 	if _, err := n.nativeArchive(ctx, remoteOther, true); refusalCode(err) != nativeArchiveLive || len(r.runs) != 0 {
 		t.Fatalf("open in a pane: %v (runs %v)", err, r.runs)
 	}
-	deleteLiveAgentLocked(n, remoteOther)
+	deleteLiveAgent(n, remoteOther)
 
 	res, err := n.nativeArchive(ctx, remoteOther, true)
 	if err != nil || res.Native != nativeArchiveDone || res.Via != "cli" || !archiveIn(t, home, remoteOther) {
@@ -203,7 +203,7 @@ func TestNativeArchiveClaudeIsPersonaOnly(t *testing.T) {
 	n := remoteTestNode(t)
 	r := stubCodexArchiveCommand(t)
 	id := "99999999-8888-7777-6666-555555555555"
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", PaneID: "w1:p2"})
+	seedLiveAgent(n, id, host.Agent{Agent: "claude", PaneID: "w1:p2"})
 	for _, method := range []string{"session.archive", "session.unarchive"} {
 		raw, err := n.handle(context.Background(), method, json.RawMessage(`{"session_id":"`+id+`"}`))
 		res, _ := raw.(nativeArchiveResult)

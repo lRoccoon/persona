@@ -182,9 +182,9 @@ func TestForceCloseIdleWithoutDialog(t *testing.T) {
 
 func TestForceCloseRestingHerdrCodexHooksReview(t *testing.T) {
 	n, f, _ := codexNode(t, proto.StatusIdle)
-	a := n.panes.Agent(cxID)
+	a := n.panes.View().Agent(cxID)
 	a.WorkspaceID, a.TabID = "w1", "w1:t1"
-	seedLiveAgentLocked(n, cxID, a)
+	seedLiveAgent(n, cxID, a)
 	f.reply("pane.list", map[string]any{"panes": []map[string]any{{"id": cxPane, "tab_id": a.TabID}}})
 	f.setScreen(cxPane, codexHooksReviewScreen)
 
@@ -224,9 +224,9 @@ func TestForceCloseHerdrCodexHooksReviewFollowsTurnOver(t *testing.T) {
 		if err := os.Chtimes(rollout, rolloutTime, rolloutTime); err != nil {
 			t.Fatal(err)
 		}
-		a := n.panes.Agent(cxID)
+		a := n.panes.View().Agent(cxID)
 		a.WorkspaceID, a.TabID = "w1", "w1:t1"
-		seedLiveAgentLocked(n, cxID, a)
+		seedLiveAgent(n, cxID, a)
 		f.reply("pane.list", map[string]any{"panes": []map[string]any{{"id": cxPane, "tab_id": a.TabID}}})
 		f.setScreen(cxPane, codexHooksReviewScreen)
 

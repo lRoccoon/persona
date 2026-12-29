@@ -28,8 +28,8 @@ func TestSessionListCurrentGitPlaceAfterCd(t *testing.T) {
 	const id = "0d000000-0000-4000-8000-0000000000aa"
 	writeDrift(t, home, id, repo, tree)
 
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking})
-	setAgentsListMarkerLocked(n, id, true)
+	seedLiveAgent(n, id, host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking})
+	setAgentsListMarker(n, id, true)
 
 	var row *proto.Session
 	rows := n.sessionList(context.Background(), false)
@@ -65,8 +65,8 @@ func TestSessionListNoCurrentPlaceWhenStillAtStart(t *testing.T) {
 	const id = "0d000000-0000-4000-8000-0000000000bb"
 	writeDrift(t, home, id, repo, repo)
 
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking})
-	setAgentsListMarkerLocked(n, id, true)
+	seedLiveAgent(n, id, host.Agent{Agent: "claude", Cwd: repo, AgentStatus: proto.StatusWorking})
+	setAgentsListMarker(n, id, true)
 
 	for _, s := range n.sessionList(context.Background(), false) {
 		if s.SessionID != id {

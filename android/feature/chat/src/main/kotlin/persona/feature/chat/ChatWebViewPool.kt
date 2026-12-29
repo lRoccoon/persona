@@ -53,6 +53,8 @@ internal class ChatWebViewPool(
     private var pending: ChatSelectionWebView? = null
     /** After [destroy] nothing is created or brought back: late calls from the host's own teardown do nothing. */
     private var closed = false
+    /** Between [pause] and [resume] nothing loads ahead: a wait begun before the host stopped may end only after it. */
+    private var stopped = false
     private val speculative = mutableSetOf<String>()
     /** Windows pages asked for (`target=_blank`) that have not named their address yet, each with the page that asked. */
     private val popups = mutableMapOf<WebView, ChatSelectionWebView>()
@@ -136,7 +138,7 @@ internal class ChatWebViewPool(
     @androidx.annotation.OptIn(markerClass = [Profile.ExperimentalUrlPrefetch::class])
     fun preload(url: String) {
         // Loopback addresses (the phone's own), direct media, and direct file downloads are never preloaded in a paused background WebView.
-        if (closed || classifyWebDownloadHost(url) != WebDownloadHostSafety.Allowed || isDirectMedia(url) || isDirectDownload(url) || pages.containsKey(url)) return
+        if (closed || stopped || classifyWebDownloadHost(url) != WebDownloadHostSafety.Allowed || isDirectMedia(url) || isDirectDownload(url) || pages.containsKey(url)) return
         val view = create()
         pages[url] = view
         view.needsMediaRecovery = true
@@ -403,6 +405,7 @@ internal class ChatWebViewPool(
     }
 
     fun pause() {
+        stopped = true
         pages.values.forEach { view ->
             if (!view.pageLoaded) view.needsMediaRecovery = true
             pauseView(view)
@@ -410,6 +413,7 @@ internal class ChatWebViewPool(
     }
 
     fun resume() {
+        stopped = false
         active?.let { view ->
             resumeView(view)
             maybeRecoverMedia(view)

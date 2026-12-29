@@ -59,9 +59,7 @@ func (h inboxHost) LoadBeside(ctx context.Context) bool {
 func (h inboxHost) Configure(ctx context.Context) {
 	cfg, b := h.s.inboxConfig(ctx), &h.s.inbox
 	b.knowExtensions(cfg.Extensions)
-	b.Hold()
-	defer b.Release()
-	b.larkAccount = cfg.LarkAccount
+	b.larkAccount.Store(int64(cfg.LarkAccount))
 }
 
 func (h inboxHost) Changed(ctx context.Context, items []assistantwire.InboxChangedItem) {

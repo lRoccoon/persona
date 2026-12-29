@@ -49,5 +49,5 @@ func (b *Book) ModelVisibilityFacts(it *record.InboxItem, cfg *assistantwire.Inb
 	if stored := b.items[it.ID]; stored != nil {
 		it = stored
 	}
-	return it.Source, b.VisibilityAllowedLocked(it, cfg, nil)
+	return it.Source, b.visibilityAllowedLocked(it, cfg, nil)
 }

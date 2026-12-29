@@ -108,7 +108,7 @@ final class MessageMenu {
     /// display (iPhone Duo open) the screen is much wider than the chat.
     @ObservationIgnored var areaWidth: CGFloat = 0
     /// The chat's coordinate space, set by the chat on its panes.
-    static let area = "message-menu-area"
+    nonisolated static let area = "message-menu-area"
     /// A message row's coordinate space (`messageActionBar`): the press is reported in it, where the bar is placed, not
     /// in the pressed bubble's, which sits at the right of the row for your own messages (#501).
     static let row = "message-menu-row"

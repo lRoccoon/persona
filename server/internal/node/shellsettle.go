@@ -118,14 +118,15 @@ func (n *Node) keepStartTab(launch host.Launcher, created *host.Created, ws, id 
 // expireKeptStart closes the kept tab on pane kept until until, once that has passed, when no agent is bound to it.
 func (n *Node) expireKeptStart(pane string, until time.Time) {
 	n.mu.Lock()
+	v := n.panes.View()
 	k, ok := n.keptStarts[pane]
 	if !ok || k.taken || !k.until.Equal(until) { // a start holding it sets its timer again if it lets it go
 		n.mu.Unlock()
 		return
 	}
 	delete(n.keptStarts, pane)
-	bound := n.panes.Session(pane) != ""
-	for _, a := range n.panes.Agents() { // an agent that came up there after all (a stalled claude that went on)
+	bound := v.Session(pane) != ""
+	for _, a := range v.Agents() { // an agent that came up there after all (a stalled claude that went on)
 		bound = bound || a.PaneID == pane
 	}
 	n.mu.Unlock()

@@ -237,7 +237,7 @@ func TestToolViewsAttachCorrelateAcrossTranscriptPagesFoldsAndWatches(t *testing
 
 	const sid = "s-tv"
 	n := &Node{home: dir, paths: map[string]string{}, files: map[string]*transcript.File{sid: transcript.NewFile(path)},
-		panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}}}
+		panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}}}
 
 	// Queue two views (route + cli), then verify BeforeSeq > 0 (allowBind=false) never steals them onto old history!
 	routeRes := proto.ToolResult{ToolViews: []wire.View{testMapView("v-drive", "Drive")}}

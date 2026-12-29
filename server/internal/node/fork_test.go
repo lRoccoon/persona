@@ -107,7 +107,7 @@ func TestForkRefusals(t *testing.T) {
 	if _, err := n.fork(context.Background(), "../x", ""); err == nil {
 		t.Fatal("a bad id forked")
 	}
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "codex"})
+	seedLiveAgent(n, id, host.Agent{Agent: "codex"})
 	if _, err := n.fork(context.Background(), id, ""); err == nil {
 		t.Fatal("a Codex session forked")
 	}

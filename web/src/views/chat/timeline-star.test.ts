@@ -61,6 +61,27 @@ describe("buildTurnStarControl", () => {
     expect(mocks.removeStar).toHaveBeenCalledOnce();
   });
 
+  it("uses a legacy time only when it agrees and gives a verified generation priority", async () => {
+    const ts = "2026-12-01T09:00:00Z";
+    const item: Item = { id: "8#0", seq: 8, role: "user", kind: "text", text: "Train", ts, input_generation: "a".repeat(32) };
+    const lines = chatLines([item]);
+    const tick: NavRailTick = { id: lines[0].id, lineId: lines[0].id, seq: 8, ordinal: 1, preview: "Train" };
+    const source = { machine_id: "m", session_id: "s", item_id: item.id, conversation: "agent", role: "user" } as const;
+    const rows = new Map<string, StarMark>();
+    const control = () => buildTurnStarControl({
+      tick, mid: "m", sid: "s", lines, items: [item], chat: { ...chat, assistant: false }, starredRows: rows,
+    })!;
+    rows.set(starKey({ ...source, role: undefined }), { id: "bare" });
+    rows.set(starKey({ ...source, written_at: "2026-12-01T09:01:00Z" }), { id: "replaced" });
+    expect(control().starred).toBe(false);
+    rows.set(starKey({ ...source, written_at: ts }), { id: "legacy" });
+    expect(control().starred).toBe(true);
+    rows.set(starKey({ ...source, input_generation: item.input_generation }), { id: "current" });
+    control().toggle();
+    await vi.waitFor(() => expect(mocks.removeStar).toHaveBeenCalledOnce());
+    expect(mocks.removeStar).toHaveBeenCalledWith(expect.objectContaining({ id: "current" }));
+  });
+
   it("stars a loaded turn with its sequence number and unstarring removes the resolved star record", async () => {
     const items: Item[] = [
       { id: "u1#0", seq: 1, ts: "2026-12-01T09:00:00Z", role: "user", kind: "text", text: "Keep option B." },

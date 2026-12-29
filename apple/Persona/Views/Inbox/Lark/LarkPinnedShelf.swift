@@ -108,7 +108,7 @@ struct LarkPinnedShelf: View {
 
 /// Offset compensation belongs to the scroll view, not every frame of the page's state.
 @MainActor final class LarkConversationScroll {
-    let reader = ReaderAnchor()
+    lazy var reader = ReaderAnchor()
     weak var list: UIScrollView?
     var shelfHeight: CGFloat = 0
     var compensateCollapse = false

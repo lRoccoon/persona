@@ -453,7 +453,7 @@ func TestInboxSuggestionSelectedSenderDispatchRetryAndGuards(t *testing.T) {
 		h.Service.inbox.Hold()
 		live := h.Service.inbox.look().Items()["lark:adv"]
 		listedItem := live.Listed()
-		sameIgnoringTelemetry := live.Suggestion != nil && samePendingReply(live, &InboxSuggestion{Version: 99, Kind: SuggestReply, Text: draft, SourceOf: live.Suggestion.SourceOf, MailTarget: live.Suggestion.MailTarget, Owner: live.Suggestion.Owner})
+		sameIgnoringTelemetry := live.Suggestion != nil && live.SamePendingReply(&InboxSuggestion{Version: 99, Kind: SuggestReply, Text: draft, SourceOf: live.Suggestion.SourceOf, MailTarget: live.Suggestion.MailTarget, Owner: live.Suggestion.Owner})
 		h.Service.inbox.Release()
 		wireJSON, _ := json.Marshal(listedItem)
 		if listedItem.Suggestion == nil || listedItem.Suggestion.LintReport == nil || len(listedItem.Suggestion.LintReport.HardBlocks) != 0 ||

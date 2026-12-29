@@ -9,7 +9,7 @@ import PersonaWire
 final class KBProjectLessonsModel {
     private(set) var list: KBProjectLessonsList?
 
-    private var gate = KBProjectRefreshGate()
+    private var gate: KBProjectRefreshGate = .initial
     private var hasLoadedScope = false
     private var projectID = ""
     private var api: APIClient?

@@ -168,14 +168,15 @@ func (n *Node) homeFolder() string {
 // pane. ok is false when the space has no such tab.
 func (n *Node) newestHomeShell(snap *host.Layout, ws string) (pane, tab string, ok bool) {
 	n.mu.Lock()
-	sessionOf := n.paneSessionsLocked()
+	v := n.panes.View()
+	sessionOf := paneSessions(v)
 	byTab := map[string][]string{}
 	plain := map[string]bool{}
 	for _, p := range snap.Panes {
 		if p.PaneID == "" || p.RestoreFailed || p.WorkspaceID != ws || p.TabID == "" {
 			continue
 		}
-		shell := n.plainShellLocked(p, sessionOf)
+		shell := n.plainShellLocked(v, p, sessionOf)
 		if before, seen := plain[p.TabID]; seen {
 			shell = shell && before
 		}

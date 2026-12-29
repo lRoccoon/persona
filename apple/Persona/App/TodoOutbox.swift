@@ -283,8 +283,8 @@ final class TodoOutbox {
     /// A new to-do the hub turned down, whose words go back into New To-Do (the toast's Edit).
     private(set) var draft: Draft?
     @ObservationIgnored private let deps: Deps
-    /// Being sent now: never sent twice at once.
-    @ObservationIgnored private var sending: Set<UUID> = []
+    /// Non-reentrant per-item send lock and idle-waiter drainage.
+    @ObservationIgnored private let flushGate = OutboxQueueEngine.FlushGate<UUID>()
     /// The writes the hub took lately, with the new to-do's id for a create: an Undo that comes after they left takes
     /// them back with their reverse.
     @ObservationIgnored private var landed: [UUID: (entry: Entry, created: String?)] = [:]
@@ -292,18 +292,13 @@ final class TodoOutbox {
     @ObservationIgnored private var answeredAt: [UUID: Int] = [:]
     /// The latest read of the list that has landed (`hubAnswered`).
     @ObservationIgnored private var lastRead = 0
-    @ObservationIgnored private var timer: Task<Void, Never>?
-    @ObservationIgnored private var timedFor: Date?
+    @ObservationIgnored private let wakeTimer = OutboxQueueEngine.WakeTimer()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    @ObservationIgnored private var idle: [@MainActor () -> Void] = []
-    /// What was kept on disk is in: until then nothing is written (it would write over it), and the hubs forgotten and
-    /// the reads answered meanwhile wait for it.
-    @ObservationIgnored private var loaded = false
+    /// Gates numbered saves until disk restoration finishes.
+    @ObservationIgnored private let saver = OutboxQueueEngine.RevisionSaver()
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var forgetOnLoad: (all: Bool, groups: Set<String>) = (false, [])
     @ObservationIgnored private var readOnLoad: Int?
-    @ObservationIgnored private var saves = 0
-    @ObservationIgnored private var lastSave: Task<Void, Never>?
 
     nonisolated static let stateName = "todo-outbox"
     /// A change to a to-do older than this (its hub never came back) is let go: what it changes may be long gone.
@@ -430,7 +425,7 @@ final class TodoOutbox {
     func takeBack(_ id: UUID) -> Bool {
         if let i = entries.firstIndex(where: { $0.id == id }) {
             let entry = entries[i]
-            if sending.contains(id) {
+            if flushGate.isBusy(id) {
                 guard entry.write.reverse() != nil else { return false }
                 takenBack.insert(id) // drawn taken back now; its reverse goes once the hub answers
                 return true
@@ -474,7 +469,7 @@ final class TodoOutbox {
     /// The hub answered read `read` of the list, which has landed: the writes it shows are let go, a new to-do nobody
     /// knew it made is found in it, and the writes whose window ended go, those that could not reach it again.
     func hubAnswered(read: Int) {
-        guard loaded else {
+        guard saver.loaded else {
             readOnLoad = max(readOnLoad ?? 0, read)
             return
         }
@@ -495,12 +490,12 @@ final class TodoOutbox {
     /// The scene leaves the foreground: every write goes now, its window or not (iOS may end the app before it ends),
     /// under a background task that lasts until every send under way is answered.
     func sendAllNow() {
-        guard !entries.isEmpty || !sending.isEmpty else { return }
+        guard !entries.isEmpty || !flushGate.isIdle else { return }
         #if os(iOS)
         let lease = BackgroundTaskLease.begin(named: "todo-outbox")
         sendPicked({ !$0.answered && !$0.unsure && !$0.undone }) { [weak self, lease] in
             if let self {
-                self.whenIdle { lease.end() }
+                self.flushGate.whenIdle { lease.end() }
             } else {
                 lease.end()
             }
@@ -513,7 +508,7 @@ final class TodoOutbox {
     /// The writes made on hubs that are gone (forgotten; nil: every hub, the app unpaired): never sent, and off the disk.
     func forget(_ groups: Set<String>?) {
         let gone = { (entry: Entry) in groups?.contains(entry.hub) ?? true }
-        if !loaded {
+        if !saver.loaded {
             if let groups { forgetOnLoad.groups.formUnion(groups) } else { forgetOnLoad.all = true }
         }
         for entry in entries where gone(entry) { if case .answer = entry.write { deps.settled(entry, .refused("")) } }
@@ -536,7 +531,7 @@ final class TodoOutbox {
     /// Sends the shown hub's writes `which` picks, not those being sent; `finished` once they are answered.
     private func sendPicked(_ which: (Entry) -> Bool, finished: (@MainActor () -> Void)? = nil) {
         let hub = deps.hub()
-        let picked = entries.filter { $0.hub == hub && !sending.contains($0.id) && which($0) }
+        let picked = entries.filter { $0.hub == hub && !flushGate.isBusy($0.id) && which($0) }
         guard !picked.isEmpty else { finished?(); return }
         var left = picked.count
         for entry in picked {
@@ -549,32 +544,23 @@ final class TodoOutbox {
 
     /// Sends `entry` through the shown hub's client: another hub's waits until its pages are shown.
     private func sendOne(_ entry: Entry, answered done: (@MainActor () -> Void)? = nil) {
-        guard entry.hub == deps.hub(), !sending.contains(entry.id), stillWanted(entry),
-              let i = entries.firstIndex(where: { $0.id == entry.id })
+        guard entry.hub == deps.hub(), !flushGate.isBusy(entry.id), stillWanted(entry),
+              let i = entries.firstIndex(where: { $0.id == entry.id }),
+              flushGate.tryEnter(entry.id)
         else { done?(); return }
-        sending.insert(entry.id)
         entries[i].sent = true
         save()
-        let wait = entry.write.edits ? nil : lastSave // a new to-do is on disk as sent before it goes
+        let wait = entry.write.edits ? nil : saver.lastSave // a new to-do is on disk as sent before it goes
         armTimer()
         Task { [weak self] in
             await wait?.value
             guard let self else { return }
-            let sent = await deps.send(entry) { [weak self] answer in self?.answered(entry.id, answer) }
-            sending.remove(entry.id)
-            finish(entry, sent)
-            done?()
-            if sending.isEmpty {
-                let waiting = idle
-                idle = []
-                for run in waiting { run() }
+            let sent = await self.deps.send(entry) { [weak self] answer in self?.answered(entry.id, answer) }
+            self.flushGate.leave(entry.id) {
+                self.finish(entry, sent)
+                done?()
             }
         }
-    }
-
-    /// `run` once no send is under way.
-    private func whenIdle(_ run: @escaping @MainActor () -> Void) {
-        if sending.isEmpty { run() } else { idle.append(run) }
     }
 
     /// A write that waited (it could not reach the hub, or the app was ended with it) on a to-do that changed since the
@@ -609,7 +595,7 @@ final class TodoOutbox {
     /// device, asked again, or the to-do closed. Not one without the ask's id, whose row or view is missing, or that may
     /// have reached the hub: those go, and the hub's answer says.
     private func answeredElsewhere(_ entry: Entry) -> Bool {
-        guard case .answer(let a) = entry.write, !a.ask.isEmpty, !entry.sent, !sending.contains(entry.id) else { return false }
+        guard case .answer(let a) = entry.write, !a.ask.isEmpty, !entry.sent, !flushGate.isBusy(entry.id) else { return false }
         return deps.standing(entry.todo)?.has(entry.write) == true
     }
 
@@ -762,7 +748,7 @@ final class TodoOutbox {
     private func expire() -> Bool {
         let now = deps.now()
         let gone = entries.filter { entry in
-            !entry.answered && !sending.contains(entry.id)
+            !entry.answered && !flushGate.isBusy(entry.id)
                 && now.timeIntervalSince(entry.made) >= (entry.write.edits ? Self.keepFor : Self.keepNewFor)
         }
         guard !gone.isEmpty else { return false }
@@ -792,17 +778,19 @@ final class TodoOutbox {
             if !entry.answered {
                 // `sent` on disk is a send that began and whose answer never came (`.notSent` clears it), whether or not
                 // it had waited before: a new to-do then may be on the hub.
-                if !entry.write.edits && entry.sent {
+                let policy: OutboxQueueEngine.RecoveryPolicy = entry.write.edits ? .retryWaiting : .unconfirmedIfAttempted
+                switch OutboxQueueEngine.recoverSending(attempted: entry.sent, policy: policy) {
+                case .unconfirmed:
                     entry.unsure = true
                     entry.waits = false
-                } else {
+                case .waiting:
                     entry.waits = true
                 }
             }
             return entry
         }
         entries = prepared + entries
-        loaded = true
+        saver.markLoaded()
         _ = expire()
         save()
         followScene()
@@ -815,9 +803,7 @@ final class TodoOutbox {
 
     /// Writes every write down, numbered (`Deps.save`); not before what was kept is in.
     private func save() {
-        guard loaded else { return }
-        saves += 1
-        lastSave = deps.save(entries, saves)
+        saver.save { deps.save(entries, $0) }
     }
 
     /// Once there is a write: the app's outbox sends it as the scene leaves the foreground.
@@ -836,24 +822,13 @@ final class TodoOutbox {
     /// One timer, to the end of the soonest window among the shown hub's writes that wait for it.
     private func armTimer() {
         let hub = deps.hub()
-        let next = entries.filter { $0.hub == hub && !$0.waits && !$0.sent && !$0.answered && !sending.contains($0.id) }
+        let next = entries.filter { $0.hub == hub && !$0.waits && !$0.sent && !$0.answered && !flushGate.isBusy($0.id) }
             .map(\.due).min()
-        guard next != timedFor else { return }
-        timer?.cancel()
-        timedFor = next
-        guard let next else {
-            timer = nil
-            return
-        }
-        let wait = max(0, next.timeIntervalSince(deps.now()))
-        timer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled, let self else { return }
-            timedFor = nil
-            timer = nil
-            let now = deps.now()
-            sendPicked { !$0.waits && !$0.sent && !$0.answered && $0.due <= now }
-            armTimer()
+        wakeTimer.arm(until: next, now: deps.now()) { [weak self] in
+            guard let self else { return }
+            let now = self.deps.now()
+            self.sendPicked { !$0.waits && !$0.sent && !$0.answered && $0.due <= now }
+            self.armTimer()
         }
     }
 
@@ -914,27 +889,17 @@ final class TodoOutbox {
     }
 }
 
-/// The outbox's file (StateCache `todo-outbox`), read and written off the main actor one at a time. Each snapshot is
-/// numbered: the outbox writes one on every change, and an older one that comes late never replaces a newer one.
-actor TodoOutboxFile {
+/// The outbox's file (StateCache `todo-outbox`), backed by `OutboxQueueEngine.RevisionFile`.
+nonisolated struct TodoOutboxFile: Sendable {
     static let shared = TodoOutboxFile()
-    private let folder: URL?
-    private var written = 0
+    private let file: OutboxQueueEngine.RevisionFile<[TodoOutbox.Entry]>
 
     init(folder: URL? = nil) {
-        self.folder = folder
+        file = OutboxQueueEngine.RevisionFile(stateName: TodoOutbox.stateName, folder: folder)
     }
 
-    func load() -> [TodoOutbox.Entry] {
-        StateCache.load(TodoOutbox.stateName, as: [TodoOutbox.Entry].self, in: folder) ?? []
-    }
-
-    /// Writes snapshot `number`, unless a later one is written already.
-    func save(_ entries: [TodoOutbox.Entry], number: Int) {
-        guard number > written else { return }
-        written = number
-        StateCache.saveNow(TodoOutbox.stateName, entries, in: folder)
-    }
+    func load() async -> [TodoOutbox.Entry] { await file.load(default: []) }
+    func save(_ entries: [TodoOutbox.Entry], number: Int) async { await file.save(entries, revision: number) }
 }
 
 extension TodoStore {

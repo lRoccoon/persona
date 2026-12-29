@@ -174,7 +174,7 @@ func TestPolicyTwin(t *testing.T) {
 	}
 	queued := []*InboxItem{plain, fyi}
 	h.Service.inbox.Hold()
-	h.Service.inbox.sortQueued(queued)
+	h.Service.inbox.SortQueuedLocked(queued)
 	h.Service.inbox.Release()
 	if queued[0] != fyi {
 		t.Fatalf("queue: %s first", queued[0].ID)

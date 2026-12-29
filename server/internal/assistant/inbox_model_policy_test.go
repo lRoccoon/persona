@@ -390,7 +390,7 @@ func TestInboxDeliverNotesReattestsSessionSendOrigin(t *testing.T) {
 	h.Service.originSet(t.Context(), "server", "s1", OriginInbox, it.ID, "")
 	setModel(t, h.Service, models.PurposeAgent, ModelBinding{Provider: "launcher.claude", PermissionMode: proto.ModeBypass})
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages, Text: "A new message"}, true, time.Now())
+	it.Tell(inboxNote{Name: prompts.NoteNewMessages, Text: "A new message"}, true, time.Now())
 	h.Service.inbox.Release()
 	h.Service.deliverNotes(t.Context(), it)
 	h.f.mu.Lock()

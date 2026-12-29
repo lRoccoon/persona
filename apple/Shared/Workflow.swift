@@ -556,22 +556,38 @@ extension Session {
     }
 }
 
-nonisolated extension WorkflowRun {
-    /// The folds the hub made of a turn's work (`fold_work`) that hold the Workflow call of a run it lists (#3436), to
-    /// fetch so the call's card comes out: a chat opened while a run goes on has the turn that launched it folded, the
-    /// call inside. A fold names no calls; its span `[ts, until]` holds the run's start, which the node takes from the
-    /// call's own line. A call already among `items` needs none.
-    static func foldsHoldingCalls(_ items: [Item], runs: [WorkflowRun]) -> [Item] {
+/// Pre-indexed fold items and present tool-use IDs derived in `ChatStore`'s async `blocks` pipeline so view bodies
+/// never scan `store.items` to discover which folded turns hold listed workflow runs (#48751).
+nonisolated struct WorkflowFoldIndex: Equatable, Sendable {
+    var folds: [Item] = []
+    var presentToolUseIDs: Set<String> = []
+
+    static let empty = WorkflowFoldIndex()
+
+    static func build(_ items: [Item]) -> WorkflowFoldIndex {
+        var folds: [Item] = []
+        for it in items where it.kind == .fold && it.fold != nil {
+            folds.append(it)
+        }
+        guard !folds.isEmpty else { return .empty }
+        var present = Set<String>()
+        for it in items where it.kind == .toolUse {
+            if let id = it.toolUseID { present.insert(id) }
+        }
+        return WorkflowFoldIndex(folds: folds, presentToolUseIDs: present)
+    }
+
+    static func make(folds: [Item], presentToolUseIDs: Set<String>) -> WorkflowFoldIndex {
+        guard !folds.isEmpty else { return .empty }
+        return WorkflowFoldIndex(folds: folds, presentToolUseIDs: presentToolUseIDs)
+    }
+
+    func foldsHoldingCalls(runs: [WorkflowRun]) -> [Item] {
+        guard !folds.isEmpty else { return [] }
         let wanted = runs.compactMap { r in r.toolUseID.flatMap { id in r.startedAt.map { (id, $0) } } }
         guard !wanted.isEmpty else { return [] }
-        var present = Set<String>()
-        var folds: [Item] = []
-        for it in items {
-            if it.kind == .toolUse, let id = it.toolUseID { present.insert(id) }
-            if it.kind == .fold, it.fold != nil { folds.append(it) }
-        }
         var out: [Item] = []
-        for (call, at) in wanted where !present.contains(call) {
+        for (call, at) in wanted where !presentToolUseIDs.contains(call) {
             for f in folds {
                 guard let from = f.ts else { continue }
                 let until = f.fold?.until ?? from
@@ -579,5 +595,15 @@ nonisolated extension WorkflowRun {
             }
         }
         return out
+    }
+}
+
+nonisolated extension WorkflowRun {
+    /// The folds the hub made of a turn's work (`fold_work`) that hold the Workflow call of a run it lists (#3436), to
+    /// fetch so the call's card comes out: a chat opened while a run goes on has the turn that launched it folded, the
+    /// call inside. A fold names no calls; its span `[ts, until]` holds the run's start, which the node takes from the
+    /// call's own line. A call already among `items` needs none.
+    static func foldsHoldingCalls(_ items: [Item], runs: [WorkflowRun]) -> [Item] {
+        WorkflowFoldIndex.build(items).foldsHoldingCalls(runs: runs)
     }
 }

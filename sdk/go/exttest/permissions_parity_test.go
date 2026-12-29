@@ -24,7 +24,7 @@ const bareManifest = `{
 	"contributes": {}
 }`
 
-func startParityHost(t *testing.T, manifest []byte, adjust func(*wire.InitializeParams)) (*exttest.Host, *ext.Hub) {
+func startParityHost(t testing.TB, manifest []byte, adjust func(*wire.InitializeParams)) (*exttest.Host, *ext.Hub) {
 	t.Helper()
 	hubCh := make(chan *ext.Hub, 1)
 	var m struct {
@@ -971,12 +971,14 @@ func TestManifestAndFlagPermissionParity(t *testing.T) {
 			"node": {"command": {"linux-amd64": "node/bin"}, "machines": "machines"},
 			"contributes": {}
 		}`
-		grantedHost, grantedHub := startParityHost(t, []byte(withNode), nil)
+		ft := &failures{TB: t}
+		grantedHost, grantedHub := startParityHost(ft, []byte(withNode), nil)
 		grantedHost.Answer("nodes.call", func(json.RawMessage) (any, error) {
 			answered = true
 			return map[string]any{"ok": true}, nil
 		})
-		// Missing machine/method returns unsupported (matching host extension_nodes.go).
+		// Missing machine/method returns unsupported (matching host extension_nodes.go). nodes.call is now
+		// described in the wire schema, so the harness also reports the missing required method as a schema problem.
 		err = grantedHub.Call(ctx, "nodes.call", map[string]any{"machine": "fixture-computer"}, nil)
 		var wireErr *ext.Error
 		if !errors.As(err, &wireErr) || wireErr.Code != wire.ErrorCodeUnsupported {
@@ -990,6 +992,10 @@ func TestManifestAndFlagPermissionParity(t *testing.T) {
 		}
 		if !answered {
 			t.Fatal("nodes.call did not reach Host.Answer when manifest.node declared")
+		}
+		ft.runCleanups()
+		if len(ft.errs) == 0 || !strings.Contains(strings.Join(ft.errs, "\n"), "nodes.call") {
+			t.Fatalf("missing method must be reported as a nodes.call schema violation, got %v", ft.errs)
 		}
 	})
 

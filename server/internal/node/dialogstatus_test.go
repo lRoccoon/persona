@@ -164,7 +164,7 @@ func TestADialogOnARestingClaudeNeedsYou(t *testing.T) {
 		screenFixture(t, "claude-2.1.312-empty-162.txt")}}
 	n, _ := testNode(t)
 	n.hosts = herdrHosts(f.serve(t))
-	seedLiveAgentsLocked(n, map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone}})
+	seedLiveAgents(n, map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone}})
 	row := func() proto.Session {
 		for _, s := range n.sessionList(context.Background(), false) {
 			if s.SessionID == id {
@@ -203,11 +203,11 @@ func TestADialogOnARestingClaudeNeedsYou(t *testing.T) {
 		_, ok := n.dialogs.m["w1:p1"]
 		return ok
 	}
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusWorking})
+	seedLiveAgent(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusWorking})
 	if row(); looked() {
 		t.Fatal("read a working agent's screen for a dialog")
 	}
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone})
+	seedLiveAgent(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone})
 	n.driving = map[string]bool{id: true}
 	if s := row(); looked() || s.Status == proto.StatusBlocked {
 		t.Fatalf("read a driven agent's screen for a dialog: %s", s.Status)
@@ -228,7 +228,7 @@ func TestALostFirstMessageIsListedWithItsDialog(t *testing.T) {
 			screenFixture(t, "claude-2.1.312-empty-162.txt")}}
 		n, _ := testNode(t)
 		n.hosts = herdrHosts(f.serve(t))
-		seedLiveAgentsLocked(n, map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusIdle}})
+		seedLiveAgents(n, map[string]host.Agent{id: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusIdle}})
 		n.lostFirst.set(id, why, time.Now())
 		waitReason := func(want string) {
 			t.Helper()

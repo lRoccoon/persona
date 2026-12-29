@@ -5,7 +5,12 @@ import "time"
 // IndependentNotice covers automatic follow-up on tasks that still belong to Main.
 // An addressed card, a sender receipt or a decision has a destination of its own.
 // A failed start's recipient is a batching stamp written after routing, including on replay.
-func IndependentNotice(kind, to, recipient, main string) bool {
+func IndependentNotice(kind, to, recipient, main, reviewer string) bool {
+	// Rechecking the queue stamps a destination on a moved item. Only a
+	// failed start for the current reviewer may carry this routing stamp.
+	if kind == "failed" && reviewer != "" && to == reviewer && reviewer != main {
+		return recipient == "" || recipient == main || recipient == reviewer
+	}
 	if to != "" && to != main || recipient != "" && kind != "failed" {
 		return false
 	}
@@ -43,7 +48,7 @@ func (r *RetryReceipts) Record(recipient, relay, task string, at time.Time) {
 
 func (r *RetryReceipts) Allows(recipient, relay, task string, failedAt time.Time) bool {
 	at, ok := r.failures[task]
-	return ok && recipient == r.recipient && relay == r.relay && !failedAt.IsZero() && !failedAt.After(at)
+	return ok && recipient == r.recipient && relay == r.relay && !failedAt.IsZero() && failedAt.Equal(at)
 }
 
 // Outcome applies the existing results-and-decisions frequency independently

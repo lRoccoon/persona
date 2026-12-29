@@ -242,6 +242,8 @@ func (h *hub) answerOf(f func(json.RawMessage) (any, error), method string, para
 		return nil, &ext.Error{Code: "review_unavailable", Message: "exttest: no reviewer here (answer it with Host.Answer)"}
 	case method == "machines.usage_snapshot":
 		return nil, &ext.Error{Code: "usage_unavailable", Message: "exttest: no local usage here (answer it with Host.Answer)"}
+	case method == "nodes.call":
+		return nil, &ext.Error{Code: wire.NodesErrorCodeOffline, Message: "exttest: computer is offline (answer nodes.call with Host.Answer)"}
 	case strings.HasPrefix(method, "kb."):
 		return nil, &ext.Error{Code: wire.KBErrorCodeKbUnavailable, Message: "exttest: no knowledge base here (answer " + method + " with Host.Answer)"}
 	case method == ext.ConnectorNamespace+".credentials.gh_token":
@@ -568,14 +570,11 @@ func refuses(m *wire.Manifest, config json.RawMessage, method string, params jso
 		}
 	case "nodes":
 		if rest == "call" {
-			var p struct {
-				Machine string `json:"machine"`
-				Method  string `json:"method"`
-			}
+			var p wire.NodesCallParams
 			if json.Unmarshal(params, &p) != nil || p.Machine == "" || p.Method == "" {
 				return &ext.Error{Code: wire.ErrorCodeUnsupported, Message: "nodes.call: machine and method"}
 			}
-			if m.Node == nil {
+			if !hasNodeProgram(m) {
 				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: "nodes.call: the plugin has no program on computers"}
 			}
 		}
@@ -618,6 +617,19 @@ func refuses(m *wire.Manifest, config json.RawMessage, method string, params jso
 		}
 	}
 	return nil
+}
+
+// hasNodeProgram reports whether m declares a packaged program on computers, matching the hub's
+// Manifest.NodeProgram() != nil (m.Node != nil and command is not the built-in sentinel "builtin").
+func hasNodeProgram(m *wire.Manifest) bool {
+	if m == nil || m.Node == nil {
+		return false
+	}
+	var cmd string
+	if json.Unmarshal(m.Node.Command, &cmd) == nil && cmd == "builtin" {
+		return false
+	}
+	return true
 }
 
 func refusesStorage(grant *wire.StoragePermission, method, rest string, params json.RawMessage) error {

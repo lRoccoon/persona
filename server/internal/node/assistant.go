@@ -392,7 +392,7 @@ func (n *Node) assistantSessionRoute(id string, pass *codexListPass) (assistant 
 	}
 	n.mu.Lock()
 	ok := n.processes.Has(id)
-	a := n.panes.Agent(id)
+	a := n.panes.View().Agent(id)
 	knownPath := n.paths[id]
 	n.mu.Unlock()
 	if ok || n.externalStarts.has(id) || n.isRoundFork(id) {

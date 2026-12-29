@@ -65,7 +65,7 @@ func (e *Engine) DeleteRecording(rawID string, now time.Time) (bool, error) {
 	e.unindex(KindRecording, []string{id})
 	st.bumpCountsVersion()
 	st.notify(KindRecording, id, "metadata")
-	return true, nil
+	return true, st.publishPrivateSummary(KindRecording, id)
 }
 
 // unlinkRecording takes a gone recording off its projects.
@@ -156,6 +156,9 @@ func (e *Engine) pruneRecordings(now time.Time) int {
 			st.bumpCountsVersion()
 			st.notify(KindRecording, string(r.ID), "metadata")
 			gone = append(gone, string(r.ID))
+			if err := st.publishPrivateSummary(KindRecording, string(r.ID)); err != nil {
+				e.logf("kb: failed to withdraw pruned recording: %v", err)
+			}
 		}
 	}
 	e.unindex(KindRecording, gone)

@@ -628,14 +628,12 @@ extension RecordingSamples {
     }
 
     /// Stores the chunks and events as the receiver does, then gives the chunks their text as the transcriber would.
-    /// The store's receiver calls block on its queue, so they run off the main actor.
+    /// Uses `storeAsync` so the store's serial queue handles the disk writes off the main actor.
     private static func write(_ day: SampleDay, to store: RecordingDayStore) async {
-        await Task.detached(priority: .userInitiated) {
-            // Never decoded: every chunk is transcribed already. The store needs some audio for a chunk that has it.
-            let audio = Data(repeating: 0, count: 64)
-            for chunk in day.chunks { _ = try? store.store(header: chunk.header, audio: audio) }
-            for envelope in day.envelopes { _ = try? store.store(event: envelope) }
-        }.value
+        // Never decoded: every chunk is transcribed already. The store needs some audio for a chunk that has it.
+        let audio = Data(repeating: 0, count: 64)
+        for chunk in day.chunks { _ = try? await store.storeAsync(header: chunk.header, audio: audio) }
+        for envelope in day.envelopes { _ = try? await store.storeAsync(event: envelope) }
         // The text and its hub positions in one write, as the transcriber saves them (`RecordingDayUpload.place`).
         await store.update(day.id) { record in
             for chunk in day.chunks {

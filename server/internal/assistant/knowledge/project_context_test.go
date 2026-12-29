@@ -219,6 +219,22 @@ func TestWorkspaceKBGetBudgetAndHistory(t *testing.T) {
 			t.Fatal("all differs from default")
 		}
 	}
+	compact := read(nil, "compact", 0, 0)
+	for _, n := range []int{0, 1024, 40000} {
+		out := read(src, "compact", n, 0)
+		budget := effectiveKBGetMaxBytes(n)
+		start := strings.Index(out, "Path: ")
+		if !strings.HasPrefix(out, "workspace_context:\n") || start < 0 || start > min(budget/4, 2048) ||
+			!utf8.ValidString(out) || len(out) > budget || EstTokens(out) > GetMaxTokens ||
+			!strings.Contains(out[:start], "Brief east") || !strings.Contains(out[:start], "Confirmed: Take the trail") ||
+			!strings.Contains(out[start:], "meta.json (compact)") || !strings.Contains(out[start:], "log.md (latest") ||
+			!strings.Contains(out[start:], "Park") || strings.Contains(out, "private") {
+			t.Fatalf("compact budget %d (%d bytes): %.1200s", n, len(out), out)
+		}
+		if n == 0 && out[start:] != compact {
+			t.Fatal("prefix changed the compact body")
+		}
+	}
 	if got := read(src, "summary", 0, 0); got != read(nil, "summary", 0, 0) || !strings.Contains(got, "Historical summary") {
 		t.Fatal("summary changed")
 	}
@@ -227,6 +243,9 @@ func TestWorkspaceKBGetBudgetAndHistory(t *testing.T) {
 	}
 	base := read(nil, "", 0, 0)
 	for _, empty := range []workspaceSource{{}, {rows: src.rows, err: errors.New("unavailable")}, {rows: []kbwire.WorkspacePublication{{Brief: "private"}}}} {
+		if got := read(empty, "compact", 0, 0); got != compact {
+			t.Fatal("empty provider changed compact output")
+		}
 		if got := read(empty, "", 0, 0); got != base {
 			t.Fatal("empty provider changed output")
 		}

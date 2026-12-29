@@ -141,13 +141,14 @@ func (n *Node) stoppedOrcaShell(id, pane string, owner *orcaTerminalOwner) bool 
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for sid, a := range n.panes.Agents() {
+	v := n.panes.View()
+	for sid, a := range v.Agents() {
 		if sid == id || a.PaneID == pane {
 			return false
 		}
 	}
 	_, kept := n.keptStarts[pane]
-	return (n.panes.Session(pane) == "" || n.panes.Session(pane) == id) && !kept && n.panes.Wait(pane) == nil &&
+	return (v.Session(pane) == "" || v.Session(pane) == id) && !kept && v.Wait(pane) == nil &&
 		!n.driving[id] && n.terms[id] == nil && n.terms[panePrefix+pane] == nil
 }
 
@@ -322,14 +323,11 @@ func (n *Node) closeOrcaTaskSpace(ctx context.Context, task, workspace string) (
 	if err := n.refreshHosts(ctx, h); err != nil {
 		return orca.TaskSpaceCloseResult{}, err
 	}
-	n.mu.Lock()
-	for _, a := range n.panes.Agents() {
+	for _, a := range n.panes.View().Agents() {
 		if a.PaneID != "" && members[a.PaneID] {
-			n.mu.Unlock()
 			return orca.TaskSpaceCloseResult{}, refusal(taskSpaceBusyCode, "an Agent in this Orca task is still running", nil)
 		}
 	}
-	n.mu.Unlock()
 	var closed bool
 	var pending error
 	for id, st := range targets {

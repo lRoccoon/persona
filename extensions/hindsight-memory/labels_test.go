@@ -403,6 +403,19 @@ func TestSharedSummaryRetiresPrivateAfterCommit(t *testing.T) {
 	check(next.Content)
 	retainComplete(t, e, old)
 	check(next.Content)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var groups []struct {
+		Not struct{ Tags []string } `json:"not"`
+	}
+	if err := json.Unmarshal(f.recallBodies[len(f.recallBodies)-1]["tag_groups"], &groups); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range groups {
+		if slices.Contains(group.Not.Tags, sourceTag(next.Source.ID, "")) {
+			t.Fatal("shared summary excluded with private predecessor")
+		}
+	}
 }
 
 func TestCommittedRetainSemanticReplay(t *testing.T) {

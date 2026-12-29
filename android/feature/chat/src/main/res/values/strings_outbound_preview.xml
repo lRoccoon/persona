@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="chat_outbound_preview_to">To</string>
+    <string name="chat_outbound_preview_subject">Subject</string>
     <string name="chat_outbound_preview_mentions">Mentions</string>
     <string name="chat_outbound_preview_sender">Sender</string>
     <string name="chat_outbound_preview_attachments">Attachments</string>

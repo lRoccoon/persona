@@ -71,7 +71,7 @@ func TestIndependentFollowupAcrossRestart(t *testing.T) {
 // A terminal failed start has a completion timestamp but no Agent to list.
 // Its batch recipient survives the queue and must not reroute it to Main.
 func TestIndependentFailureWaitsAcrossRestart(t *testing.T) {
-	for name, legacy := range map[string]bool{"new failure": false, "unsent Main queue": true} {
+	for name, queued := range map[string]string{"new failure": "", "unsent Main queue": rewoundChat, "moved before upgrade": "reviewer"} {
 		t.Run(name, func(t *testing.T) {
 			stopTest(t, func(t *testing.T, w *stopWorld) {
 				const review = "reviewer"
@@ -85,9 +85,12 @@ func TestIndependentFailureWaitsAcrossRestart(t *testing.T) {
 				w.st.todos[0].StartError = "temporary launch error"
 				w.st.todos[0].DoneAt = &at
 				failure := map[string]any{"Todo": stopTask, "Kind": "failed", "Key": "temporary launch error", "Detail": "temporary launch error", "At": at, "Generation": at}
-				if legacy {
+				if queued != "" {
+					if queued == review {
+						failure["To"] = review
+					}
 					failure["Recipient"] = rewoundChat
-					w.st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{rewoundChat: {{"tool": "supervise", "from": "supervise", "at": at, "text": "Launch failed", "signals": mustMarshalSignals(t, []map[string]any{failure})}}}})
+					w.st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{queued: {{"tool": "supervise", "from": "supervise", "at": at, "text": "Launch failed", "signals": mustMarshalSignals(t, []map[string]any{failure})}}}})
 				} else {
 					w.raise(failure)
 				}

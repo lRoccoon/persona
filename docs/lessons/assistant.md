@@ -816,6 +816,8 @@ A runtime-backed chat can plan work and receive owner replies. A task reviewer n
 
 A terminal timestamp can be the time a launch failed (#48828). Check the start error and cancellation state before excluding a task from follow-up. A failed-start batch also stamps the recipient after selection. Revalidating that stamp as a transfer on dequeue sends the same failure to the wrong conversation.
 
+Queue migration also stamps the destination (#48876). Recheck task ownership, the active delivery and the exact failed attempt before allowing a retry. An independent review can end while the original terminal still needs the owner. Test the retained terminal through owner recovery and expiry separately from the retryable failure.
+
 ## The supervision fingerprint only sees the agent's words (#6027)
 
 `digestFingerprint` (`supervise_dedup.go`) folds a signal into the one told in the last 30 minutes when its agent's
@@ -1487,6 +1489,14 @@ slash-only message on its own, leaves the snapshot unsent for the next message, 
 snapshot the conversation has seen (`TestAssistantOnARuntimeSendsASlashCommandOnItsOwn`). The chat bubble showed the
 doubled text because the chat is drawn from the agent's own transcript: when a user bubble looks wrong, compare it with
 the hub's record of what was sent before looking at the client.
+
+## Long messages make automatic recall time out (#47559)
+
+- Bound the text automatic recall searches for, not only its deadline. Reranking cost grows with query length, so a
+  long paste times out while a short question on the same engine succeeds, and its extra terms also hide local facts.
+  Screen the complete message first, then focus it. Log delivered rounds too: zero-only logs cannot give a success rate.
+- Do not check a semantic engine's results again by shared words. A right answer often shares none with the question, and
+  two shared Chinese fragments are common between unrelated sentences, so the check dropped answers and kept old logs.
 
 ## A content revision is not a save counter (#40923)
 

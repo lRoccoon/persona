@@ -110,7 +110,7 @@ func timelineItemFacts(it assistantwire.FeedItem, plans map[string]*timelinePlan
 	case feedPlan:
 		return timelinePlanFacts(it, plans, planCards, &facts)
 	case feedTask:
-		return timelineTaskFacts(it, byTodo, &facts)
+		return timelineTaskFacts(it, plans, byTodo, &facts)
 	case feedReceipt:
 		return timelineReceiptFacts(it, &facts)
 	case timelineFeedAnswered:
@@ -149,12 +149,34 @@ func timelineItemFacts(it assistantwire.FeedItem, plans map[string]*timelinePlan
 // timelinePlanEvidence is the part of the root plan's JSON the projection needs. Decoding it here keeps the root
 // adapter at one response call; unknown future fields do not make an otherwise known state safe.
 type timelinePlanEvidence struct {
-	State string `json:"state"`
-	Tasks []struct {
-		Skipped            bool   `json:"skipped"`
-		PermissionDeferred bool   `json:"permission_deferred"`
-		Error              string `json:"error"`
-	} `json:"tasks"`
+	State string                     `json:"state"`
+	Tasks []timelinePlanTaskEvidence `json:"tasks"`
+	Facts timelinewire.SafetyFacts   `json:"-"`
+}
+
+// timelinePlanTaskEvidence is one plan task's settled-dispatch evidence. Owner-facing dispatches, deferred permissions,
+// queue waits, start remedies, placement failures and start errors all keep the dispatch outside a background group.
+type timelinePlanTaskEvidence struct {
+	TodoID             string          `json:"todo_id,omitempty"`
+	Skipped            bool            `json:"skipped,omitempty"`
+	PermissionDeferred bool            `json:"permission_deferred,omitempty"`
+	Error              string          `json:"error,omitempty"`
+	ErrorCode          string          `json:"error_code,omitempty"`
+	Queue              json.RawMessage `json:"queue,omitempty"`
+	Start              json.RawMessage `json:"start,omitempty"`
+	Placement          *struct {
+		Status    string `json:"status,omitempty"`
+		SessionID string `json:"session_id,omitempty"`
+		Error     string `json:"error,omitempty"`
+	} `json:"placement,omitempty"`
+	UserRequested          bool            `json:"user_requested,omitempty"`
+	OwnerRequestedVerified bool            `json:"owner_requested_verified,omitempty"`
+	OwnerDelivery          bool            `json:"owner_delivery,omitempty"`
+	OwnerStarted           bool            `json:"owner_started,omitempty"`
+	OwnerStep              string          `json:"owner_step,omitempty"`
+	Audience               string          `json:"audience,omitempty"`
+	OwnerReferenced        bool            `json:"owner_referenced,omitempty"`
+	OwnerReference         json.RawMessage `json:"owner_reference,omitempty"`
 }
 
 func timelineDecodePlans[P any](plans map[string]P) map[string]*timelinePlanEvidence {
@@ -170,6 +192,7 @@ func timelineDecodePlans[P any](plans map[string]P) map[string]*timelinePlanEvid
 			out[id] = nil
 			continue
 		}
+		evidence.Facts = timelineOwnerSourceFacts(raw)
 		out[id] = &evidence
 	}
 	return out
@@ -184,6 +207,7 @@ func timelinePlanFacts(it assistantwire.FeedItem, plans map[string]*timelinePlan
 		facts.Unknown = true
 		return class, *facts
 	}
+	facts.Merge(plan.Facts)
 	switch plan.State {
 	case "open":
 		// Approval, permission and Start These Directly all wait for the owner. A plan whose state a future hub
@@ -198,6 +222,9 @@ func timelinePlanFacts(it assistantwire.FeedItem, plans map[string]*timelinePlan
 				continue
 			}
 			expected++
+			if timelinePlanTaskBlocked(task, facts) {
+				settled = false
+			}
 			card, present := cards[index]
 			if !present {
 				// Every non-skipped task needs current evidence. In particular a reused todo omitted from this plan's
@@ -207,10 +234,6 @@ func timelinePlanFacts(it assistantwire.FeedItem, plans map[string]*timelinePlan
 				continue
 			}
 			if !timelineApplyTaskState(facts, card.State) {
-				settled = false
-			}
-			if task.Error != "" {
-				facts.FailureOrAlert = true
 				settled = false
 			}
 		}
@@ -227,7 +250,8 @@ func timelinePlanFacts(it assistantwire.FeedItem, plans map[string]*timelinePlan
 	return class, *facts
 }
 
-func timelineTaskFacts(it assistantwire.FeedItem, byTodo map[string][]assistantwire.TaskCard,
+func timelineTaskFacts(it assistantwire.FeedItem, plans map[string]*timelinePlanEvidence,
+	byTodo map[string][]assistantwire.TaskCard,
 	facts *timelinewire.SafetyFacts) (timelinewire.TimelineEntryClass, timelinewire.SafetyFacts) {
 	class := timelinewire.TimelineEntryClassActiveTaskCard
 	var body struct {
@@ -249,6 +273,36 @@ func timelineTaskFacts(it assistantwire.FeedItem, byTodo map[string][]assistantw
 	settled := true
 	for _, c := range cards {
 		if !timelineApplyTaskState(facts, c.State) {
+			settled = false
+		}
+		if c.PlanID == "" || c.Index == nil {
+			continue
+		}
+		plan, ok := plans[c.PlanID]
+		if !ok || plan == nil {
+			facts.Unknown = true
+			settled = false
+			continue
+		}
+		facts.Merge(plan.Facts)
+		switch plan.State {
+		case "open":
+			facts.Pending = true
+			settled = false
+			continue
+		case "dismissed", "started":
+		default:
+			facts.Unknown = true
+			settled = false
+			continue
+		}
+		index := *c.Index
+		if index < 0 || index >= len(plan.Tasks) || plan.Tasks[index].Skipped {
+			facts.Unknown = true
+			settled = false
+			continue
+		}
+		if timelinePlanTaskBlocked(plan.Tasks[index], facts) {
 			settled = false
 		}
 	}

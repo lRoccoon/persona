@@ -252,7 +252,7 @@ func (s Scene) DynamicWithRecall(recall memrecall.UnifiedRecallOutcome, entries 
 	if !recall.SuppressLegacy() {
 		for _, e := range s.matches(entries, dedup, norm) {
 			id := ExtensionEntryIDPrefix + e.ID()
-			if !dedup.Has(id, norm(e.record.Text)) && add(e.Guarded(lang)+tail(e)) {
+			if !dedup.Has(id, norm(e.record.Text)) && add(e.PromptText(lang)+tail(e)) {
 				dedup.Add(id, norm(e.record.Text))
 				delivered = append(delivered, proto.AssistantEntry{ID: proto.AssistantEntryID(id), MemoryExtension: e.source})
 			}

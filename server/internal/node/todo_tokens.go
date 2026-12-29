@@ -79,14 +79,12 @@ func (n *Node) reconcileTodoTokens(ctx context.Context) error {
 	sessionToPane := make(map[string]string)
 
 	// 1. From the committed live rows: authoritative for the public session IDs hub sends.
-	n.mu.Lock()
-	for sid, a := range n.panes.Agents() {
+	for sid, a := range n.panes.View().Agents() {
 		if a.PaneID != "" && livePaneIDs[a.PaneID] {
 			paneToLiveSession[a.PaneID] = sid
 			sessionToPane[sid] = a.PaneID
 		}
 	}
-	n.mu.Unlock()
 
 	// 2. Fall back to host-reported AgentSession only for panes the live rows do not cover, and only for a session that
 	// has no pane yet: the same session open in two panes (`claude --resume` it in a second one) keeps its marks on the

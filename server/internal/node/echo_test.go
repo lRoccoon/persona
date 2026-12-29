@@ -829,11 +829,9 @@ func TestHeldEchoGuardedSendReplacesOnlyUnseenAttempt(t *testing.T) {
 					_, canRetry := n.execution().Deliveries().Completed("m1")
 					return !canRetry
 				})
-				n.mu.Lock()
-				a := n.panes.Agent(sidA)
+				a := n.panes.View().Agent(sidA)
 				a.AgentStatus = proto.StatusWorking
-				seedLiveAgentLocked(n, sidA, a)
-				n.mu.Unlock()
+				seedLiveAgent(n, sidA, a)
 				unlock()
 				if err := <-done; rpcCode(err) != proto.CodeEchoUnconfirmed {
 					t.Fatalf("guarded retry while working: %v", err)

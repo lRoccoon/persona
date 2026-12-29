@@ -1839,6 +1839,8 @@ describe("QuickStartSetupSection", () => {
         { id: "computer", state: "ok" },
         { id: "claude", state: "problem", code: "claude_login", title: "Sign in to Claude", action: { id: "login_claude" } },
         { id: "provider_key", state: "problem", code: "missing_key", title: "Missing key", launcher: "codex", action: { id: "connect_model" } },
+        { id: "claude_login_model", state: "problem", code: "not_logged_in", title: "Claude not signed in", launcher: "claude", action: { id: "connect_model" } },
+        { id: "gone_launcher", state: "problem", code: "launcher_missing", title: "Removed relay", launcher: "cc_gone", action: { id: "connect_model" } },
         { id: "model_pick", state: "problem", code: "model_route", title: "Model route broken", action: { id: "connect_model" } },
       ],
     };
@@ -1851,6 +1853,12 @@ describe("QuickStartSetupSection", () => {
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-provider_key"]')!.click());
     expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=models&launcher=codex&manager=assistant-b#settings-providers");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-claude_login_model"]')!.click());
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=models&add=1&manager=assistant-b#settings-providers");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-gone_launcher"]')!.click());
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe("/settings?tab=models&add=1&manager=assistant-b#settings-providers");
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="readiness-action-model_pick"]')!.click());
     expect(onNavigate).toHaveBeenLastCalledWith("models", { view: "uses", anchor: "settings-model-config" });

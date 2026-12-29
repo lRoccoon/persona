@@ -52,7 +52,7 @@ func TestTraexPaginatedMigrationReplacesCachedRollout(t *testing.T) {
 	if !fileExists(legacy) {
 		t.Fatal("migration reader removed the CLI's retained rollout")
 	}
-	seedLiveAgentLocked(n, threadMain, host.Agent{Agent: traexAgent, PaneID: "w1:p2", Cwd: "/work/app", AgentStatus: proto.StatusIdle})
+	seedLiveAgent(n, threadMain, host.Agent{Agent: traexAgent, PaneID: "w1:p2", Cwd: "/work/app", AgentStatus: proto.StatusIdle})
 	rows := n.sessionList(context.Background(), false)
 	for _, s := range rows {
 		if s.SessionID == threadMain {

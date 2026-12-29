@@ -27,38 +27,38 @@ func layoutWith(panes ...string) Layout {
 }
 
 func TestAcceptAnswerOldSequenceDoesNotOverwrite(t *testing.T) {
-	var b HostBook
-	_, seqs := b.BeginRefresh([]string{host.Herdr})
+	b := &state{}
+	_, seqs := beginRefresh(b, []string{host.Herdr})
 	seq := seqs[0]
-	if !b.AcceptAnswer(host.Herdr, seq, []host.Agent{agentFor(host.Herdr, "p1")}, map[string]string{"p1": "c1"}) {
+	if !acceptAnswer(b, host.Herdr, seq, []host.Agent{agentFor(host.Herdr, "p1")}, map[string]string{"p1": "c1"}) {
 		t.Fatal("first answer should be written")
 	}
-	if b.AcceptAnswer(host.Herdr, seq-1, []host.Agent{agentFor(host.Herdr, "old")}, nil) {
+	if acceptAnswer(b, host.Herdr, seq-1, []host.Agent{agentFor(host.Herdr, "old")}, nil) {
 		t.Fatal("older sequence must not overwrite")
 	}
-	if got := len(b.agents[host.Herdr]); got != 1 {
+	if got := len(b.hostRows[host.Herdr]); got != 1 {
 		t.Fatalf("rows = %d, want 1", got)
 	}
-	if !b.AcceptAnswer(host.Herdr, seq+1, []host.Agent{agentFor(host.Herdr, "p2")}, nil) {
+	if !acceptAnswer(b, host.Herdr, seq+1, []host.Agent{agentFor(host.Herdr, "p2")}, nil) {
 		t.Fatal("newer answer should be written")
 	}
-	if got := len(b.agents[host.Herdr]); got != 1 {
+	if got := len(b.hostRows[host.Herdr]); got != 1 {
 		t.Fatalf("newer answer replaced rows with %d", got)
 	}
 }
 
 func TestAcceptLayoutZeroSequenceWritesWithoutAdvancing(t *testing.T) {
-	var b HostBook
-	b.AcceptLayout(host.Herdr, 0, layoutWith("p1"))
+	b := &state{}
+	b.acceptLayout(host.Herdr, 0, layoutWith("p1"))
 	if b.layoutSeq[host.Herdr] != 0 {
 		t.Fatalf("seq 0 advanced layout sequence to %d", b.layoutSeq[host.Herdr])
 	}
-	b.AcceptLayout(host.Herdr, 0, layoutWith("p2"))
+	b.acceptLayout(host.Herdr, 0, layoutWith("p2"))
 	if len(b.layouts[host.Herdr].panes) != 1 {
 		t.Fatal("second seq-0 layout did not replace the first")
 	}
-	_, seqs := b.BeginRefresh([]string{host.Herdr})
-	b.AcceptLayout(host.Herdr, seqs[0], layoutWith("p3"))
+	_, seqs := beginRefresh(b, []string{host.Herdr})
+	b.acceptLayout(host.Herdr, seqs[0], layoutWith("p3"))
 	if b.layoutSeq[host.Herdr] != seqs[0] {
 		t.Fatalf("layout seq = %d, want %d", b.layoutSeq[host.Herdr], seqs[0])
 	}
@@ -69,40 +69,40 @@ func TestAcceptLayoutZeroSequenceWritesWithoutAdvancing(t *testing.T) {
 
 // A merge already taken but still running does not fence an older one: only a committed merge does (#17826).
 func TestCommitMergeOnlyRejectsBehindCommitted(t *testing.T) {
-	var b HostBook
-	gen1, _ := b.BeginMerge()
-	gen2, _ := b.BeginMerge()
+	b := &state{}
+	gen1, _ := b.beginMerge()
+	gen2, _ := b.beginMerge()
 	if gen1 != 1 || gen2 != 2 {
 		t.Fatalf("generations = %d, %d", gen1, gen2)
 	}
-	if !b.CommitMerge(gen1) {
+	if !b.commitMerge(gen1) {
 		t.Fatal("merge 1 must commit while merge 2 is still running")
 	}
-	if !b.CommitMerge(gen2) {
+	if !b.commitMerge(gen2) {
 		t.Fatal("merge 2 must commit after merge 1")
 	}
-	if b.CommitMerge(gen1) {
+	if b.commitMerge(gen1) {
 		t.Fatal("merge 1 behind the committed merge 2 must be rejected")
 	}
-	if b.CommitMerge(0) == false {
+	if b.commitMerge(0) == false {
 		t.Fatal("gen 0 (no fence) is accepted")
 	}
 }
 
 func TestEvictPaneFencesOldScanAndClearsObservation(t *testing.T) {
-	var b HostBook
-	b.AcceptAnswer(host.Herdr, 1, []host.Agent{agentFor(host.Herdr, "p1"), agentFor(host.Herdr, "p2")},
+	b := &state{}
+	acceptAnswer(b, host.Herdr, 1, []host.Agent{agentFor(host.Herdr, "p1"), agentFor(host.Herdr, "p2")},
 		map[string]string{"herdr:p1": "c1", "herdr:p2": "c2"})
-	b.AcceptLayout(host.Herdr, 1, layoutWith("herdr:p1", "herdr:p2"))
-	b.BeginMerge()
-	seq := b.EvictPane("herdr:p1", host.Herdr)
+	b.acceptLayout(host.Herdr, 1, layoutWith("herdr:p1", "herdr:p2"))
+	b.beginMerge()
+	seq := evictHostPane(b, "herdr:p1")
 	if seq != b.SnapSeq(host.Herdr) {
 		t.Fatalf("returned seq %d != snap %d", seq, b.SnapSeq(host.Herdr))
 	}
 	if b.CommittedGen() != b.MergeGen() || b.CommittedGen() == 0 {
 		t.Fatalf("committed %d should advance to merge %d", b.CommittedGen(), b.MergeGen())
 	}
-	rows := b.agents[host.Herdr]
+	rows := b.hostRows[host.Herdr]
 	if len(rows) != 1 || rows[0].PaneID != "herdr:p2" {
 		t.Fatalf("host rows not trimmed to the surviving pane: %+v", rows)
 	}
@@ -116,21 +116,21 @@ func TestEvictPaneFencesOldScanAndClearsObservation(t *testing.T) {
 	if len(b.layouts[host.Herdr].panes) != 1 || b.layouts[host.Herdr].panes[0].PaneID != "herdr:p2" {
 		t.Fatal("layout was not trimmed to the surviving pane")
 	}
-	if b.layoutSeq[host.Herdr] != seq || b.agentsSeq[host.Herdr] != seq {
-		t.Fatalf("answer/layout seq = %d/%d, want %d", b.agentsSeq[host.Herdr], b.layoutSeq[host.Herdr], seq)
+	if b.layoutSeq[host.Herdr] != seq || b.answerSeq[host.Herdr] != seq {
+		t.Fatalf("answer/layout seq = %d/%d, want %d", b.answerSeq[host.Herdr], b.layoutSeq[host.Herdr], seq)
 	}
-	if b.CommitMerge(1) {
+	if b.commitMerge(1) {
 		t.Fatal("old merge must be rejected after eviction advanced the committed generation")
 	}
 }
 
 // A non-herdr shell-only exit removes the agent row and fences the scan but keeps the terminal layout.
 func TestForgetPaneKeepsLayout(t *testing.T) {
-	var b HostBook
-	b.AcceptAnswer(host.Orca, 1, []host.Agent{agentFor(host.Orca, "p1")}, nil)
-	b.AcceptLayout(host.Orca, 1, layoutWith("orca:p1"))
-	seq := b.ForgetPane("orca:p1", host.Orca)
-	if len(b.agents[host.Orca]) != 0 {
+	b := &state{}
+	acceptAnswer(b, host.Orca, 1, []host.Agent{agentFor(host.Orca, "p1")}, nil)
+	b.acceptLayout(host.Orca, 1, layoutWith("orca:p1"))
+	seq := b.forgetHostPane("orca:p1")
+	if len(b.hostRows[host.Orca]) != 0 {
 		t.Fatal("agent row removed")
 	}
 	if len(b.layouts[host.Orca].panes) != 1 {
@@ -139,20 +139,20 @@ func TestForgetPaneKeepsLayout(t *testing.T) {
 	if b.layoutSeq[host.Orca] != 1 {
 		t.Fatalf("layout sequence changed to %d", b.layoutSeq[host.Orca])
 	}
-	if b.agentsSeq[host.Orca] != seq {
-		t.Fatalf("answer seq = %d want %d", b.agentsSeq[host.Orca], seq)
+	if b.answerSeq[host.Orca] != seq {
+		t.Fatalf("answer seq = %d want %d", b.answerSeq[host.Orca], seq)
 	}
 }
 
 func TestSwitchAllHostsKeepsSnapshotSeq(t *testing.T) {
-	var b HostBook
-	_, _ = b.BeginRefresh([]string{host.Herdr, host.Orca})
-	b.AcceptAnswer(host.Herdr, 1, []host.Agent{agentFor(host.Herdr, "p1")}, map[string]string{"p1": "c"})
-	b.AcceptLayout(host.Herdr, 1, layoutWith("p1"))
+	b := &state{}
+	_, _ = beginRefresh(b, []string{host.Herdr, host.Orca})
+	acceptAnswer(b, host.Herdr, 1, []host.Agent{agentFor(host.Herdr, "p1")}, map[string]string{"p1": "c"})
+	b.acceptLayout(host.Herdr, 1, layoutWith("p1"))
 	epoch, mergeGen := b.Epoch(), b.MergeGen()
 	committed := b.CommittedGen()
 	snap := b.SnapSeq(host.Herdr)
-	b.SwitchAllHosts()
+	b.switchHosts()
 	if b.Epoch() != epoch+1 {
 		t.Fatal("engine epoch must advance")
 	}
@@ -166,21 +166,21 @@ func TestSwitchAllHostsKeepsSnapshotSeq(t *testing.T) {
 		t.Fatal("snapshot sequence must be kept")
 	}
 	if b.HostAnswered(host.Herdr) || (b.agyRaw[host.Herdr] != nil) || len(b.layouts) != 0 ||
-		b.agentsSeq[host.Herdr] != 0 || b.layoutSeq[host.Herdr] != 0 {
+		b.answerSeq[host.Herdr] != 0 || b.layoutSeq[host.Herdr] != 0 {
 		t.Fatal("observations and answer/layout sequences must be cleared")
 	}
 }
 
 func TestRemoveHostsScopedToKinds(t *testing.T) {
-	var b HostBook
-	_, _ = b.BeginRefresh([]string{host.Herdr, host.Orca, host.Tern})
+	b := &state{}
+	_, _ = beginRefresh(b, []string{host.Herdr, host.Orca, host.Tern})
 	for _, kind := range []string{host.Herdr, host.Orca, host.Tern} {
-		b.AcceptAnswer(kind, 1, []host.Agent{agentFor(kind, "p1")}, map[string]string{"p1": "c"})
-		b.AcceptLayout(kind, 1, layoutWith("p1"))
+		acceptAnswer(b, kind, 1, []host.Agent{agentFor(kind, "p1")}, map[string]string{"p1": "c"})
+		b.acceptLayout(kind, 1, layoutWith("p1"))
 	}
 	epoch, mergeGen := b.Epoch(), b.MergeGen()
 	snapHerdr := b.SnapSeq(host.Herdr)
-	b.RemoveHosts([]string{host.Tern})
+	b.removeHosts([]string{host.Tern})
 	if b.Epoch() != epoch+1 {
 		t.Fatal("engine epoch must advance")
 	}
@@ -196,7 +196,7 @@ func TestRemoveHostsScopedToKinds(t *testing.T) {
 	if _, ok := b.LayoutOf(host.Tern); ok {
 		t.Fatal("removed host layout must go")
 	}
-	if b.agentsSeq[host.Tern] != 0 || b.layoutSeq[host.Tern] != 0 {
+	if b.answerSeq[host.Tern] != 0 || b.layoutSeq[host.Tern] != 0 {
 		t.Fatal("removed host answer/layout sequences must go")
 	}
 	if !b.HostAnswered(host.Herdr) || !b.HostAnswered(host.Orca) || len(b.layouts) != 2 {
@@ -205,13 +205,13 @@ func TestRemoveHostsScopedToKinds(t *testing.T) {
 }
 
 func TestRemoveBotmuxOnlyDeletesHostRows(t *testing.T) {
-	var b HostBook
-	_, _ = b.BeginRefresh([]string{host.Botmux, host.Herdr})
-	b.AcceptAnswer(host.Botmux, 1, []host.Agent{agentFor(host.Botmux, "p1")}, map[string]string{"p1": "c"})
-	b.AcceptLayout(host.Botmux, 1, layoutWith("botmux:p1"))
-	b.AcceptAnswer(host.Herdr, 1, []host.Agent{agentFor(host.Herdr, "p9")}, nil)
+	b := &state{}
+	_, _ = beginRefresh(b, []string{host.Botmux, host.Herdr})
+	acceptAnswer(b, host.Botmux, 1, []host.Agent{agentFor(host.Botmux, "p1")}, map[string]string{"p1": "c"})
+	b.acceptLayout(host.Botmux, 1, layoutWith("botmux:p1"))
+	acceptAnswer(b, host.Herdr, 1, []host.Agent{agentFor(host.Herdr, "p9")}, nil)
 	epoch := b.Epoch()
-	b.RemoveBotmux()
+	b.removeBotmux()
 	if b.Epoch() != epoch+1 {
 		t.Fatal("engine epoch must advance")
 	}
@@ -362,19 +362,19 @@ func samePaneSet(got, want map[string]bool) bool {
 	return true
 }
 
-func (m *hostModel) check(t *testing.T, b *HostBook) {
+func (m *hostModel) check(t *testing.T, b *state) {
 	t.Helper()
 	if b.Epoch() != m.epoch || b.MergeGen() != m.mergeGen || b.CommittedGen() != m.committed {
 		t.Fatalf("generations: book (%d,%d,%d) model (%d,%d,%d)",
 			b.Epoch(), b.MergeGen(), b.CommittedGen(), m.epoch, m.mergeGen, m.committed)
 	}
 	for _, k := range testKinds {
-		if b.SnapSeq(k) != m.snapSeq[k] || b.agentsSeq[k] != m.agentsSeq[k] || b.layoutSeq[k] != m.layoutSeq[k] {
+		if b.SnapSeq(k) != m.snapSeq[k] || b.answerSeq[k] != m.agentsSeq[k] || b.layoutSeq[k] != m.layoutSeq[k] {
 			t.Fatalf("seq %s: book (%d,%d,%d) model (%d,%d,%d)", k,
-				b.SnapSeq(k), b.agentsSeq[k], b.layoutSeq[k], m.snapSeq[k], m.agentsSeq[k], m.layoutSeq[k])
+				b.SnapSeq(k), b.answerSeq[k], b.layoutSeq[k], m.snapSeq[k], m.agentsSeq[k], m.layoutSeq[k])
 		}
 		gotAgents := map[string]bool{}
-		for a := range b.Agents(k) {
+		for a := range b.HostAgentsOf(k) {
 			gotAgents[a.PaneID] = true
 		}
 		if !samePaneSet(gotAgents, m.agents[k]) {
@@ -403,7 +403,7 @@ func (m *hostModel) check(t *testing.T, b *HostBook) {
 // the book against the rule model after every step.
 func TestHostBookRapid(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		var b HostBook
+		b := &state{}
 		m := newHostModel()
 		steps := rapid.IntRange(1, 80).Draw(rt, "steps")
 		for range steps {
@@ -416,7 +416,7 @@ func TestHostBookRapid(t *testing.T) {
 				}
 				slices.Sort(kinds)
 				kinds = slices.Compact(kinds)
-				epoch, seqs := b.BeginRefresh(kinds)
+				epoch, seqs := beginRefresh(b, kinds)
 				if epoch != m.refresh(kinds) {
 					t.Fatal("refresh epoch mismatch")
 				}
@@ -438,7 +438,7 @@ func TestHostBookRapid(t *testing.T) {
 					raw[fp] = "c-" + fp
 					rows = append(rows, agentFor(k, p))
 				}
-				b.AcceptAnswer(k, seq, rows, raw)
+				acceptAnswer(b, k, seq, rows, raw)
 				m.answer(k, seq, full, raw)
 			case 2:
 				k := rapid.SampledFrom(testKinds).Draw(rt, "kind")
@@ -448,15 +448,15 @@ func TestHostBookRapid(t *testing.T) {
 				for _, p := range panes {
 					full = append(full, k+":"+p)
 				}
-				b.AcceptLayout(k, seq, layoutWith(full...))
+				b.acceptLayout(k, seq, layoutWith(full...))
 				m.layout(k, seq, full)
 			case 3:
-				gen, _ := b.BeginMerge()
+				gen, _ := b.beginMerge()
 				m.beginMerge()
 				_ = gen
 			case 4:
 				gen := rapid.Uint64Range(0, m.mergeGen+1).Draw(rt, "gen")
-				got := b.CommitMerge(gen)
+				got := b.commitMerge(gen)
 				want := m.commit(gen)
 				if got != want {
 					t.Fatalf("commit gen %d: book=%v model=%v", gen, got, want)
@@ -464,15 +464,15 @@ func TestHostBookRapid(t *testing.T) {
 			case 5:
 				k := rapid.SampledFrom(testKinds).Draw(rt, "kind")
 				pane := k + ":" + rapid.SampledFrom([]string{"p1", "p2", "p3"}).Draw(rt, "pane")
-				b.ForgetPane(pane, k)
+				b.forgetHostPane(pane)
 				m.forgetPane(pane, k)
 			case 6:
 				k := rapid.SampledFrom(testKinds).Draw(rt, "kind")
 				pane := k + ":" + rapid.SampledFrom([]string{"p1", "p2", "p3"}).Draw(rt, "pane")
-				b.EvictPane(pane, k)
+				evictHostPane(b, pane)
 				m.evictPane(pane, k)
 			case 7:
-				b.SwitchAllHosts()
+				b.switchHosts()
 				m.switchAll()
 			case 8:
 				kinds := rapid.SliceOf(rapid.SampledFrom(testKinds)).Draw(rt, "kinds")
@@ -482,47 +482,72 @@ func TestHostBookRapid(t *testing.T) {
 				}
 				slices.Sort(kinds)
 				kinds = slices.Compact(kinds)
-				b.RemoveHosts(kinds)
+				b.removeHosts(kinds)
 				m.removeHosts(kinds)
 			case 9:
-				b.RemoveBotmux()
+				b.removeBotmux()
 				m.removeBotmux()
 			}
-			m.check(t, &b)
+			m.check(t, b)
 		}
 	})
 }
 
-// TestHostBookEvictionInterleavesBindingAndPromote drives the book and PaneBook together the way the root eviction does:
-// eviction ends the binding and grant, and a row waiting on the evicted pane cannot promote afterwards.
-func TestHostBookEvictionInterleavesBindingAndPromote(t *testing.T) {
-	var hostBook HostBook
-	var panes PaneBook
-	grants := &recordingGrants{}
-	pane := "orca:p1"
-	wait := NewWait("wait-1", pane, "/tmp", time.Now(), false, "")
-	panes.AddManualWait(wait)
-	hostBook.AcceptAnswer(host.Orca, 1, []host.Agent{agentFor(host.Orca, "p1")}, nil)
-	hostBook.AcceptLayout(host.Orca, 1, layoutWith("orca:p1"))
-	hostBook.BeginMerge()
+// An eviction ends the binding, the grant, the row that waits there and what the host said, in one call: nothing taken
+// before it brings the pane back.
+func TestEvictPaneEndsAllThereIsOfIt(t *testing.T) {
+	const pane = "orca:p1"
+	for name, evict := range map[string]func(b *PaneBook, g GrantSweep) *Wait{
+		"the pane is gone":        func(b *PaneBook, g GrantSweep) *Wait { return b.EvictPane(g, pane) },
+		"only its shell is there": func(b *PaneBook, g GrantSweep) *Wait { return b.EvictAgent(g, pane) },
+	} {
+		var b PaneBook
+		grants := &recordingGrants{}
+		epoch, seqs := b.BeginRefresh(host.Orca)
+		gen, union, err := b.AcceptAnswers(epoch, []HostAnswer{NewHostAnswer(host.Orca, seqs[0], []host.Agent{agentFor(host.Orca, "p1")}, nil, nil)}, true)
+		if err != nil || b.AcceptLayout(epoch, host.Orca, seqs[0], layoutWith(pane)) != nil {
+			t.Fatal("the answer was refused")
+		}
+		wait := NewWait("wait-1", pane, "/tmp", time.Now(), false, "")
+		b.AddWait(grants, wait, "tok")
+		late := NewScanPlan(b.View(), epoch, gen, map[string]host.Agent{"wait-1": union[0]}, nil, AgyScan{})
+		b.CommitScan(grants, late)
+		if ended := evict(&b, grants); ended != wait {
+			t.Fatalf("%s: ended %v, want the waiting row", name, ended)
+		}
+		if outcome := b.CommitScan(grants, late); outcome != ScanBehind {
+			t.Errorf("%s: a scan from before ended as %v", name, outcome)
+		}
+		_, _, _ = b.AcceptAnswers(epoch, []HostAnswer{NewHostAnswer(host.Orca, seqs[0], union, nil, nil)}, false)
+		_, live := b.View().AgentOK("wait-1")
+		if live || b.View().Session(pane) != "" || b.Promote(grants, wait, "thread-1", time.Now()) || !slices.Equal(grants.revoked, []string{pane}) {
+			t.Errorf("%s: live %v, bound to %q, revoked %v", name, live, b.View().Session(pane), grants.revoked)
+		}
+		if left := len(slices.Collect(b.View().HostAgentsOf(host.Orca))); left != 0 {
+			t.Errorf("%s: its host still lists %d", name, left)
+		}
+		if l, _ := b.View().LayoutOf(host.Orca); (l.PaneCount() == 0) != (name == "the pane is gone") {
+			t.Errorf("%s: %d panes in the layout", name, l.PaneCount())
+		}
+	}
+}
 
-	ended := panes.Evict(grants, pane)
-	if ended != wait {
-		t.Fatalf("Evict returned %v, want the waiting row", ended)
+func beginRefresh(b *state, kinds []string) (epoch uint64, seqs []uint64) {
+	for _, kind := range kinds {
+		seqs = append(seqs, b.nextSnapSeq(kind))
 	}
-	hostBook.EvictPane(pane, host.Orca)
-	if panes.Session(pane) != "" {
-		t.Fatal("evicted pane keeps a binding")
-	}
-	if !slices.Equal(grants.revoked, []string{pane}) {
-		t.Fatalf("revoked grants = %v, want %q", grants.revoked, pane)
-	}
-	if panes.Promote(grants, wait, "thread-1", "", time.Now()) {
-		t.Fatal("a wait row ended by eviction must not promote")
-	}
-	if len(hostBook.agents[host.Orca]) != 0 || len(hostBook.layouts[host.Orca].panes) != 0 {
-		t.Fatal("host observation not evicted with the pane")
-	}
+	return b.epoch, seqs
+}
+
+func acceptAnswer(b *state, kind string, seq uint64, agents []host.Agent, agyRaw map[string]string) bool {
+	written := seq >= b.answerSeq[kind]
+	b.acceptAnswer(NewHostAnswer(kind, seq, agents, nil, agyRaw))
+	return written
+}
+
+func evictHostPane(b *state, pane string) (seq uint64) {
+	b.evictHostPane(pane)
+	return b.snapSeq[host.ParsePane(pane).Kind]
 }
 
 type recordingGrants struct {
@@ -539,3 +564,5 @@ func (g *recordingGrants) RebindPane(pane, oldSession, newSession string) {
 	g.rebinds = append(g.rebinds, pane)
 }
 func (g *recordingGrants) RevokePane(pane string) { g.revoked = append(g.revoked, pane) }
+func (g *recordingGrants) Sweep(View)             {}
+func (g *recordingGrants) Save()                  {}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRecallRPCLegacySpaceDefaultsAndNormalization(t *testing.T) {
@@ -65,6 +66,26 @@ func TestRecallRPCLegacySpaceDefaultsAndNormalization(t *testing.T) {
 				t.Fatalf("recall error = %v, want denied", err)
 			}
 		})
+	}
+}
+
+func TestEntriesLeaveTheDeadlineToTheHost(t *testing.T) {
+	_, e := newFake(t)
+	retainComplete(t, e, fixtureGlobalRetain("deadline", "Orchard irrigation", "shared_with_workers"))
+	e.cfg.TimeoutSeconds = 10 // the fixture's own limit is as short as the host's
+	const host = 2 * time.Second
+	var left time.Duration
+	e = learningTransport(t, e, func(req *http.Request) (*http.Response, bool, error) {
+		if deadline, ok := req.Context().Deadline(); ok && strings.HasSuffix(req.URL.Path, "/memories/recall") {
+			left = time.Until(deadline)
+		}
+		return nil, false, nil
+	})
+	if _, err := e.answerEntries(t.Context(), entriesV2Params("", nil, "Orchard")); err != nil {
+		t.Fatal(err)
+	}
+	if left <= host {
+		t.Fatalf("adapter leaves %v, less than the host's %v", left, host)
 	}
 }
 

@@ -417,9 +417,7 @@ func TestSourcePermissionMidSessionSwitchInPersonaPane(t *testing.T) {
 	noPaneEnv(t)
 	modeTranscript(t, home, home, "plan")
 	writeOutsideClaude(t, home, sidA, "cli", "busy", nil, map[string]any{"procStart": start})
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{sidA: {Agent: "claude", PaneID: "w1:p1"}})
-	n.mu.Unlock()
+	seedLiveAgents(n, map[string]host.Agent{sidA: {Agent: "claude", PaneID: "w1:p1"}})
 	args := json.RawMessage(`{"machine_id":"box","cwd":"/code/app","launcher":"agy","permission_mode":"bypassPermissions","message_id":"m-pane-1","text":"check"}`)
 
 	// Switched mid-session from plan to bypassPermissions in a herdr pane before the next prompt.
@@ -444,9 +442,7 @@ func TestSourcePermissionMidSessionSwitchInPersonaPane(t *testing.T) {
 
 	// A nested child Claude inheriting HERDR_PANE from a bypass parent pane must NOT read the parent's bypass footer.
 	f.setScreen("w1:p1", "────\n❯ \n────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n")
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{sidB: {Agent: "claude", PaneID: "w1:p1"}})
-	n.mu.Unlock()
+	seedLiveAgents(n, map[string]host.Agent{sidB: {Agent: "claude", PaneID: "w1:p1"}})
 	origEnv := paneEnvOfPID
 	t.Cleanup(func() { paneEnvOfPID = origEnv })
 	paneEnvOfPID = func(pid int) map[string]string {

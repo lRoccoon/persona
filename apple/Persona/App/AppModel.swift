@@ -214,10 +214,16 @@ final class AppModel {
     private(set) var machineChoices: [MachineChoice] = []
     /// `machines` without watching it, as `sessionsNow`: for `namedMachine(_:)` / `namedMachines`.
     @ObservationIgnored private(set) var machinesNow: [Machine] = []
+    /// Unobserved mirror of `sessionsByMachine` for per-cell lookups (`codexThread(replacing:paneID:)`) so creating a
+    /// cell on first read never registers `sessionsByMachine` on the calling view's observation graph (#48751).
+    @ObservationIgnored private var sessionsByMachineNow: [MachineRef: [Session]] = [:]
     /// Every machine's sessions as the hub sent them, side sessions too. The lists and every count read `allSessions`,
     /// where a side session is folded into its parent's chat (`sessionsChanged`); a session's own page looks it up by key.
     private(set) var sessionsByMachine: [MachineRef: [Session]] = [:] {
-        didSet { sessionsChanged(from: oldValue) }
+        didSet {
+            sessionsByMachineNow = sessionsByMachine
+            sessionsChanged(from: oldValue)
+        }
     }
 
     #if DEBUG
@@ -309,6 +315,12 @@ final class AppModel {
         for (key, cell) in workflowCells {
             let run = index[key.session]?.workflows?.first { $0.toolUseID == key.call }
             if cell.value != run { cell.value = run }
+        }
+        if !codexThreadCells.isEmpty {
+            for (k, cell) in codexThreadCells {
+                let next = resolveCodexThread(replacing: k.waitingSession, paneID: k.paneID)
+                if cell.value != next { cell.value = next }
+            }
         }
         dropSpentUltracodeAsks()
         refreshChildFolds()
@@ -458,6 +470,9 @@ final class AppModel {
     @ObservationIgnored private var interactionCells: [SessionKey: InteractionCell] = [:]
     /// Pending interactions grouped per session (direct, folded request home, and folded side) and sorted once per change.
     @ObservationIgnored private var interactionsBySession: [SessionKey: [Interaction]] = [:]
+    /// One observable cell per Codex waiting session/pane (`codexThread(replacing:paneID:)`): tracks the live replacement
+    /// thread in that pane without observing `sessionsByMachine` from `ChatView.body` (#48751).
+    @ObservationIgnored private var codexThreadCells: [CodexWaitingKey: CodexThreadCell] = [:]
     /// Maximum entries kept per observation cell dictionary for inactive keys before LRU eviction runs.
     /// Active sessions (open, visible, subscribed, retained chats, or sessions with pending cards) are never evicted.
     static let maxCachedCells = 256
@@ -468,6 +483,7 @@ final class AppModel {
     @ObservationIgnored private var sideCellUse: [SessionKey: UInt64] = [:]
     @ObservationIgnored private var workflowCellUse: [WorkflowCallKey: UInt64] = [:]
     @ObservationIgnored private var spaceCellUse: [String: UInt64] = [:]
+    @ObservationIgnored private var codexThreadCellUse: [CodexWaitingKey: UInt64] = [:]
     @ObservationIgnored private var childFoldCellUse: [SessionKey: UInt64] = [:]
     @ObservationIgnored private var interactionCellUse: [SessionKey: UInt64] = [:]
     /// Pending interactions by `uid` (the hub's id, with the group for another group).
@@ -1172,8 +1188,10 @@ final class AppModel {
     var mainClear = MainClearState()
 
     @ObservationIgnored private(set) var chats: [SessionKey: ChatStore] = [:]
+    /// Coordinates non-reentrant per-group flushes and coalesced retry timers for `Outbox.swift`.
+    @ObservationIgnored let outboxFlushGate = OutboxQueueEngine.FlushGate<String>()
     /// The groups whose outbox is going out now (`flushOutbox`): one group sending does not hold back another.
-    @ObservationIgnored var flushingOutbox = Set<String>()
+    var flushingOutbox: Set<String> { outboxFlushGate.active }
     /// Kept messages (#10194) a Retry or Delete is on its way for: a second tap does nothing.
     @ObservationIgnored var undeliveredActions: [SessionKey: Set<String>] = [:]
     /// Conversations whose owner explicitly triggered "Stop background tasks and send" and the request is in flight (#25101).
@@ -1201,7 +1219,7 @@ final class AppModel {
         }
     }
     /// Per group: the one retry of its waiting messages due in a few seconds (`retryOutboxSoon`).
-    @ObservationIgnored var outboxRetry: [String: Task<Void, Never>] = [:]
+    var outboxRetry: [String: Task<Void, Never>] { outboxFlushGate.retryTasks }
     /// Messages whose bubble a line of the chat with their words, and no `client_msg_id`, took while their request was still
     /// out. It may be their copy, or the same words from a little earlier that the app had not read yet: how the send ends
     /// says which (`settleEchoed`). Not drawn; in the outbox like the others.
@@ -1222,7 +1240,7 @@ final class AppModel {
     /// Active background wake leases (silent push, HealthKit workout wake); suspending links while
     /// another lease is held would cut short an in-flight background tool call.
     @ObservationIgnored var backgroundWakeLeases: Set<UUID> = []
-    @ObservationIgnored let outboxWriter = Debouncer(.milliseconds(300))
+    @ObservationIgnored let outboxWriter = OutboxQueueEngine.DebouncedWriter(delay: .milliseconds(300))
     /// This device's own recent sends, and the withdrawn ones already handled (#24231, WithdrawnMessages.swift).
     @ObservationIgnored var ownSends = OwnSends()
     @ObservationIgnored let ownSendsWriter = Debouncer(.milliseconds(300))
@@ -2455,6 +2473,24 @@ final class AppModel {
         workflowCells[k] = cell
         trimWorkflowCellsIfNeeded(keeping: k)
         return cell.value
+    }
+
+    /// The live Codex thread that replaced a waiting `awaitingFirstMessage` session in `paneID` on the same machine:
+    /// observed through a dedicated per-(session, pane) cell so `ChatView` never reads `sessionsByMachine` directly (#48751).
+    func codexThread(replacing waitingSession: SessionKey, paneID: String) -> SessionKey? {
+        let k = CodexWaitingKey(waitingSession: waitingSession, paneID: paneID)
+        touchCell(k, in: &codexThreadCellUse)
+        if let cell = codexThreadCells[k] { return cell.value }
+        let cell = CodexThreadCell(resolveCodexThread(replacing: waitingSession, paneID: paneID))
+        codexThreadCells[k] = cell
+        trimCodexThreadCellsIfNeeded(keeping: k)
+        return cell.value
+    }
+
+    private func resolveCodexThread(replacing waitingSession: SessionKey, paneID: String) -> SessionKey? {
+        sessionsByMachineNow[waitingSession.machineRef]?.first {
+            $0.paneID == paneID && $0.sessionID != waitingSession.sessionID && $0.isCodex && $0.awaitingFirstMessage != true && $0.state.isLive
+        }?.key
     }
 
     /// A session this app just started, until the hub's next list for its machine (which replaces it) has it: its
@@ -10181,6 +10217,18 @@ extension AppModel {
         )
     }
 
+    private func trimCodexThreadCellsIfNeeded(keeping newest: CodexWaitingKey) {
+        guard codexThreadCells.count > cellCacheLimit else { return }
+        let active = protectedSessionKeys()
+        trimCellDictionary(
+            &codexThreadCells,
+            uses: &codexThreadCellUse,
+            limit: cellCacheLimit,
+            protected: { $0 == newest || active.contains($0.waitingSession) },
+            isLive: { sessionIndex[$0.waitingSession] != nil }
+        )
+    }
+
     private func trimSpaceCellsIfNeeded(keeping newest: String) {
         guard spaceCells.count > cellCacheLimit else { return }
         let activeSpaces = Set(protectedSessionKeys().compactMap { sessionIndex[$0]?.spaceKey })
@@ -10205,6 +10253,7 @@ extension AppModel {
         trimCellDictionary(&spaceCells, uses: &spaceCellUse, limit: 0, protected: { activeSpaces.contains($0) }, isLive: { _ in false })
         trimCellDictionary(&childFoldCells, uses: &childFoldCellUse, limit: 0, protected: { active.contains($0) }, isLive: { sessionIndex[$0] != nil })
         trimCellDictionary(&interactionCells, uses: &interactionCellUse, limit: 0, protected: { active.contains($0) }, isLive: { sessionIndex[$0] != nil })
+        trimCellDictionary(&codexThreadCells, uses: &codexThreadCellUse, limit: 0, protected: { active.contains($0.waitingSession) }, isLive: { sessionIndex[$0.waitingSession] != nil })
         liveRetryCells = liveRetryCells.filter { active.contains($0.key) }
         liveCompactionCells = liveCompactionCells.filter { active.contains($0.key) }
     }
@@ -10222,6 +10271,8 @@ extension AppModel {
         childFoldCellUse = childFoldCellUse.filter { !gone.contains($0.key.group) }
         interactionCells = interactionCells.filter { !gone.contains($0.key.group) }
         interactionCellUse = interactionCellUse.filter { !gone.contains($0.key.group) }
+        codexThreadCells = codexThreadCells.filter { !gone.contains($0.key.waitingSession.group) }
+        codexThreadCellUse = codexThreadCellUse.filter { !gone.contains($0.key.waitingSession.group) }
         liveRetryCells = liveRetryCells.filter { !gone.contains($0.key.group) }
         liveCompactionCells = liveCompactionCells.filter { !gone.contains($0.key.group) }
         let liveSpaces = Set(sessionIndex.values.compactMap(\.spaceKey))
@@ -10245,6 +10296,8 @@ extension AppModel {
         interactionCells.removeAll()
         interactionCellUse.removeAll()
         interactionsBySession.removeAll()
+        codexThreadCells.removeAll()
+        codexThreadCellUse.removeAll()
         liveRetryCells.removeAll()
         liveCompactionCells.removeAll()
     }
@@ -10281,6 +10334,17 @@ extension AppModel {
 @Observable final class SessionCell {
     var value: Session?
     init(_ value: Session?) { self.value = value }
+}
+
+private struct CodexWaitingKey: Hashable {
+    var waitingSession: SessionKey
+    var paneID: String
+}
+
+/// One Codex waiting session's replacement live thread, observed on its own (`AppModel.codexThread(replacing:paneID:)`).
+@Observable final class CodexThreadCell {
+    var value: SessionKey?
+    init(_ value: SessionKey?) { self.value = value }
 }
 
 /// The hub's receipts for the sends this app waits on (`SendReceipts`; docs/protocol/protocol.md "Message feedback

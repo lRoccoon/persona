@@ -72,7 +72,7 @@ func (b *Book) BeginFiling(it *record.InboxItem, now time.Time, why string) *Fil
 	if pending := b.filing[it.ID]; pending != nil && b.holdsFiling(pending) {
 		w.previousWrite = pending
 	} else {
-		b.ObserveCardFiling(it)
+		b.observeCardFiling(it)
 	}
 	return w
 }
@@ -288,7 +288,7 @@ func (b *Book) SaveFilings(ctx context.Context, ws []*Filing) map[string]bool {
 	})
 	for _, it := range tell {
 		go func() {
-			b.LockAfterClosure(it)
+			b.lockAfterClosure(it)
 			b.mu.Unlock()
 			b.after.Deliver(context.WithoutCancel(ctx), it)
 		}()
@@ -341,8 +341,8 @@ func (b *Book) CloseHandling(it *record.InboxItem, why string, now time.Time) bo
 	return true
 }
 
-// LockAfterClosure takes b.mu once no write that ends the item's conversation is under way.
-func (b *Book) LockAfterClosure(it *record.InboxItem) {
+// lockAfterClosure takes b.mu once no write that ends the item's conversation is under way.
+func (b *Book) lockAfterClosure(it *record.InboxItem) {
 	b.mu.Lock()
 	// A failed filing or merge still owns the conversation. Wait without the book lock.
 	for b.items[it.ID] == it {

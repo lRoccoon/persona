@@ -34,10 +34,10 @@ func TestCodexPaneTitleAlreadyClaimedDoesNotKeepStaleThread(t *testing.T) {
 	resumedPane := host.Agent{Agent: "codex", PaneID: "w4:p2", TabID: "w4:t2", Cwd: cwd, ForegroundCwd: cwd,
 		Title: "Already open | repo", AgentStatus: proto.StatusIdle, AgentSession: &host.AgentSession{Kind: "id", Value: reported}}
 	n.setAgents([]host.Agent{openPane, resumedPane})
-	if a, ok := n.panes.AgentOK(reported); ok {
-		t.Fatalf("pane whose title names another pane's thread stayed on reported thread %s: %+v; all agents: %+v", reported, a, n.panes.AgentsSnapshot())
+	if a, ok := n.panes.View().AgentOK(reported); ok {
+		t.Fatalf("pane whose title names another pane's thread stayed on reported thread %s: %+v; all agents: %+v", reported, a, n.panes.View().AgentsSnapshot())
 	}
-	if a, ok := n.panes.AgentOK(claimed); !ok || a.PaneID != openPane.PaneID {
-		t.Fatalf("the titled thread lost its original pane: %+v", n.panes.AgentsSnapshot())
+	if a, ok := n.panes.View().AgentOK(claimed); !ok || a.PaneID != openPane.PaneID {
+		t.Fatalf("the titled thread lost its original pane: %+v", n.panes.View().AgentsSnapshot())
 	}
 }

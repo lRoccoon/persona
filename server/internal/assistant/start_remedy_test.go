@@ -21,13 +21,9 @@ import (
 func TestAStartWhoseTabIsKeptIsRemediedFirst(t *testing.T) {
 	s, f := newQuietService(t)
 	todo, p := remedyingTask(t, s, f, keptRefusal(proto.CodeShellWaiting))
-	if todo.DoneAt != nil || todo.StartError != "" {
-		t.Fatalf("failed at once: %+v", todo)
-	}
+	failSupervisionIf(t, todo.DoneAt != nil || todo.StartError != "", "failed at once: %+v", todo)
 	r := remedyState(t, s, p.ID)
-	if r == nil || r.State != remedying || r.Pane != "w1:p2" || r.Machine != "box" || r.Code != proto.CodeShellWaiting || r.Attempt != 0 {
-		t.Fatalf("start %+v", r)
-	}
+	failSupervisionIf(t, r == nil || r.State != remedying || r.Pane != "w1:p2" || r.Machine != "box" || r.Code != proto.CodeShellWaiting || r.Attempt != 0, "start %+v", r)
 	waitFor(t, "the supervision message", func() bool { return len(f.notices()) == 1 })
 	n := f.notices()[0]
 	for _, want := range []string{"Agent 没开起来，它的启动标签在电脑上保留到", "停在一个提问上「[oh-my-zsh] Would you like to update? [Y/n]」",
@@ -68,9 +64,7 @@ func TestRemedyToolsAnswerAndRetryInTheSameTab(t *testing.T) {
 		t.Fatal("another conversation typed into the tab")
 	}
 	screen, err := s.runTool(ctx, "server", "conv1", "task_start_screen", args(map[string]any{"todo_id": todo.ID}))
-	if err != nil || !strings.Contains(screen, "Would you like to update?") {
-		t.Fatalf("screen %q, %v", screen, err)
-	}
+	failSupervisionIf(t, err != nil || !strings.Contains(screen, "Would you like to update?"), "screen %q, %v", screen, err)
 	if _, err := s.runTool(ctx, "server", "conv1", "task_start_keys", args(map[string]any{"todo_id": todo.ID, "keys": []string{"n"}})); err == nil {
 		t.Fatal("keys without a reason")
 	}
@@ -85,9 +79,7 @@ func TestRemedyToolsAnswerAndRetryInTheSameTab(t *testing.T) {
 	f.failStart = nil
 	f.mu.Unlock()
 	res, err := s.runTool(ctx, "server", "conv1", "task_retry", args(map[string]any{"todo_id": todo.ID, "reason": "提问已经跳过"}))
-	if err != nil || !strings.Contains(res, "the same tab") {
-		t.Fatalf("retry %q, %v", res, err)
-	}
+	failSupervisionIf(t, err != nil || !strings.Contains(res, "the same tab"), "retry %q, %v", res, err)
 	waitFor(t, "the start in the kept tab", func() bool {
 		return !s.tasks.starts.TaskStartOnWay(todo.ID) && len(todoNow(s, todo.ID).Agents) == 1
 	})
@@ -119,18 +111,14 @@ func TestRemedyEndsWithTheTurnThatSawIt(t *testing.T) {
 		ctx := context.Background()
 		todo, p := remedyingTask(t, s, f, keptRefusal(proto.CodeShellWaiting))
 		waitFor(t, "the supervision message", func() bool { return len(f.notices()) == 1 })
-		if !s.supervising("conv1") {
-			t.Fatal("the supervision turn is not held")
-		}
+		failSupervisionIf(t, !s.supervising("conv1"), "the supervision turn is not held")
 		if told {
 			s.promoteSupervision("conv1") // notify_user
 		}
 		pushes := len(f.pushed())
 		s.remedyTurnEnded(ctx, "conv1")
 		got := todoNow(s, todo.ID)
-		if got.DoneAt == nil || got.StartError == "" {
-			t.Fatalf("told=%v: not failed: %+v", told, got)
-		}
+		failSupervisionIf(t, got.DoneAt == nil || got.StartError == "", "told=%v: not failed: %+v", told, got)
 		if r := remedyState(t, s, p.ID); r == nil || r.State != remedyFailed || r.By != "assistant" {
 			t.Errorf("told=%v: start %+v", told, r)
 		}
@@ -154,9 +142,8 @@ func TestRemedyTurnEndLeavesARetryRunning(t *testing.T) {
 	waitFor(t, "the supervision message", func() bool { return len(f.notices()) == 1 })
 	s.tasks.starts.Claim(todo.ID)
 	s.remedyTurnEnded(context.Background(), "conv1")
-	if got := todoNow(s, todo.ID); got.DoneAt != nil {
-		t.Fatalf("given up under a retry: %+v", got)
-	}
+	got := todoNow(s, todo.ID)
+	failSupervisionIf(t, got.DoneAt != nil, "given up under a retry: %+v", got)
 }
 
 // A retry parked in the admission queue is owned by the queue loop, not given up by turn-end or tab expiry.
@@ -176,12 +163,10 @@ func TestRemedyLeavesAdmissionQueuedRetryAlive(t *testing.T) {
 	}
 	s.remedyTurnEnded(ctx, "conv1")
 	s.remedyWatch(ctx, todoNow(s, todo.ID), time.Now(), s.planHistoryOnce())
-	if got := todoNow(s, todo.ID); got.DoneAt != nil {
-		t.Fatalf("queued retry was given up: %+v", got)
-	}
-	if r := remedyState(t, s, p.ID); r == nil || r.State != remedying {
-		t.Fatalf("start state changed while queued: %+v", r)
-	}
+	got := todoNow(s, todo.ID)
+	failSupervisionIf(t, got.DoneAt != nil, "queued retry was given up: %+v", got)
+	r := remedyState(t, s, p.ID)
+	failSupervisionIf(t, r == nil || r.State != remedying, "start state changed while queued: %+v", r)
 }
 
 // The kept tab expires with nobody remedying it (no supervision turn came, or the hub restarted): the supervisor's
@@ -190,13 +175,10 @@ func TestRemedyExpiresWithItsTab(t *testing.T) {
 	s, f := newQuietService(t)
 	ctx := context.Background()
 	todo, p := remedyingTask(t, s, f, keptRefusal(proto.CodeAgentStartStalled))
-	if err := s.patchPlanTask(ctx, p.ID, 0, func(pt *PlanTask) { pt.Start.Until = time.Now().Add(-time.Second) }); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.patchPlanTask(ctx, p.ID, 0, func(pt *PlanTask) { pt.Start.Until = time.Now().Add(-time.Second) }))
 	s.remedyWatch(ctx, todoNow(s, todo.ID), time.Now(), s.planHistoryOnce())
-	if got := todoNow(s, todo.ID); got.DoneAt == nil {
-		t.Fatalf("not failed: %+v", got)
-	}
+	got := todoNow(s, todo.ID)
+	failSupervisionIf(t, got.DoneAt == nil, "not failed: %+v", got)
 	if kinds := remedyHistory(t, s, todo.ID); !slices.Contains(kinds, feedStartRemedy+"/gave_up/hub") || !slices.Contains(kinds, feedNotice) {
 		t.Errorf("history %v", kinds)
 	}
@@ -207,9 +189,7 @@ func TestRemedyRetriesAreCapped(t *testing.T) {
 	s, f := newQuietService(t)
 	ctx := context.Background()
 	todo, p := remedyingTask(t, s, f, keptRefusal(proto.CodeShellWaiting))
-	if err := s.patchPlanTask(ctx, p.ID, 0, func(pt *PlanTask) { pt.Start.Attempt = startRemedyRetries }); err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, s.patchPlanTask(ctx, p.ID, 0, func(pt *PlanTask) { pt.Start.Attempt = startRemedyRetries }))
 	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "reason": "再试一次"})
 	if _, err := s.runTool(ctx, "server", "conv1", "task_retry", raw); err == nil || !strings.Contains(err.Error(), "3 times") {
 		t.Fatalf("a fourth retry: %v", err)
@@ -285,16 +265,13 @@ func TestRemedyIsNotEndedByAnotherConversationsTurn(t *testing.T) {
 	waitFor(t, "the supervision message", func() bool { return len(f.notices()) == 1 })
 	s.holdPushes(ctx, "s900") // a supervision message went into another conversation after the failure was told
 	s.remedyTurnEnded(ctx, "s900")
-	if got := todoNow(s, todo.ID); got.DoneAt != nil {
-		t.Fatalf("given up by a turn that never saw the failure: %+v", got)
-	}
-	if r := remedyState(t, s, p.ID); r == nil || r.State != remedying {
-		t.Fatalf("start %+v", r)
-	}
+	got := todoNow(s, todo.ID)
+	failSupervisionIf(t, got.DoneAt != nil, "given up by a turn that never saw the failure: %+v", got)
+	r := remedyState(t, s, p.ID)
+	failSupervisionIf(t, r == nil || r.State != remedying, "start %+v", r)
 	s.remedyTurnEnded(ctx, "conv1")
-	if got := todoNow(s, todo.ID); got.DoneAt == nil || got.StartError == "" {
-		t.Fatalf("not ended by the turn that saw it: %+v", got)
-	}
+	got = todoNow(s, todo.ID)
+	failSupervisionIf(t, got.DoneAt == nil || got.StartError == "", "not ended by the turn that saw it: %+v", got)
 }
 
 // A supervised task whose agent stopped on a dialog the computer did not know, and whose start cannot be remedied (no
@@ -339,9 +316,7 @@ func startSideTask(t *testing.T, s *Service) Todo {
 	t.Helper()
 	ctx := t.Context()
 	result := s.Tool(ctx, ToolCall{MachineID: "server", SessionID: "side1", Name: "task_plan", Arguments: planArgs(true)})
-	if result.IsError {
-		t.Fatalf("side conversation could not dispatch: %s", toolText(result))
-	}
+	failSupervisionIf(t, result.IsError, "side conversation could not dispatch: %s", toolText(result))
 	waitFor(t, "the side task and its supervisor", func() bool {
 		return onlyTodo(s).Supervision != nil
 	})
@@ -356,26 +331,20 @@ func startSideTask(t *testing.T, s *Service) Todo {
 func sideRemedyTool(t *testing.T, s *Service, self, name, id string) proto.ToolResult {
 	t.Helper()
 	args, err := json.Marshal(map[string]any{"todo_id": id, "keys": []string{"n"}, "reason": "Continue startup"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireSupervisionOK(t, err)
 	return s.Tool(t.Context(), ToolCall{MachineID: "server", SessionID: self, Name: name, Arguments: args})
 }
 
 func checkRemedyRefused(t *testing.T, s *Service, self, name, id, want string) {
 	t.Helper()
 	result := sideRemedyTool(t, s, self, name, id)
-	if !result.IsError || !strings.Contains(toolText(result), want) {
-		t.Fatalf("%s calling %s = %q, want refusal directing it to %s", self, name, toolText(result), want)
-	}
+	failSupervisionIf(t, !result.IsError || !strings.Contains(toolText(result), want), "%s calling %s = %q, want refusal directing it to %s", self, name, toolText(result), want)
 }
 
 func checkTaskRetried(t *testing.T, s *Service, self, id, tab string) {
 	t.Helper()
 	result := sideRemedyTool(t, s, self, "task_retry", id)
-	if result.IsError || !strings.Contains(toolText(result), tab) {
-		t.Fatalf("%s retry = %q, want a retry in %s", self, toolText(result), tab)
-	}
+	failSupervisionIf(t, result.IsError || !strings.Contains(toolText(result), tab), "%s retry = %q, want a retry in %s", self, toolText(result), tab)
 	waitFor(t, "the retried Agent on the same task", func() bool {
 		cur := todoNow(s, id)
 		return cur.DoneAt == nil && cur.StartError == "" && len(cur.Agents) == 1
@@ -405,12 +374,10 @@ func TestSideSupervisorRemediesItsOwnStart(t *testing.T) {
 	for _, name := range []string{"task_start_screen", "task_start_keys", "task_retry"} {
 		checkRemedyRefused(t, s, "side2", name, task.ID, "task's current supervising conversation")
 	}
-	if result := sideRemedyTool(t, s, "side1", "task_start_screen", task.ID); result.IsError || !strings.Contains(toolText(result), "Would you like to update?") {
-		t.Fatalf("supervisor's screen = %q", toolText(result))
-	}
-	if result := sideRemedyTool(t, s, "side1", "task_start_keys", task.ID); result.IsError || typed != 1 {
-		t.Fatalf("supervisor's keys = %q, sent %d times", toolText(result), typed)
-	}
+	result := sideRemedyTool(t, s, "side1", "task_start_screen", task.ID)
+	failSupervisionIf(t, result.IsError || !strings.Contains(toolText(result), "Would you like to update?"), "supervisor's screen = %q", toolText(result))
+	result = sideRemedyTool(t, s, "side1", "task_start_keys", task.ID)
+	failSupervisionIf(t, result.IsError || typed != 1, "supervisor's keys = %q, sent %d times", toolText(result), typed)
 	f.setFailStart(nil)
 	checkTaskRetried(t, s, "side1", task.ID, "the same tab")
 }
@@ -438,16 +405,13 @@ func TestSideSupervisorRetriesItsFailedStart(t *testing.T) {
 	d.setSessions("server", conversations)
 	busyOverloaded(d)
 	plan, task := queuedStartFor(t, s, "busy", "side1", "plan")
-	if plan.Tasks[0].Queue == nil || supervisorOf(task) != "side1" {
-		t.Fatalf("expected admission to queue a task supervised by side1")
-	}
+	failSupervisionIf(t, plan.Tasks[0].Queue == nil || supervisorOf(task) != "side1", "expected admission to queue a task supervised by side1")
 	timeOutQueue(t, s, plan.ID)
 	waitFor(t, "the timed-out start told to its supervising conversation", func() bool {
 		return len(supervisionTo(f, "side1", sigFailed)) == 1
 	})
-	if cur := todoNow(s, task.ID); !cur.failedStart() || len(cur.Agents) != 0 {
-		t.Fatalf("expected a failed start with no Agent, got %+v", cur)
-	}
+	cur := todoNow(s, task.ID)
+	failSupervisionIf(t, !cur.failedStart() || len(cur.Agents) != 0, "expected a failed start with no Agent, got %+v", cur)
 
 	checkRemedyRefused(t, s, "side2", "task_retry", task.ID, "task's current supervising conversation")
 	busyHealthy(d)
@@ -469,9 +433,8 @@ func TestMainRetriesAnotherConversationsTask(t *testing.T) {
 				if _, err := s.archive().Set(t.Context(), "server", "side1", true, titleByUser); err != nil {
 					t.Fatal(err)
 				}
-				if got := supervisorOf(todoNow(s, task.ID)); got != "conv1" {
-					t.Fatalf("failed start handed to %q, want conv1", got)
-				}
+				got := supervisorOf(todoNow(s, task.ID))
+				failSupervisionIf(t, got != "conv1", "failed start handed to %q, want conv1", got)
 				checkRemedyRefused(t, s, "side1", "task_retry", task.ID, "Ask the main conversation")
 			}
 			f.setFailStart(nil)
@@ -490,9 +453,8 @@ func TestFormerSideSupervisorCannotRemedy(t *testing.T) {
 	if _, err := s.archive().Set(t.Context(), "server", "side1", true, titleByUser); err != nil {
 		t.Fatal(err)
 	}
-	if got := supervisorOf(todoNow(s, task.ID)); got != "conv1" {
-		t.Fatalf("kept start handed to %q, want conv1", got)
-	}
+	got := supervisorOf(todoNow(s, task.ID))
+	failSupervisionIf(t, got != "conv1", "kept start handed to %q, want conv1", got)
 	for _, name := range []string{"task_start_screen", "task_start_keys", "task_retry"} {
 		checkRemedyRefused(t, s, "side1", name, task.ID, "Ask the main conversation")
 	}

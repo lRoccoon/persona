@@ -677,6 +677,64 @@ nonisolated extension Fold {
 }
 
 /// Transcript items and live state of one session, shared by every view showing it.
+/// Pre-derived latest computer tool invocation from `ChatStore`'s async `blocks` pipeline so view bodies never scan
+/// `store.items` (P4/P5, #48751).
+nonisolated struct ChatComputerCall: Hashable, Sendable {
+    var toolName: String
+    var toolInput: JSONValue
+    var toolUseID: String
+    var running: Bool
+    /// Deterministic timestamp from the transcript (`result.ts ?? use.ts`); `nil` when neither carries a timestamp so
+    /// equality stays stable across rebuilds.
+    var at: Date?
+
+    static func isCuaTool(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasPrefix("mcp__cua") || lower.contains("cua-driver") || lower.contains("cua_driver")
+    }
+
+    static func isComputerTool(_ name: String) -> Bool {
+        let base = HubNaming.baseToolName(name)
+        return base == "computer_run" || base == "computer_state" || isCuaTool(name)
+    }
+
+    static func latest(in items: [Item], window: Int = 300) -> ChatComputerCall? {
+        var resultAt: [String: Date] = [:]
+        for item in items.suffix(window).reversed() {
+            if item.kind == .toolResult, let id = item.toolUseID {
+                resultAt[id] = item.ts ?? .distantPast
+            }
+            guard item.kind == .toolUse, let name = item.toolName, isComputerTool(name), let id = item.toolUseID else { continue }
+            let done = resultAt[id]
+            return ChatComputerCall(
+                toolName: name,
+                toolInput: item.toolInput ?? .object([:]),
+                toolUseID: id,
+                running: done == nil,
+                at: done ?? item.ts
+            )
+        }
+        return nil
+    }
+}
+
+/// Derived read-only transcript metadata published alongside `blocks` in `ChatStore`'s async rebuild pipeline.
+nonisolated struct ChatStoreDerived: Equatable, Sendable {
+    var latestComputerCall: ChatComputerCall? = nil
+    var workflowFoldIndex: WorkflowFoldIndex = .empty
+    var latestPlanSource: ChatPlan.Latest = .transcript(nil)
+
+    static let empty = ChatStoreDerived()
+
+    static func build(_ items: [Item]) -> ChatStoreDerived {
+        ChatStoreDerived(
+            latestComputerCall: ChatComputerCall.latest(in: items),
+            workflowFoldIndex: WorkflowFoldIndex.build(items),
+            latestPlanSource: ChatPlan.newest(in: items)
+        )
+    }
+}
+
 @Observable
 final class ChatStore {
     let key: SessionKey
@@ -693,6 +751,16 @@ final class ChatStore {
     private(set) var images: [ImagePayload] = []
     /// Background tasks and their calls (`TaskIndex`), rebuilt with `blocks`.
     private(set) var tasks = TaskIndex()
+    /// Latest computer tool call in the trailing window, derived in `blocks` pipeline so `ChatView.body` never scans `items`.
+    private(set) var latestComputerCall: ChatComputerCall?
+    /// Fold items and present tool-use IDs, derived incrementally in `blocks` pipeline for workflow-call unfolding.
+    private(set) var workflowFoldIndex = WorkflowFoldIndex.empty
+    /// Newest plan source, derived incrementally in `blocks` pipeline so `ChatView.latestPlan` never scans `items` or mutates scratch.
+    private(set) var latestPlanSource: ChatPlan.Latest = .transcript(nil)
+    /// Resolved newest plan (`latestPlanSource` combined with synced `sessionChecklist`), derived once per change
+    /// so `ChatView.body` never re-maps checklist items during streaming or scroll-driven redraws (#48751).
+    private(set) var latestPlan: ChatPlan?
+    @ObservationIgnored private var sessionChecklist: SessionChecklist?
     /// Bumped when the items start over (another history, or the latest page replacing what was here): a frozen view
     /// of the old items (`ChatView.Frozen`) means nothing any more.
     private(set) var resets = 0
@@ -1044,6 +1112,7 @@ final class ChatStore {
             blocks = prewarmed.blocks
             blocksWindow = makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
             tasks = prewarmed.tasks
+            applyDerived(prewarmed.derived)
             syncPromptMarkers()
             version += 1
         } else if let tail = ChatCache.loadTail(key, in: cacheFolder) {
@@ -1102,6 +1171,7 @@ final class ChatStore {
         blocks = ChatBlock.build(rows)
         blocksWindow = makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
         tasks = TaskIndex.build(items)
+        applyDerived(ChatStoreDerived.build(items))
         syncPromptMarkers()
         version += 1
     }
@@ -1233,6 +1303,7 @@ final class ChatStore {
         blocks = ChatBlock.build(rows)
         blocksWindow = makeBlocksWindow(items: items, hasMore: hasMore, loadedOnce: loadedOnce, anchored: anchored, partial: partial)
         tasks = TaskIndex.build(items)
+        applyDerived(ChatStoreDerived.build(items))
         syncPromptMarkers()
         version += 1
     }
@@ -1340,6 +1411,7 @@ final class ChatStore {
         blocksWindow = BlocksWindowSnapshot()
         images = []
         tasks = TaskIndex()
+        applyDerived(.empty)
         dropLive()
         sendFeedback = nil
         cacheSaver.cancel()
@@ -2111,52 +2183,136 @@ final class ChatStore {
 
     @ObservationIgnored private var settled: SettledRows?
 
-    /// The rows and blocks of everything before the last exchange, reused while items only grow at the end (a live
-    /// session): rebuilding all of them on every event took 30 ms at 1000 exchanges.
+    /// The rows, blocks, and incremental derivations of everything before the last exchange, reused while items only
+    /// grow at the end (a live session): rebuilding all of them on every event took 30 ms at 1000 exchanges.
     nonisolated struct SettledRows: Sendable {
         var count: Int
         var firstID: String
         var lastID: String
         var rows: [ChatRow]
         var blocks: [ChatBlock]
+        var folds: [Item] = []
+        var toolUseIDs: Set<String> = []
+        var planSource: ChatPlan.Latest = .transcript(nil)
+    }
+
+    nonisolated struct RebuildOutput: Sendable {
+        var rows: [ChatRow]
+        var blocks: [ChatBlock]
+        var settled: SettledRows?
+        var derived: ChatStoreDerived
     }
 
     /// `buildRows` + `ChatBlock.build`, redoing only what comes after `settled` when that still holds. An exchange
     /// starts at a prompt and nothing before it changes when items are appended — unless a tool result (or a tool's
     /// image) arrives for a call before it; then everything is built again.
     nonisolated static func rebuild(_ items: [Item], settled: SettledRows?) -> (rows: [ChatRow], blocks: [ChatBlock], settled: SettledRows?) {
+        let out = rebuildWithDerived(items, settled: settled)
+        return (out.rows, out.blocks, out.settled)
+    }
+
+    /// Rebuilds rows, blocks, and derived transcript metadata (`latestComputerCall`, `workflowFoldIndex`,
+    /// `latestPlanSource`) incrementally from `settled` whenever items only grow at the end.
+    nonisolated static func rebuildWithDerived(_ items: [Item], settled: SettledRows?) -> RebuildOutput {
         // Before the cut at the last message: a picture sent with it comes first in its line, and went to the rows
         // before it, already built (`picturesAfterTheirText`). `buildRows` orders each part again, which changes nothing.
-        let items = picturesAfterTheirText(items)
-        func full() -> (rows: [ChatRow], blocks: [ChatBlock], settled: SettledRows?) {
-            let rows = buildRows(items)
-            return (rows, ChatBlock.build(rows, ended: ChatBlock.inputsAfterTurnEnd(items)), nil)
+        let ordered = picturesAfterTheirText(items)
+        let latestComputerCall = ChatComputerCall.latest(in: items)
+        func full() -> RebuildOutput {
+            let rows = buildRows(ordered)
+            let derived = ChatStoreDerived(
+                latestComputerCall: latestComputerCall,
+                workflowFoldIndex: WorkflowFoldIndex.build(items),
+                latestPlanSource: ChatPlan.newest(in: items)
+            )
+            return RebuildOutput(rows: rows, blocks: ChatBlock.build(rows, ended: ChatBlock.inputsAfterTurnEnd(ordered)), settled: nil, derived: derived)
         }
         // Only the owner's own prompt surely opens a block: an automated input may continue the turn before it (#38608).
-        guard var cut = items.lastIndex(where: {
+        guard var cut = ordered.lastIndex(where: {
             $0.role == "user" && $0.kind == .text && $0.queued != true && !ChatBlock.isAutomatedInput($0)
         }) else { return full() }
         // Several text blocks and images from one input must stay on the same side of the incremental cut.
-        while cut > 0, items[cut - 1].isUserInput, items[cut - 1].entry == items[cut].entry { cut -= 1 }
-        guard cut > 0, standsAlone(items[cut...]) else { return full() }
+        while cut > 0, ordered[cut - 1].isUserInput, ordered[cut - 1].entry == ordered[cut].entry { cut -= 1 }
+        guard cut > 0, standsAlone(ordered[cut...]) else { return full() }
         var base = settled
         // Still the same items up to it: an older page or a sorted-in item moves them.
-        if let b = base, !(b.count <= cut && items.first?.id == b.firstID && items[b.count - 1].id == b.lastID && standsAlone(items[b.count...])) {
+        if let b = base, !(b.count <= cut && ordered.first?.id == b.firstID && ordered[b.count - 1].id == b.lastID && standsAlone(ordered[b.count...])) {
             base = nil
         }
         var rows = base?.rows ?? []
         var blocks = base?.blocks ?? []
+        var settledFolds = base?.folds ?? []
+        var settledToolUseIDs = base?.toolUseIDs ?? []
+        var settledPlanSource = base?.planSource ?? .transcript(nil)
         let start = base?.count ?? 0
         if start < cut {
-            let slice = Array(items[start..<cut])
-            let more = buildRows(slice)
+            let slice = ordered[start..<cut]
+            let more = buildRows(Array(slice))
             rows += more
-            blocks += ChatBlock.build(more, ended: ChatBlock.inputsAfterTurnEnd(slice))
+            blocks += ChatBlock.build(more, ended: ChatBlock.inputsAfterTurnEnd(Array(slice)))
+            for it in slice {
+                if it.kind == .fold, it.fold != nil { settledFolds.append(it) }
+                else if it.kind == .toolUse, let id = it.toolUseID { settledToolUseIDs.insert(id) }
+            }
+            if let slicePlan = ChatPlan.newestIfPresent(in: slice) {
+                settledPlanSource = slicePlan
+            }
         }
-        let next = SettledRows(count: cut, firstID: items[0].id, lastID: items[cut - 1].id, rows: rows, blocks: blocks)
-        let slice = Array(items[cut...])
-        let tail = buildRows(slice)
-        return (rows + tail, blocks + ChatBlock.build(tail, ended: ChatBlock.inputsAfterTurnEnd(slice)), next)
+        let next = SettledRows(
+            count: cut,
+            firstID: ordered[0].id,
+            lastID: ordered[cut - 1].id,
+            rows: rows,
+            blocks: blocks,
+            folds: settledFolds,
+            toolUseIDs: settledToolUseIDs,
+            planSource: settledPlanSource
+        )
+        let tailSlice = ordered[cut...]
+        let tailArray = Array(tailSlice)
+        let tail = buildRows(tailArray)
+        var allFolds = settledFolds
+        var allToolUseIDs = settledToolUseIDs
+        for it in tailSlice {
+            if it.kind == .fold, it.fold != nil { allFolds.append(it) }
+            else if it.kind == .toolUse, let id = it.toolUseID { allToolUseIDs.insert(id) }
+        }
+        let latestPlanSource = ChatPlan.newestIfPresent(in: tailSlice) ?? settledPlanSource
+        let derived = ChatStoreDerived(
+            latestComputerCall: latestComputerCall,
+            workflowFoldIndex: WorkflowFoldIndex.make(folds: allFolds, presentToolUseIDs: allToolUseIDs),
+            latestPlanSource: latestPlanSource
+        )
+        return RebuildOutput(
+            rows: rows + tail,
+            blocks: blocks + ChatBlock.build(tail, ended: ChatBlock.inputsAfterTurnEnd(tailArray)),
+            settled: next,
+            derived: derived
+        )
+    }
+
+    /// Syncs the session's checklist for older-node `.session` plan sources so `latestPlan` is resolved once per
+    /// checklist change rather than on every `ChatView.body` redraw (#48751).
+    func syncSessionChecklist(_ checklist: SessionChecklist?) {
+        guard sessionChecklist != checklist else { return }
+        sessionChecklist = checklist
+        if case .session = latestPlanSource {
+            updateLatestPlan()
+        }
+    }
+
+    private func updateLatestPlan() {
+        let resolved = latestPlanSource.resolve(sessionChecklist)
+        if resolved != latestPlan { latestPlan = resolved }
+    }
+
+    private func applyDerived(_ derived: ChatStoreDerived) {
+        if derived.latestComputerCall != latestComputerCall { latestComputerCall = derived.latestComputerCall }
+        if derived.workflowFoldIndex != workflowFoldIndex { workflowFoldIndex = derived.workflowFoldIndex }
+        if derived.latestPlanSource != latestPlanSource {
+            latestPlanSource = derived.latestPlanSource
+            updateLatestPlan()
+        }
     }
 
     /// Every tool result and tool image in the slice belongs to a call in it.
@@ -2368,7 +2524,7 @@ final class ChatStore {
                 let items = self.items, settled = self.settled
                 let (built, images, tasks) = await Task.detached(priority: .userInitiated) {
                     // The viewer pages through the pictures drawn: not those of a withdrawn message (#24231).
-                    (ChatStore.rebuild(items, settled: settled), items.compactMap { $0.isWithdrawn ? nil : $0.image }, TaskIndex.build(items))
+                    (ChatStore.rebuildWithDerived(items, settled: settled), items.compactMap { $0.isWithdrawn ? nil : $0.image }, TaskIndex.build(items))
                 }.value
                 guard revision == self.rebuildRevision else { continue }
                 self.rows = built.rows
@@ -2394,6 +2550,7 @@ final class ChatStore {
                 self.settled = built.settled
                 if images.map(\.identity) != self.images.map(\.identity) { self.images = images }
                 if tasks != self.tasks { self.tasks = tasks }
+                self.applyDerived(built.derived)
                 self.version += 1
                 self.rebuildScheduled = false
                 return
@@ -3643,6 +3800,29 @@ nonisolated final class ChatPrewarmCache: Sendable {
         let rows: [ChatRow]
         let blocks: [ChatBlock]
         let tasks: TaskIndex
+        let derived: ChatStoreDerived
+
+        init(
+            items: [Item],
+            hasMore: Bool,
+            history: String?,
+            covered: Int,
+            clearFloorSeq: Int?,
+            rows: [ChatRow],
+            blocks: [ChatBlock],
+            tasks: TaskIndex,
+            derived: ChatStoreDerived = .empty
+        ) {
+            self.items = items
+            self.hasMore = hasMore
+            self.history = history
+            self.covered = covered
+            self.clearFloorSeq = clearFloorSeq
+            self.rows = rows
+            self.blocks = blocks
+            self.tasks = tasks
+            self.derived = derived
+        }
     }
 
     private struct CacheKey: Hashable, Sendable {
@@ -3744,6 +3924,7 @@ nonisolated final class ChatPrewarmCache: Sendable {
                 let rows = ChatStore.buildRows(items)
                 let blocks = ChatBlock.build(rows)
                 let tasks = TaskIndex.build(items)
+                let derived = ChatStoreDerived.build(items)
                 let prewarmed = Prewarmed(
                     items: items,
                     hasMore: loaded.hasMore,
@@ -3752,7 +3933,8 @@ nonisolated final class ChatPrewarmCache: Sendable {
                     clearFloorSeq: loaded.clearFloorSeq,
                     rows: rows,
                     blocks: blocks,
-                    tasks: tasks
+                    tasks: tasks,
+                    derived: derived
                 )
                 self.store(prewarmed, for: key, in: root, expectedGeneration: startGen)
             }

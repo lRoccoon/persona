@@ -1,4 +1,4 @@
-Save a mail_read attachment locally under attachments/mail (25 MB max). Returns a unique path. Leaves read status unchanged.{{template "shared/mcp_language" .}}
+Save mail_read attachment under attachments/mail (25 MB max); returns unique path, keeps read status.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -19,7 +19,7 @@ Save a mail_read attachment locally under attachments/mail (25 MB max). Returns 
     },
     "dir": {
       "type": "string",
-      "description": "Relative subfolder without .. or hidden folders"
+      "description": "Relative subfolder (no .. or hidden dirs)"
     }
   },
   "required": [

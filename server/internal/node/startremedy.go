@@ -43,15 +43,8 @@ func (n *Node) keptTabFreeLocked(pane string, k keptStart) bool {
 	if !time.Now().Before(k.until) {
 		return false
 	}
-	if n.panes.Session(pane) != "" {
-		return false
-	}
-	for _, a := range n.panes.Agents() {
-		if a.PaneID == pane {
-			return false
-		}
-	}
-	return true
+	v := n.panes.View()
+	return v.Session(pane) == "" && !v.AgentIn(pane)
 }
 
 // errStartTabGone refuses typing into, or starting in, a pane that is not a failed start's kept tab (any more): it

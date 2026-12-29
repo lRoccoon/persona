@@ -185,3 +185,44 @@ func TestRefusesInvalidScopeParams(t *testing.T) {
 		t.Fatalf("oversized secrets.put = %#v, want invalid_params", err)
 	}
 }
+
+func TestRefusesNodesCallCases(t *testing.T) {
+	withNode := &wire.Manifest{
+		ID:   "demo",
+		Node: &wire.NodeRuntime{Command: json.RawMessage(`{"linux-amd64":"bin/demo"}`), Machines: "machines"},
+	}
+	builtinNode := &wire.Manifest{
+		ID:   "demo",
+		Node: &wire.NodeRuntime{Command: json.RawMessage(`"builtin"`), Machines: "machines"},
+	}
+	withoutNode := &wire.Manifest{ID: "demo"}
+
+	for _, tc := range []struct {
+		name     string
+		manifest *wire.Manifest
+		params   string
+		wantCode string
+	}{
+		{"nil manifest allows", nil, `{"machine":"m1","method":"op.status"}`, ""},
+		{"valid with packaged node", withNode, `{"machine":"m1","method":"op.status"}`, ""},
+		{"missing node section", withoutNode, `{"machine":"m1","method":"op.status"}`, wire.ErrorCodePermissionDenied},
+		{"builtin node section", builtinNode, `{"machine":"m1","method":"op.status"}`, wire.ErrorCodePermissionDenied},
+		{"missing machine", withNode, `{"method":"op.status"}`, wire.ErrorCodeUnsupported},
+		{"missing method", withNode, `{"machine":"m1"}`, wire.ErrorCodeUnsupported},
+		{"malformed json", withNode, `{bad`, wire.ErrorCodeUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := refuses(tc.manifest, nil, "nodes.call", json.RawMessage(tc.params))
+			if tc.wantCode == "" {
+				if err != nil {
+					t.Fatalf("refuses = %v, want nil", err)
+				}
+				return
+			}
+			var wireErr *ext.Error
+			if !errors.As(err, &wireErr) || wireErr.Code != tc.wantCode {
+				t.Fatalf("refuses = %v, want code %q", err, tc.wantCode)
+			}
+		})
+	}
+}

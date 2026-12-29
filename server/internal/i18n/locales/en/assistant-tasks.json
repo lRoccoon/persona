@@ -146,6 +146,7 @@
   "adopt_failed": "Could not take it under supervision: {reason}",
   "interrupt_summary": "Stop {agent} · {machine}",
   "resume_note": "Resumed {agent} · {machine} (same session, with its context): {why}",
+  "start_owner_terminal": "“{title}” is waiting in its original terminal. Handle the prompt on your computer, then ask me here to retry “{title}” before {until}. I won’t choose an answer for you.",
   "start_remedy_notice": "Didn’t start: “{title}”. {reason}",
   "admission_no_metrics": "This computer has not reported resource metrics.",
   "admission_stale": "This computer's resource metrics are stale.",

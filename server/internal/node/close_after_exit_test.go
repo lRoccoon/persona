@@ -88,7 +88,7 @@ func TestExplicitCloseAfterExitRefusesUnsafeTarget(t *testing.T) {
 			case "bound session":
 				n.bindPane("w1:p1", sidB)
 			case "node agent":
-				seedLiveAgentLocked(n, sidB, host.Agent{PaneID: "w1:p1", Agent: "claude"})
+				seedLiveAgent(n, sidB, host.Agent{PaneID: "w1:p1", Agent: "claude"})
 			case "moved directory":
 				p["cwd"] = filepath.Dir(cwd)
 			case "unknown directory":
@@ -139,9 +139,7 @@ func TestExplicitCloseAfterExitRechecksTarget(t *testing.T) {
 				case "session moved":
 					n.bindPane("w1:p2", sidA)
 				case "session restarted":
-					n.mu.Lock()
-					seedLiveAgentLocked(n, sidA, host.Agent{PaneID: "w1:p2", Agent: "claude"})
-					n.mu.Unlock()
+					seedLiveAgent(n, sidA, host.Agent{PaneID: "w1:p2", Agent: "claude"})
 				case "agent appeared":
 					p["agent"] = "claude"
 				case "moved tab":
@@ -183,7 +181,7 @@ func TestExplicitCloseAfterExitAlreadyGoneAndCloseFailure(t *testing.T) {
 		if _, err := request(t, n, "session.close", map[string]any{"session_id": sidA}); err != nil {
 			t.Fatal(err)
 		}
-		if n.readonlyReports.Has(tok) {
+		if n.readonlyReports.Get().Has(tok) {
 			t.Fatal("confirmed close kept its reporting grant")
 		}
 		closesNothing(t, f)
@@ -206,7 +204,7 @@ func TestExplicitCloseAfterExitAlreadyGoneAndCloseFailure(t *testing.T) {
 		if _, err := request(t, n, "session.close", map[string]any{"session_id": sidA}); err == nil || !strings.Contains(err.Error(), "fixture close failed") {
 			t.Fatalf("lost close error: %v", err)
 		}
-		if !n.readonlyReports.Has(tok) {
+		if !n.readonlyReports.Get().Has(tok) {
 			t.Fatal("a failed close revoked its reporting grant")
 		}
 		if calls := f.trace("pane.close", "tab.close"); len(calls) != 1 {
@@ -226,7 +224,7 @@ func TestExplicitCloseAfterExitAlreadyGoneAndCloseFailure(t *testing.T) {
 	t.Run("legacy state without a terminal stays idempotent", func(t *testing.T) {
 		n, f, _ := closeAfterExitFixture(t)
 		n.state.put(sidA, sessionState{Launcher: "claude"})
-		n.hostBook.RemoveHosts([]string{host.Herdr})
+		n.panes.RemoveHosts(seedGrants{n.paneGrants()}, []string{host.Herdr})
 		if _, err := request(t, n, "session.close", map[string]any{"session_id": sidA}); err != nil {
 			t.Fatal(err)
 		}

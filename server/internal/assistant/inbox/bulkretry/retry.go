@@ -1,11 +1,11 @@
+// Package bulkretry answers the request to have many failed Inbox items processed again.
+//
 //persona:layer application
 package bulkretry
 
 import (
 	"context"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -29,123 +29,30 @@ type result struct {
 	Failed    []string           `json:"failed"`
 }
 
-type candidate struct {
-	id, version string
-	item        *record.InboxItem
-	mark        uint64
-	link        *record.InboxChainLink
-	blocked     bool
-}
-
-func eligible(item *record.InboxItem) bool {
-	return item.RetryableFailure() && !item.ExternallyRouted() &&
-		(item.Agent == nil || item.Agent.State != record.AgentRunning && item.Agent.State != record.AgentQueued)
-}
-
-func snapshot(book *ledger.Book, targets []inboxreconcile.BulkTarget, filter *inboxreconcile.BulkFilter,
-	limit int, visible func(*record.InboxItem) bool) []candidate {
-	var batch []candidate
-	seen := map[string]bool{}
-	book.Hold()
-	add := func(id, version string) {
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		entry := candidate{id: id, version: version}
-		item := book.Held().Items()[id]
-		if item != nil && visible(item) {
-			entry.item, entry.mark, entry.link = item, book.MarkOf(id), item.LatestAgentLink()
-		} else if filter != nil {
-			return
-		}
-		batch = append(batch, entry)
-	}
-	if filter != nil {
-		for id, item := range book.Held().Items() {
-			if item != nil && eligible(item) && filter.MatchItem(item.Open(), item.Connector != nil, item.Source, item.Account, item.Tier, item.Kind) {
-				add(id, record.VersionOf(item))
-				if len(batch) > limit {
-					break
-				}
-			}
-		}
-	} else {
-		for _, target := range targets {
-			add(target.ID(), target.Version())
-			if len(batch) > limit {
-				break
-			}
-		}
-	}
-	book.Release()
-	return batch
-}
-
+// Serve retries the targets, or with a filter what it matches. private and blocked say what is kept from the user's
+// Agents (an item, a conversation on a machine), and schedule starts the work once something is queued.
 func Serve(writer http.ResponseWriter, ctx context.Context, book *ledger.Book, targets []inboxreconcile.BulkTarget,
-	filter *inboxreconcile.BulkFilter, asOf time.Time, limit int, visible func(*record.InboxItem) bool,
-	private func(string) bool, allowed func(*record.InboxItem) bool, blocked func(context.Context, string, string) bool,
-	prepare func(*record.InboxItem, time.Time) *ledger.Write, schedule func(context.Context)) {
-	batch := snapshot(book, targets, filter, limit, visible)
+	filter *inboxreconcile.BulkFilter, asOf time.Time, limit int, rules ledger.RetryRules,
+	private func(string) bool, blocked func(context.Context, string, string) bool, schedule func(context.Context)) {
+	batch := book.RetryCandidates(targets, filter, limit, rules)
 	if len(batch) > limit {
 		apierr.Write(writer, http.StatusRequestEntityTooLarge, i18n.ErrEnglish("inbox-errors.bulk_limit"))
 		return
 	}
-	if filter != nil {
-		slices.SortFunc(batch, func(left, right candidate) int { return strings.Compare(left.id, right.id) })
-	}
-	for index := range batch {
-		entry := &batch[index]
-		if entry.item != nil {
-			link := entry.link
-			entry.blocked = private(entry.id) || link != nil && blocked(ctx, link.MachineID, link.SessionID)
+	for _, c := range batch {
+		if link := c.Agent(); c.Found() && (private(c.ID()) || link != nil && blocked(ctx, link.MachineID, link.SessionID)) {
+			c.Block()
 		}
 	}
-	out := result{Action: "retry", Changed: []record.InboxItem{}, IDs: []string{}, Unchanged: []string{}, Skipped: []skip{}, Failed: []string{}}
-	var writes []*ledger.Write
-	var agents []*record.InboxAgent
-	book.Hold()
-	now := time.Now().UTC()
-	for _, entry := range batch {
-		id, item := entry.id, entry.item
-		switch {
-		case item == nil || entry.blocked || !book.IsCurrent(item) || !visible(item):
-			if filter == nil {
-				out.Skipped = append(out.Skipped, skip{id, "missing"})
-			}
-		case book.Held().FilingHolds(id) || ctx.Err() != nil:
-			out.Failed = append(out.Failed, id)
-		case !eligible(item):
-			out.Unchanged = append(out.Unchanged, id)
-		case !book.SameMark(item, entry.mark) || entry.version != "" && entry.version != record.VersionOf(item) || filter != nil && item.ArrivedAfter(asOf):
-			out.Skipped = append(out.Skipped, skip{id, "changed"})
-		case !allowed(item):
-			out.Skipped = append(out.Skipped, skip{id, "disabled"})
-		default:
-			write := prepare(item, now)
-			agent := item.Agent
-			if agent.SessionID != "" {
-				agent.DeferRetry(now, item.Handling.State == record.HandlingLooking)
-			}
-			book.Settle(write)
-			writes = append(writes, write)
-			agents = append(agents, agent)
-		}
+	done := book.RetryMany(ctx, batch, filter != nil, asOf, time.Now().UTC(), rules)
+	out := result{Action: "retry", Changed: append([]record.InboxItem{}, done.Changed()...), IDs: []string{},
+		Unchanged: append([]string{}, done.Unchanged()...), Skipped: []skip{}, Failed: append([]string{}, done.Failed()...)}
+	for _, it := range out.Changed {
+		out.IDs = append(out.IDs, it.ID)
 	}
-	book.Release()
-	failed := book.SaveWrites(ctx, writes, "bulk handling retry")
-	book.Hold()
-	for index, write := range writes {
-		agents[index].RetrySettled()
-		item := write.Item()
-		if failed[item.ID] || !book.IsCurrent(item) || !visible(item) {
-			out.Failed = append(out.Failed, item.ID)
-			continue
-		}
-		out.Changed = append(out.Changed, item.Listed())
-		out.IDs = append(out.IDs, item.ID)
+	for _, s := range done.Skipped() {
+		out.Skipped = append(out.Skipped, skip{s[0], s[1]})
 	}
-	book.Release()
 	if len(out.IDs) != 0 {
 		schedule(ctx)
 	}

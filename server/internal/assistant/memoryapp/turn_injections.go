@@ -87,42 +87,43 @@ func SanitizeTurnMemorySummary(raw string) string {
 
 // MainFactsWithInjections renders policy-selected facts for the model prompt and
 // returns the matching sanitized, user-visible TurnMemoryInjection summaries.
-func MainFactsWithInjections(entries []Entry, lang string, dedup *memrecall.TurnDedup, norm func(string) string) (string, []proto.AssistantEntry, []proto.TurnMemoryInjection) {
+// Both hold the same entries, without a count or size limit of their own.
+// An optional callback receives the closed reason when nothing survives; it
+// never receives entry text or source ids.
+func MainFactsWithInjections(entries []Entry, lang string, dedup *memrecall.TurnDedup, norm func(string) string, note ...func(reason string)) (string, []proto.AssistantEntry, []proto.TurnMemoryInjection) {
 	d := prompts.StandingMemory{Language: lang}
 	var sent []proto.AssistantEntry
 	var injected []proto.TurnMemoryInjection
-	seenUI := make(map[string]bool, FactCount)
-	var section string
+	skippedDedup, skippedContent := 0, 0
 	for _, e := range entries {
 		id, key := ExtensionEntryIDPrefix+e.ID(), norm(e.record.Text)
 		if key == "" || dedup.Has(id, key) {
+			skippedDedup++
 			continue
 		}
-		guarded := e.Guarded(lang)
-		line := FactLine(guarded)
-		d.Entries = append(d.Entries, prompts.MemoryEntry{Text: line})
-		next := prompts.RenderReferenceFacts(d)
-		if len(next) > HandoffFactMax {
-			d.Entries = d.Entries[:len(d.Entries)-1]
+		summary := SanitizeTurnMemorySummary(e.Guarded(lang))
+		if summary == "" { // a secret or bare markup: neither the model nor the owner sees it
+			skippedContent++
 			continue
 		}
-		section = next
+		d.Entries = append(d.Entries, prompts.MemoryEntry{Text: FactLine(e.PromptText(lang))})
 		dedup.Add(id, key)
 		sent = append(sent, proto.AssistantEntry{ID: proto.AssistantEntryID(id), MemoryExtension: e.source})
-		if summary := SanitizeTurnMemorySummary(guarded); summary != "" {
-			source := ClassifyInjectionSource(e)
-			uiKey := string(source) + "\x00" + summary
-			if !seenUI[uiKey] {
-				seenUI[uiKey] = true
-				injected = append(injected, proto.TurnMemoryInjection{
-					Summary: summary,
-					Source:  source,
-				})
-			}
+		injected = append(injected, proto.TurnMemoryInjection{Summary: summary, Source: ClassifyInjectionSource(e)})
+	}
+	section := ""
+	if len(d.Entries) > 0 {
+		section = prompts.RenderReferenceFacts(d)
+	}
+	if len(injected) == 0 && len(entries) > 0 && len(note) > 0 {
+		reason := "candidates_filtered"
+		switch {
+		case skippedContent > 0 && skippedDedup == 0:
+			reason = "content_rejected"
+		case skippedDedup > 0:
+			reason = "already_injected"
 		}
-		if len(sent) == FactCount {
-			break
-		}
+		note[0](reason)
 	}
 	return section, sent, injected
 }

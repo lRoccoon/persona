@@ -74,9 +74,7 @@ func (n *Node) paneHostAnswered(pane string) bool {
 	if n.sessionScope != nil || n.hosts.Get(kind) == nil {
 		return true
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	answered := n.hostBook.HostAnswered(kind)
+	answered := n.panes.View().HostAnswered(kind)
 	return answered
 }
 

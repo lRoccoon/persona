@@ -24,14 +24,12 @@ struct LiveScreenSettingsView: View {
 
     var body: some View {
         SettingsForm {
-            // The route (#6398): while direct routes are offered.
-            if ScreenRoutes.offered {
-                Section {
-                    SettingsSwitchRow(title: String(localized: "Choose the Fastest Route Automatically"), symbol: Theme.Icon.screen,
-                                      titleLines: 2, accessibilityID: "settings-live-screen-routes", isOn: $automatic)
-                } footer: {
-                    Text("On the same Wi-Fi or Tailscale as your computer, the screen comes straight from it, faster and steadier. Turned off, it always goes through your hub.")
-                }
+            // The route (#6398): direct routes are offered unconditionally.
+            Section {
+                SettingsSwitchRow(title: String(localized: "Choose the Fastest Route Automatically"), symbol: Theme.Icon.screen,
+                                  titleLines: 2, accessibilityID: "settings-live-screen-routes", isOn: $automatic)
+            } footer: {
+                Text("On the same Wi-Fi or Tailscale as your computer, the screen comes straight from it, faster and steadier. Turned off, it always goes through your hub.")
             }
             Section {
                 Picker(String(localized: "Quality on Mobile Data"), selection: $mobileData) {

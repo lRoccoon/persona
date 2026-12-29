@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -121,14 +122,14 @@ func TestInboxHandoffSendsOnce(t *testing.T) {
 // An item keeps its latest hand-offs.
 func TestInboxHandoffKeepsTheLatest(t *testing.T) {
 	h, _, it := handoffHub(t)
-	for i := range handoffsMax + 2 {
+	for i := range ledger.HandoffsMax + 2 {
 		if code, out := handoffCall(t, h, it.ID, `{"text":"第`+string(rune('a'+i))+`次"}`); code != 200 {
 			t.Fatalf("%d: %d %v", i, code, out)
 		}
 	}
 	h.Service.inbox.Hold()
 	defer h.Service.inbox.Release()
-	if len(it.Handoffs) != handoffsMax || len(toMain(h.f)) != handoffsMax+2 {
+	if len(it.Handoffs) != ledger.HandoffsMax || len(toMain(h.f)) != ledger.HandoffsMax+2 {
 		t.Fatalf("%d kept, %d sent", len(it.Handoffs), len(toMain(h.f)))
 	}
 }

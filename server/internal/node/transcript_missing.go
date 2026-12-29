@@ -67,9 +67,7 @@ func claudeWorked(agent, status string) bool {
 // can find. Called where its transcript was not found, it goes by its host's status: with no transcript there is no
 // more to tell it by (liveStatus would look for the file again, and read the terminal).
 func (n *Node) transcriptOverdue(id string) bool {
-	n.mu.Lock()
-	a, live := n.panes.AgentOK(id)
-	n.mu.Unlock()
+	a, live := n.panes.View().AgentOK(id)
 	if !live {
 		return false
 	}

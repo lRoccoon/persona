@@ -30,9 +30,7 @@ func (n *Node) listedPane(ctx context.Context, pane string) (host.Agent, error) 
 	if _, err := n.shellPane(ctx, pane); err != nil {
 		return host.Agent{}, err
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for _, l := range n.hostBook.Layouts() {
+	for _, l := range n.panes.View().Layouts() {
 		for p := range l.Panes() {
 			if p.PaneID == pane {
 				return p, nil
@@ -68,9 +66,7 @@ func (n *Node) hostOfKind(kind string) (host.Host, error) {
 // listedTab checks that the host lists the tab (refreshing once when it does not: a tab opened a moment ago).
 func (n *Node) listedTab(ctx context.Context, h host.Host, tab string) error {
 	has := func() bool {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		l, ok := n.hostBook.LayoutOf(h.Kind())
+		l, ok := n.panes.View().LayoutOf(h.Kind())
 		if ok {
 			_, ok = l.Slot(tab)
 		}
@@ -148,7 +144,7 @@ func (n *Node) closePane(ctx context.Context, pane string) error {
 		return n.close(ctx, id)
 	}
 	n.mu.Lock()
-	mark := n.personaTabLocked(p)
+	mark := n.personaTabLocked(n.panes.View(), p)
 	n.mu.Unlock()
 	if validID(mark) {
 		release := n.execution().Recovery().Take(mark)
@@ -171,10 +167,8 @@ func (n *Node) closePane(ctx context.Context, pane string) error {
 
 // sessionOfPane is the agent session bound to a pane ("" for a plain shell); the same one every time when two claim it.
 func (n *Node) sessionOfPane(pane string) string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
 	best := ""
-	for id, a := range n.panes.Agents() {
+	for id, a := range n.panes.View().Agents() {
 		if a.PaneID == pane && (best == "" || id < best) {
 			best = id
 		}

@@ -1296,7 +1296,8 @@ export struct MarkdownText {
   }
 
   private compactWrappedCodeHeader(): boolean {
-    return this.environment.isCompactSlab && this.environment.fontScale >= 1.25;
+    return (this.environment.isCompactSlab && this.environment.fontScale >= 1.25) ||
+      (this.containerWidth > 0 && this.containerWidth < 275);
   }
 
   @Builder codeBlockCard(block: MarkdownBlock, blockKey: string) {
@@ -1308,9 +1309,18 @@ export struct MarkdownText {
       if (this.compactWrappedCodeHeader()) {
         Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, alignContent: FlexAlign.Center,
           space: { main: LengthMetrics.vp(Tokens.spaceXs), cross: LengthMetrics.vp(Tokens.spaceXs) } }) {
-          this.codeHeaderMeta(block, metrics)
-          Blank().flexGrow(1)
-          this.codeHeaderActions(block, blockKey, metrics)
+          Row() {
+            this.codeHeaderMeta(block, metrics)
+          }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .clip(true)
+          Row() {
+            Blank().layoutWeight(1)
+            this.codeHeaderActions(block, blockKey, metrics)
+          }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
         }
           .width('100%')
           .padding({ left: 10, right: 8, top: Tokens.spaceS, bottom: Tokens.spaceS })
@@ -1321,6 +1331,7 @@ export struct MarkdownText {
             this.codeHeaderMeta(block, metrics)
           }
             .layoutWeight(1)
+            .clip(true)
             .alignItems(VerticalAlign.Center)
           this.codeHeaderActions(block, blockKey, metrics)
         }

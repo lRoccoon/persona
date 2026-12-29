@@ -108,7 +108,7 @@ func TestInterruptIdleClaudeGuard(t *testing.T) {
 
 	t.Run("idle agent discovered only via paneFor refresh presses nothing", func(t *testing.T) {
 		n, f, home := herdrNode(t)
-		// Snapshot reports the idle Claude, but n.panes.AgentsSnapshot() cache has not been populated yet.
+		// Snapshot reports the idle Claude, but the live rows cache has not been populated yet.
 		f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/m", "")}, nil))
 		writeTranscript(t, home, "/tmp/m", sidA, time.Now(), finishedTurn("/tmp/m")...)
 		f.setScreen("w1:p1", empty)

@@ -27,11 +27,11 @@ func TestItemsOfALiveClaudeWhoseTranscriptIsNeverFound(t *testing.T) {
 		blocked = "11111111-2222-3333-4444-555555550004"
 		codex   = "11111111-2222-3333-4444-555555550005"
 	)
-	seedLiveAgentLocked(n, working, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
-	seedLiveAgentLocked(n, done, host.Agent{Agent: "claude", PaneID: "w1:p2", AgentStatus: proto.StatusDone})
-	seedLiveAgentLocked(n, idle, host.Agent{Agent: "claude", PaneID: "w1:p3", AgentStatus: proto.StatusIdle})
-	seedLiveAgentLocked(n, blocked, host.Agent{Agent: "claude", PaneID: "w1:p4", AgentStatus: proto.StatusBlocked})
-	seedLiveAgentLocked(n, codex, host.Agent{Agent: "codex", PaneID: "w1:p5", AgentStatus: proto.StatusWorking})
+	seedLiveAgent(n, working, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
+	seedLiveAgent(n, done, host.Agent{Agent: "claude", PaneID: "w1:p2", AgentStatus: proto.StatusDone})
+	seedLiveAgent(n, idle, host.Agent{Agent: "claude", PaneID: "w1:p3", AgentStatus: proto.StatusIdle})
+	seedLiveAgent(n, blocked, host.Agent{Agent: "claude", PaneID: "w1:p4", AgentStatus: proto.StatusBlocked})
+	seedLiveAgent(n, codex, host.Agent{Agent: "codex", PaneID: "w1:p5", AgentStatus: proto.StatusWorking})
 
 	items := func(id string, params string) (string, error) {
 		res, err := n.handle(context.Background(), "session.items", json.RawMessage(`{"session_id":"`+id+`",`+params+`}`))
@@ -71,9 +71,9 @@ func TestItemsOfALiveClaudeWhoseTranscriptIsNeverFound(t *testing.T) {
 	emptyPage("a Codex pane", codex)
 
 	// It rests now: the next time it works, the grace starts again.
-	seedLiveAgentLocked(n, working, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
+	seedLiveAgent(n, working, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
 	emptyPage("a Claude that rests now", working)
-	seedLiveAgentLocked(n, working, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
+	seedLiveAgent(n, working, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
 	emptyPage("a Claude that works again", working)
 
 	// Its transcript turns up: read as any other.
@@ -92,7 +92,7 @@ func TestItemsOfALiveClaudeWhoseTranscriptIsNeverFound(t *testing.T) {
 	}
 
 	// Its agent goes: the next list pass forgets it.
-	deleteLiveAgentLocked(n, done)
+	deleteLiveAgent(n, done)
 	n.sessionListIn(context.Background(), false, nil)
 	n.missingTranscripts.mu.Lock()
 	_, kept := n.missingTranscripts.m[done]
@@ -106,7 +106,7 @@ func TestItemsOfALiveClaudeWhoseTranscriptIsNeverFound(t *testing.T) {
 func TestSessionListNotesALiveClaudeWorkingWithNoTranscript(t *testing.T) {
 	n, _ := testNode(t)
 	const id = "11111111-2222-3333-4444-555555550011"
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
+	seedLiveAgent(n, id, host.Agent{Agent: "claude", PaneID: "w1:p1", AgentStatus: proto.StatusWorking})
 	n.sessionListIn(context.Background(), false, nil)
 	n.missingTranscripts.mu.Lock()
 	since, ok := n.missingTranscripts.m[id]

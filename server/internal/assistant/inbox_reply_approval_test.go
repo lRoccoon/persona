@@ -326,7 +326,7 @@ func TestInboxReplyApprovalStaleUndoPreservesReplacement(t *testing.T) {
 			original := it.ReplyApproval
 			done := make(chan struct{})
 			go func() {
-				s.clearStaleReplyApprovals(context.Background())
+				s.inbox.OverdueReplies(context.Background(), time.Time{})
 				close(done)
 			}()
 			approvalAwaitWrite(t, st)

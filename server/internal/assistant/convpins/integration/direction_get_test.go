@@ -11,9 +11,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdiscovery/mcpdiscoverytest"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
@@ -200,5 +202,99 @@ func TestDirectionGetRejectsConflictingModule(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("got %d definitions of direction_get, want one", count)
+	}
+}
+
+type directionPublications struct {
+	platformtest.GuestExt
+	rows  []kbwire.WorkspacePublication
+	calls int
+}
+
+func (p *directionPublications) WorkspacePublications(context.Context) ([]kbwire.WorkspacePublication, error) {
+	p.calls++
+	return p.rows, nil
+}
+
+func TestDirectionGetProjectWorkspaces(t *testing.T) {
+	st := &directionStore{memTodoStore: newMemTodoStore()}
+	seedProfileRaw(t, st, "main", []string{"new", "unbound", "visitor", "outward", "other"})
+	now := time.Now().UTC()
+	dirs := map[string]any{}
+	for _, id := range []string{"new", "visitor", "outward", "other"} {
+		dirs[id] = map[string]any{"name": id, "project": "park", "machine_id": "mac", "at": now}
+	}
+	g.Put(t, st, settings.DirectionsKey, dirs)
+	g.Put(t, st, "assistant.origins", map[string]any{
+		"visitor": map[string]any{"origin": assistant.OriginTask, "visitor": true, "machine_id": "mac", "at": now},
+		"outward": map[string]any{"origin": assistant.OriginExtension, "machine_id": "mac", "at": now},
+	})
+	other := idleAssistant("other")
+	other.Space = "other"
+	svc, _ := newHandoffService(t, st, idleAssistant("main"), idleAssistant("new"), idleAssistant("unbound"),
+		idleAssistant("visitor"), idleAssistant("outward"), other)
+	row := func(id, project string) kbwire.WorkspacePublication {
+		t.Helper()
+		ws, err := kbwire.ParseWorkspaceID(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slug, err := kbwire.ParseProjectID(project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := kbwire.WorkspaceBinding{WorkspaceID: ws, ProjectID: slug, BindingRevision: 1}
+		return kbwire.WorkspacePublication{Binding: b, Published: b, Authorized: true, Brief: "Plan " + id}
+	}
+	east, west := row("east", "park"), row("west", "park")
+	east.Decisions = []kbwire.WorkspaceDecision{{Text: "Choose path", Status: "confirmed"}, {Text: "private", Status: "proposed"}}
+	east.Artifacts = []kbwire.WorkspaceArtifact{{Summary: "Map", Public: true}}
+	west.Brief += strings.Repeat("🌳", 300)
+	stale, hidden := row("stale", "park"), row("hidden", "park")
+	stale.Binding.BindingRevision++
+	hidden.Authorized = false
+	src := &directionPublications{rows: []kbwire.WorkspacePublication{west, hidden, row("away", "lake"), east, stale}}
+	svc.SetExtensions(src)
+	read := func(caller, id string, calls int, denied bool) string {
+		t.Helper()
+		before := src.calls
+		r := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "mac", SessionID: caller, Name: "direction_get", Arguments: json.RawMessage(`{"id":"` + id + `"}`)})
+		if r.IsError != denied || len(r.Content) != 1 || src.calls-before != calls {
+			t.Fatalf("%s reading %s: %d provider calls, result %+v", caller, id, src.calls-before, r)
+		}
+		return r.Content[0].Text
+	}
+	for _, caller := range []string{"main", "new"} {
+		raw := read(caller, "new", 1, false)
+		var got struct {
+			Rows []map[string]any `json:"project_workspaces"`
+		}
+		if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Rows) != 2 {
+			t.Fatal(err, raw)
+		}
+		a, b := got.Rows[0], got.Rows[1]
+		brief, _ := b["brief"].(string)
+		if len(a) != 3 || a["workspace_id"] != "east" || a["brief"] != east.Brief || a["confirmed_decisions"] != float64(1) ||
+			len(b) != 3 || b["workspace_id"] != "west" || !strings.HasPrefix(brief, "Plan west") || len([]rune(brief)) > 161 || b["confirmed_decisions"] != float64(0) {
+			t.Fatal(raw)
+		}
+	}
+	for _, caller := range []string{"unbound", "visitor", "outward"} {
+		if raw := read(caller, caller, 0, false); strings.Contains(raw, "project_workspaces") {
+			t.Fatal(raw)
+		}
+	}
+	if raw := read("other", "other", 0, true); !strings.Contains(raw, "direction unavailable or private") {
+		t.Fatal(raw)
+	}
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		src.rows = append(src.rows, row(id, "park"))
+	}
+	if raw := read("main", "new", 1, false); strings.Count(raw, `"workspace_id"`) != 8 || strings.Contains(raw, "Plan west") {
+		t.Fatal(raw)
+	}
+	src.rows = []kbwire.WorkspacePublication{hidden, stale}
+	if raw := read("main", "new", 1, false); strings.Contains(raw, "project_workspaces") {
+		t.Fatal(raw)
 	}
 }

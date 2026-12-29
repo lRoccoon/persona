@@ -40,15 +40,20 @@ nonisolated struct SeenOutbox {
         var manual = false
     }
 
+    private static let policy = OutboxQueueEngine.ReceiptPolicy(
+        confirmWithin: confirmWithin,
+        keepFor: keepFor,
+        settleFor: settleFor
+    )
+
     private(set) var marks: [SessionKey: Mark] = [:]
-    private var nextID: UInt64 = 0
+    private var tokens = OutboxQueueEngine.TokenCounter()
 
     /// `session` as the app had it when the user looked at it. Unread and Just finished both wait for the hub.
     /// `manual`: the user's Mark as read, the only kind the hub records while Manual mark as read is on (#7356).
     mutating func mark(_ key: SessionKey, _ session: Session, at now: Date, manual: Bool = false) {
         guard session.needsSeen() else { return }
-        nextID &+= 1
-        marks[key] = Mark(id: nextID, seenBefore: session.seenAt, updatedBefore: session.updatedAt, markedAt: now, sentAt: now,
+        marks[key] = Mark(id: tokens.next(), seenBefore: session.seenAt, updatedBefore: session.updatedAt, markedAt: now, sentAt: now,
                           wasUnread: session.state == .unread, manual: manual)
     }
 
@@ -87,19 +92,25 @@ nonisolated struct SeenOutbox {
     /// Sent over the socket and not taken within `confirmWithin`: for HTTP now.
     func due(at now: Date) -> [SessionKey] {
         Array(marks.filter { _, m in
-            m.recordedAt == nil && m.route == .socket && !m.answered && now.timeIntervalSince(m.sentAt) >= Self.confirmWithin && !expired(m, now)
+            Self.policy.isDue(route: m.route, retryRoute: .socket, sentAt: m.sentAt, answered: m.answered,
+                              recordedAt: m.recordedAt, createdAt: m.markedAt, at: now)
         }.keys)
     }
 
     /// When the next one sent over the socket is due, if any.
     func nextDue(at now: Date) -> Date? {
-        marks.values.filter { $0.recordedAt == nil && $0.route == .socket && !$0.answered && !expired($0, now) }
-            .map { $0.sentAt.addingTimeInterval(Self.confirmWithin) }.min()
+        marks.values.compactMap {
+            Self.policy.nextDueDate(route: $0.route, retryRoute: .socket, sentAt: $0.sentAt, answered: $0.answered,
+                                    recordedAt: $0.recordedAt, createdAt: $0.markedAt, at: now)
+        }.min()
     }
 
     /// Not answered yet in this group: sent again once its socket is back (an HTTP request that failed waits for that).
     func unanswered(group: String, at now: Date) -> [SessionKey] {
-        Array(marks.filter { key, m in key.group == group && m.recordedAt == nil && !m.answered && !expired(m, now) }.keys)
+        Array(marks.filter { key, m in
+            key.group == group && Self.policy.isUnanswered(answered: m.answered, recordedAt: m.recordedAt,
+                                                           createdAt: m.markedAt, at: now)
+        }.keys)
     }
 
     /// Lists from the hub landing: new activity ends a mark; the first proof of recording starts its settling window;
@@ -147,7 +158,6 @@ nonisolated struct SeenOutbox {
     }
 
     private func expired(_ m: Mark, _ now: Date) -> Bool {
-        if let recordedAt = m.recordedAt { return now.timeIntervalSince(recordedAt) > Self.settleFor }
-        return now.timeIntervalSince(m.markedAt) > Self.keepFor
+        Self.policy.isExpired(createdAt: m.markedAt, recordedAt: m.recordedAt, at: now)
     }
 }

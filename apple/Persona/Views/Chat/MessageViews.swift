@@ -1479,7 +1479,7 @@ struct CompactDivider: View {
                 .padding(.horizontal, Theme.Space.m)
                 .padding(.vertical, Theme.Space.s)
                 .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
-                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxY }) { notesBottom = $0 }
+                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(MessageMenu.area)).maxY.rounded() }) { notesBottom = $0 }
             }
         }
         .contextMenu { CopyButton(text: notes.joined(separator: "\n")) }

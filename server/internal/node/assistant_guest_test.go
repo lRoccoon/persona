@@ -1022,9 +1022,7 @@ func TestVisitorUnisolatedStartPathsMarkNewSession(t *testing.T) {
 		if got, unsure := nodeassistant.W122GuestVisitorIn(w122GuestDeps{n: n}, []int{990003, 990002, 990001}, 0, 0); got != id || len(unsure) > 0 {
 			t.Errorf("a command in the visitor's terminal is %q's (%q), want %q", got, unsure, id)
 		}
-		n.mu.Lock()
-		n.panes.ClearRows() // as right after the node started again
-		n.mu.Unlock()
+		n.panes.SwitchHosts(seedGrants{n.paneGrants()}) // as right after the node started again
 		if got, _ := nodeassistant.W122GuestVisitorIn(w122GuestDeps{n: n}, []int{990003, 990002, 990001}, 0, 0); got != id {
 			t.Errorf("before the terminals were listed, a command in the visitor's is %q's, want %q", got, id)
 		}
@@ -1059,9 +1057,7 @@ func TestVisitorUnisolatedStartPathsMarkNewSession(t *testing.T) {
 			t.Fatal("existing owner session was marked Visitor=true")
 		}
 		withCodexWaits(t)
-		n.mu.Lock()
-		w := n.watchManualCodexLocked(host.Agent{Agent: "codex", PaneID: "w1:p9", Cwd: home, AgentStatus: proto.StatusIdle})
-		n.mu.Unlock()
+		w := seedManualWait(n, "w1:p9")
 		if b := n.sessionsBefore(true); !b[w.ID()] || refusalCode(n.noteUnisolatedVisitorStart(b, true, &proto.Session{SessionID: w.ID(), Agent: "codex", Cwd: home}, nil, "codex")) != "visitor_session_mismatch" {
 			t.Fatalf("manual waiting Codex row %s was not guarded by sessionsBefore", w.ID())
 		}

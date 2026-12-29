@@ -1,6 +1,6 @@
 {
   "name": "mail_save_attachment",
-  "description": "Save a mail_read attachment locally under attachments/mail (25 MB max). Returns a unique path. Leaves read status unchanged.",
+  "description": "Save mail_read attachment under attachments/mail (25 MB max); returns unique path, keeps read status.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -19,7 +19,7 @@
       },
       "dir": {
         "type": "string",
-        "description": "Relative subfolder without .. or hidden folders"
+        "description": "Relative subfolder (no .. or hidden dirs)"
       }
     },
     "required": [

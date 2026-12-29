@@ -223,7 +223,7 @@ func TestInboxReenabledResumesOnlyDisabledInterruption(t *testing.T) {
 				Handling: &InboxHandling{Owner: HandlingOwner, State: HandlingLooking, MachineID: "server", SessionID: "failed-session", Since: &now}}
 			reloaded.inbox.Hold()
 			reloaded.inbox.look().Items()[genuine.ID] = genuine
-			reloaded.inbox.failHandling(genuine, "a genuine processing failure", now)
+			reloaded.inbox.FailHandlingLocked(genuine, "a genuine processing failure", now)
 			reloaded.inbox.Release()
 			reloaded.handPass(context.Background())
 			if genuine.Handling == nil || genuine.Handling.State != HandlingFailed {
@@ -243,7 +243,7 @@ func TestInboxReenabledKeepsFailureAfterDisabledInterruption(t *testing.T) {
 	h.Service.handPass(context.Background())
 	checkTwinReleased(t, it, i18n.Default)
 	h.Service.inbox.Hold()
-	h.Service.inbox.failHandling(it, "a later genuine processing failure", time.Now())
+	h.Service.inbox.FailHandlingLocked(it, "a later genuine processing failure", time.Now())
 	h.Service.inbox.Release()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Agent.Enabled = true })
 	h.Service.handPass(context.Background())

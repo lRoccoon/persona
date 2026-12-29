@@ -196,75 +196,40 @@ func (s *Service) confirmHandoff(ctx context.Context, it *InboxItem, g *InboxSug
 	mu := v.(*sync.Mutex)
 	mu.Lock()
 	defer mu.Unlock()
-	b.Hold()
-	if cur := b.Held().Items()[it.ID]; cur != it {
-		b.Release()
-		return InboxItem{}, ledger.ErrNoItem
+	h, err := b.BeginHandoff(it, op, ledger.HandoffTerms{})
+	if err != nil {
+		return InboxItem{}, err
 	}
-	if handoffOp(it, op) != nil {
-		out := it.Listed()
-		b.Release()
+	if _, out, known := h.Known(); known {
 		return out, nil
 	}
-	generation := it.ExternalReviewGen
-	title, todoID, selfSid := clip(oneLine(it.Title), 80), "", ""
-	if it.Agent != nil {
-		todoID, selfSid = it.Agent.TodoID, it.Agent.SessionID
-	}
-	linkEligible := !it.VisibilityExcluded && !it.ExternallyRouted() && inboxTaskLinkEligible(it)
-	src, itemTitle, rawURL, prov := inboxItemLinkMeta(it)
-	b.Release()
-	failHandoff := func(recordConfirmed bool) InboxItem {
-		now := time.Now()
-		b.Hold()
-		if recordConfirmed {
-			b.ChainAdd(it, confirmedEntry(b.UserLang(), text, edited, now))
-		}
-		b.failHandling(it, i18n.T(b.UserLang(), "assistant-inbox_chain.failed_handoff"), now)
-		out := it.Listed()
-		b.Release()
+	link := h.Link()
+	fail := func(confirmed bool) InboxItem {
+		out := h.Failed(text, edited, confirmed, time.Now())
 		s.saveInbox(ctx, []*InboxItem{it})
 		return out
 	}
-	target, err := s.validateHandoffTarget(ctx, todoID, selfSid, g.MachineID, g.SessionID)
+	target, err := s.validateHandoffTarget(ctx, link.Todo(), link.Session(), g.MachineID, g.SessionID)
 	if err != nil {
-		return failHandoff(false), err
+		return fail(false), err
 	}
-	rendered := prompts.RenderInboxHandoff(prompts.InboxHandoff{Language: answerLanguage(s.hello(ctx).Locale), ID: it.ID, Title: title, Text: text})
+	rendered := prompts.RenderInboxHandoff(prompts.InboxHandoff{Language: answerLanguage(s.hello(ctx).Locale), ID: it.ID, Title: h.Title(), Text: text})
 	to := SessionRef{MachineID: target.MachineID, SessionID: target.SessionID}
 	if err := s.sendHandoffTo(ctx, to, rendered, op); err != nil {
 		if handoffRecoverableNotTaken(err) {
-			b.Hold()
-			if b.Held().Items()[it.ID] == it && it.Open() && it.Suggestion == nil && it.SuggestSeq == g.Version &&
-				it.ReplyInstruction == nil && (it.Handling == nil || it.Handling.State != HandlingLooking) {
-				it.Suggestion = g
-				b.NormalizeHandoff(it)
-				b.Relist(it.ID)
-			}
-			out := it.Listed()
-			b.Release()
-			return out, err
+			return h.NotTaken(g), err
 		}
-		return failHandoff(!handoffTargetGone(err)), err
+		return fail(!handoffTargetGone(err)), err
 	}
 	now := time.Now().UTC()
-	var linkedTodoID, linkedTitle string
-	if target.Role == handoffRoleTask && linkEligible {
-		if allowed, vErr := s.inboxVisibilityModelAllowed(ctx, it); vErr != nil || !allowed {
-			linkEligible = false
+	var linked ledger.HandoffTask
+	if target.Role == handoffRoleTask && link.Allowed() {
+		if allowed, err := s.inboxVisibilityModelAllowed(ctx, it); err == nil && allowed {
+			todo, title := s.resolveAndPersistHandoffTask(ctx, it.ID, link.Todo(), false, to, nil, link.Source(), link.Title(), link.URL(), link.Provider(), now)
+			linked = ledger.NewHandoffTask(todo, title, false)
 		}
 	}
-	if target.Role == handoffRoleTask && linkEligible {
-		linkedTodoID, linkedTitle = s.resolveAndPersistHandoffTask(ctx, it.ID, todoID, false, to, nil, src, itemTitle, rawURL, prov, now)
-	}
-	b.Hold()
-	b.ChainAdd(it, confirmedEntry(b.UserLang(), text, edited, now))
-	b.noteHandoffTarget(it, target, op, now, generation)
-	if linkedTodoID != "" && b.Held().Items()[it.ID] == it && !it.VisibilityExcluded && !it.ExternallyRouted() && inboxTaskLinkEligible(it) {
-		b.applyHandoffTaskFollowLocked(it, linkedTodoID, linkedTitle, now, false)
-	}
-	out := it.Listed()
-	b.Release()
+	out := h.Confirmed(to, text, edited, taskapp.HandoffTargetChainText(b.UserLang(), target.Main, target.Title), linked, now)
 	if failed := s.saveInbox(ctx, []*InboxItem{it}); failed[it.ID] {
 		s.logf("inbox: %s was handed to %s but could not be saved; the live state stays until the next save", it.ID, short(to.SessionID))
 	}

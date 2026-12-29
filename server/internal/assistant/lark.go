@@ -390,7 +390,7 @@ func (h larkHost) DraftReply(ctx context.Context, id, instruction string, expect
 
 func (h larkHost) ReplyInbox(ctx context.Context, id, text, clientID string, expectedVersion int) (bool, error) {
 	_, err := h.s.replyInboxFromVersion(ctx, id, text, clientID, true, expectedVersion)
-	if errors.Is(err, errInboxItemDone) {
+	if errors.Is(err, record.ErrItemDone) {
 		return true, nil
 	}
 	return false, err

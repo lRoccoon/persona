@@ -98,11 +98,11 @@ func TestRetiredMemoryReadCannotReplaceCurrentLease(t *testing.T) {
 	var tracker Tracker
 	hp := &testRuntime{}
 	key := memorySourceKey{"example", "memory"}
-	current, err := tracker.beginRead(key, hp, 2, 1, nil, false, false, func() bool { return true })
+	current, err := tracker.beginRead(key, hp, 2, 1, nil, false, false, MemoryTimeoutScopeUnspecified, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tracker.beginRead(key, hp, 1, 1, nil, false, false, func() bool { return false }); !errors.Is(err, ErrSourceChanged) {
+	if _, err := tracker.beginRead(key, hp, 1, 1, nil, false, false, MemoryTimeoutScopeUnspecified, func() bool { return false }); !errors.Is(err, ErrSourceChanged) {
 		t.Fatalf("retired process acquired a lease: %v", err)
 	}
 	if current.ctx.Err() != nil {

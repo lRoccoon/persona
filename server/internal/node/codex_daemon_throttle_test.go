@@ -128,16 +128,14 @@ func TestCodexJoinThrottlesConcurrencyAndSharesLoadedList(t *testing.T) {
 
 	_ = connectFixtureEndpoint(t, n, home, "daemon", "ws"+strings.TrimPrefix(srv.URL, "http"))
 
-	n.mu.Lock()
 	for i, tid := range ids {
-		seedLiveAgentLocked(n, tid, host.Agent{
+		seedLiveAgent(n, tid, host.Agent{
 			Agent:       "codex",
 			PaneID:      fmt.Sprintf("w1:p%d", i+1),
 			Cwd:         home,
 			AgentStatus: proto.StatusIdle,
 		})
 	}
-	n.mu.Unlock()
 
 	counting.Store(true)
 	n.joinCodexPanes(context.Background())

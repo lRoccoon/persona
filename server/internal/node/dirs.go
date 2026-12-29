@@ -33,7 +33,7 @@ func (n *Node) dirsByUse() map[string]time.Time {
 			last[dir] = at
 		}
 	}
-	for _, a := range n.panes.Agents() {
+	for _, a := range n.panes.View().Agents() {
 		if _, ok := last[a.Cwd]; a.Cwd != "" && !ok {
 			last[a.Cwd] = time.Time{} // running but no transcript yet: listed, oldest
 		}

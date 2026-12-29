@@ -92,7 +92,7 @@ import (
 
 type Node struct {
 	logical         *sessionexec.Binding[context.Context]
-	readonlyReports *readonlyreport.Registry
+	readonlyReports readonlyreport.Holder
 	answerOnly      steerrest.AnswerOnlyGuards // answer-again turns must not execute/write tools (#33624 R2-Q5)
 
 	pollExists               pollExistsCache
@@ -298,10 +298,7 @@ type Node struct {
 	agyMetas        *lru[string, *agyMetaEntry]
 	agyScreenErrs   transcriptindex.AgyScreenErrorBook // conversation -> errors agy showed only on its screen (agyscreenerror.go)
 	agyParentSubs   *lru[string, agyParentSubagentInfo]
-	agyReports      map[string]agyHookReport      // pane -> what its agy hook last said (agyhooks.go)
 	agyStarting     runtimeextras.AgyStartPanes   // panes with an in-flight Persona-started interactive agy launch (workagent.go)
-	agyBound        map[string]agyPaneBinding     // herdr pane -> last accepted non-subagent agy conversation (agypane.go)
-	agyCleared      map[string]map[string]bool    // pane -> previous conversations excluded after session.clear
 	agyRoots        agyRootsState                 // agy data directories besides the default (agyroots.go)
 	agyTitles       map[string]*agyTitleBook      // metadata path -> agy's own conversation titles, as last read (agytitle.go)
 	agyHerdrTitles  panebind.AgyHerdrTitleTracker // herdr pane -> last resolved title synced via agent.rename (agytitle.go)
@@ -312,8 +309,7 @@ type Node struct {
 	traexLive map[string]bool         // traex session ids live on the previous sessionList pass (stopped-thread history refresh)
 	launches  map[string]claudeLaunch // herdr pane -> how Persona started its Claude, for herdr's restore (herdrresume.go)
 	resumes   resumeLocks             // one resume report at a time per herdr pane (herdrresume.go reportResume)
-	panes     panes.PaneBook          // which session runs in which pane; written only through its operations
-	hostBook  panes.HostBook          // host observations, layouts and the snapshot/engine/merge generations
+	panes     panes.PaneBook          // which session runs in which pane and what the hosts said; it has its own lock
 	processes assistant.Processes[*assistantProc]
 	// assistantState is the single handle for assistant-Chat fields that no root
 	// white-box test pins by a bare Node selector; see assistantState.
@@ -860,7 +856,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	ctx, cancel := context.WithCancel(tuisubmit.WithInputReportWake(ctx))
 	defer cancel()
 	n.serveCtx = hooks.WithNodeLife(ctx, ctx)
-	defer n.releaseReadonlyReports() // standalone ends grants; resident shares them through carry
+	defer func() { n.readonlyReports.Get().RevokeAllOwned() }() // standalone ends grants; resident shares them through carry
 	if n.keeper() != nil {
 		defer n.handOverAssistants() // last, once nothing of this connection runs (assistant_keep.go)
 	}
@@ -1154,9 +1150,7 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	n.clearStoppedTasks()
 	go n.recoverAssistantTasksAfterConfig(ctx, func(id, text string) error { return n.recoverAssistantSend(ctx, id, text) })
 	panes := n.state.panes()
-	n.mu.Lock()
 	n.panes.RestoreMissing(panes)
-	n.mu.Unlock()
 	n.cursor.roots.SetAuthorityReady(true)
 	n.cursor.roots.Restore(n.cursorBridgeHost())
 	if n.execution().NoteKeepsRewinds(res.KeepsRewinds) {
@@ -1609,9 +1603,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	if isCodexWaitID(p.SessionID) && (strings.HasPrefix(method, "session.") || strings.HasPrefix(method, "terminal.")) {
 		// A Codex opened with no first message (codex_waiting.go): the thread it became since the client looked, or
 		// what its row answers while it waits.
-		if t := n.codexAttachedThread(p.SessionID); t != "" {
+		if t := n.panes.View().Attached(p.SessionID); t != "" {
 			p.SessionID, params = t, codexask.WithSessionID(params, t)
-		} else if w := n.codexWaitByID(p.SessionID); w != nil {
+		} else if w := n.panes.View().WaitByID(p.SessionID); w != nil {
 			if method == "session.send" {
 				if hasSelectedSkills {
 					return nil, skillSelectionError(assistantskills.ErrReference)

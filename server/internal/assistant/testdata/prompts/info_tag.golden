@@ -2,7 +2,7 @@ You tag a piece of text from the owner's conversations with the kinds of persona
 
 Categories:
 - health: a person's physical or mental health, medical care, medication, checkups, exercise and body data (not system or service health checks).
-- finance: personal income, assets, personal bank or investment accounts, bills, transactions, taxes and loans about the owner or people in their life.
+- finance: the owner's or people in their life's personal income, assets, bank or investment accounts, bills, transactions, taxes and loans. Company business pricing, commercial vehicle or goods purchases and sales, supply chain, and retail margin or cost figures are work, not personal finance.
 - relationships: private personal relationships (family members, romantic partners, close personal friends), private personal feelings or conflicts about them, and private personal opinions about specific people. Exclude workplace collaboration, team or organizational structure, reporting lines, role ownership and professional work evaluations of colleagues.
 - emotion: the owner's own emotional state and personal feelings.
 - legal_id: personal identity documents and their numbers, visas and immigration, personal contracts, lawsuits and lawyers' material about the owner or people in their life.

@@ -19,6 +19,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -584,9 +586,9 @@ func TestAttachReplacementPreservesSessionOwnership(t *testing.T) {
 	}
 	scan := []host.Agent{claudeIn("w1:p8", sidC, proto.StatusIdle)} // no Codex is left
 	left := bindReadonlyReport(t, old, "w1:p9", sidB)
-	waitFor(t, "a scan of the connection served to end a grant", func() bool { old.setAgents(scan); return !old.readonlyReports.Has(left) })
+	waitFor(t, "a scan of the connection served to end a grant", func() bool { old.setAgents(scan); return !old.readonlyReports.Get().Has(left) })
 	tok := bindReadonlyReport(t, old, "w1:p2", sidA)
-	seedLiveAgentsLocked(old, map[string]host.Agent{sidA: {Agent: "codex", PaneID: "w1:p2"}})
+	seedLiveAgents(old, map[string]host.Agent{sidA: {Agent: "codex", PaneID: "w1:p2"}})
 	m, c := net.Pipe()
 	defer m.Close()
 	r.extra <- c
@@ -609,25 +611,31 @@ func TestAttachReplacementPreservesSessionOwnership(t *testing.T) {
 		t.Fatal("replacement lost the resident session directory")
 	}
 	next.mu.Lock()
-	next.panes = old.panes
+	next.panes = panes.SeededForTest(map[string]string{"w1:p2": sidA}, old.panes.View().AgentsSnapshot(), nil)
 	// The successor loads its session state and host inventory asynchronously. Until that settles its presence judges
 	// the carried grant pending even though the shared registry kept it: wait for the very condition Check uses, with
 	// waitFor, rather than a fixed delay or accepting pending.
-	ready := func() bool { return next.readonlyPresenceLocked().ReadyFor("w1:p2") }
+	presence := func() readonlyreport.Presence {
+		return next.sweeping(readonlyreport.CodexSessions{}).Presence(next.panes.View())
+	}
 	next.mu.Unlock()
 	waitFor(t, "the replacement connection's presence to be ready for the carried pane", func() bool {
-		next.mu.Lock()
-		defer next.mu.Unlock()
-		return ready()
+		return presence().ReadyFor("w1:p2")
 	})
-	next.mu.Lock()
-	_, status := next.readonlyReports.Check(tok, next.readonlyPresenceLocked())
-	next.mu.Unlock()
-	if next.readonlyReports != old.readonlyReports || status != "live" {
+	_, status := next.readonlyReports.Get().Check(tok, presence())
+	if next.readonlyReports.Get() != old.readonlyReports.Get() || status != "live" {
 		t.Fatalf("replacement lost the carried reporting grant: status=%s", status)
 	}
-	if old.setAgents(scan); !next.readonlyReports.Has(tok) {
+	if old.setAgents(scan); !next.readonlyReports.Get().Has(tok) {
 		t.Fatal("a late scan of the replaced connection ended its successor's grant")
+	}
+	w := seedManualWait(old, "w1:p2") // a Codex of the user's that the late scan finds gone
+	deleteLiveAgent(old, w.ID())
+	if attached := old.panes.Promote(old.paneGrants(), w, sidA, time.Now()); !attached || !next.readonlyReports.Get().Has(tok) {
+		t.Fatalf("attached %v before the late scan, or the grant is gone already", attached)
+	}
+	if old.setAgents(scan); !next.readonlyReports.Get().Has(tok) {
+		t.Fatal("a late scan that ended a manual thread ended its successor's grant")
 	}
 	if err := next.execution().Deliveries().Once("accepted", func() error { t.Fatal("resent accepted input"); return nil }); err != nil {
 		t.Fatal(err)

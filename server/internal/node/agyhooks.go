@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
@@ -109,9 +110,7 @@ func agyAgentMCPWanted(bin, dir, home string) (json.RawMessage, error) {
 }
 
 // hooksOrchDeps binds Node state and root helpers the hook orchestration reads.
-// The ownership and cleared-parent readers are called while n.mu is held;
-// the mutex itself is exposed through Lock/Unlock so the library can drop it
-// only around the subagent probe, exactly as the historical body did.
+// The marks of the tabs are read while n.mu is held, through Lock/Unlock.
 func (n *Node) hooksOrchDeps() agy.HooksOrchDeps {
 	d := agy.HooksOrchDeps{
 		AgyAgent:   agyAgent,
@@ -152,9 +151,8 @@ func (n *Node) hooksOrchDeps() agy.HooksOrchDeps {
 	d.Unlock = n.mu.Unlock
 	d.AgentTerms = func(pane string) string { return n.agentTerms[pane] }
 	d.TabMarkID = func(pane string) string { return n.herdrTabMarks[pane].id }
-	d.HostAgents = n.hostBook.AllAgents
+	d.Panes = n.panes.View
 	d.PersonaTabLocked = n.personaTabLocked
-	d.LayoutPanes = n.hostBook.AllLayoutPanes
 	d.PaneLive = func(ctx context.Context, pane string) (*host.Agent, bool) {
 		if n.hosts == nil {
 			return nil, false
@@ -178,8 +176,7 @@ func (n *Node) hooksOrchDeps() agy.HooksOrchDeps {
 		return runtimeextras.ProbeOwnedAgyPane(ctx, 0, liveCheck)
 	}
 
-	d.IsCleared = n.agyIsClearedLocked
-	d.ClearedParents = func(pane string) map[string]bool { return n.agyCleared[pane] }
+	d.Cleared = func(pane string) map[string]bool { return n.panes.View().AgyClearedSet(pane) }
 	d.SubagentOfCleared = func(conversation string, unchecked map[string]bool) bool {
 		return n.agyBindEnv(n.agyRootKnownFor).IsSubagentOfCleared(conversation, unchecked)
 	}
@@ -225,62 +222,10 @@ func AgyHooksCommand(args []string, out interface{ Write([]byte) (int, error) })
 	return agy.HooksOrchCommandCLI((*Node)(nil).hooksOrchDeps(), args, out)
 }
 
-// agyHookReport is what a pane's last agy hook said.
-type agyHookReport struct {
-	conversation    string
-	path            string
-	event           string
-	at              time.Time
-	promptDigest    string
-	invocationSteps int
-	settled         bool
-	// toolReports counts this conversation's PostToolUse reports: each is a step that just landed, and the list is
-	// rebuilt so the row's activity follows it without any polling of the node's own (#26900).
-	toolReports  int
-	loopbackAddr string
-	pid          int
-}
-
-func hooksReportToOrch(r agyHookReport) agy.HooksOrchReport {
-	return agy.HooksOrchReport{
-		Conversation:    r.conversation,
-		Path:            r.path,
-		Event:           r.event,
-		At:              r.at,
-		PromptDigest:    r.promptDigest,
-		InvocationSteps: r.invocationSteps,
-		Settled:         r.settled,
-		ToolReports:     r.toolReports,
-		LoopbackAddr:    r.loopbackAddr,
-		PID:             r.pid,
-	}
-}
-
-func hooksReportFromOrch(r agy.HooksOrchReport) agyHookReport {
-	return agyHookReport{
-		conversation:    r.Conversation,
-		path:            r.Path,
-		event:           r.Event,
-		at:              r.At,
-		promptDigest:    r.PromptDigest,
-		invocationSteps: r.InvocationSteps,
-		settled:         r.Settled,
-		toolReports:     r.ToolReports,
-		loopbackAddr:    r.LoopbackAddr,
-		pid:             r.PID,
-	}
-}
-
 // agyReportBytes bounds one report's input; the fields are a few hundred bytes.
 const agyReportBytes = 8 << 10
 
 func pathUnder(dir, path string) bool { return runtimeextras.PathUnder(dir, path) }
-
-// agyHookClearedLocked checks whether conversation (or extraParent) is excluded by session.clear on pane,
-// temporarily dropping n.mu only to probe unchecked cleared parents' subagent chains. Returns with n.mu held.
-func (n *Node) agyHookClearedLocked(pane, conversation, extraParent string, checked *map[string]bool) bool {
-	return agy.HooksOrchClearLocked(n.hooksOrchDeps(), pane, conversation, extraParent, checked)
-}
 
 // agyHookKind handles an agy.hook request: it records which conversation the pane is in. A report without a pane or a
 // conversation id, or whose transcript is outside agy's data directory, is dropped.
@@ -293,62 +238,35 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 	if !ok || !n.agyValidTranscriptPath(req.Pane, identity.TranscriptPath) {
 		return map[string]any{"ok": false}
 	}
-	var checked map[string]bool
-	n.mu.Lock()
-	if n.agyHookClearedLocked(req.Pane, identity.Conversation, "", &checked) {
-		n.mu.Unlock()
+	deps, checked := n.hooksOrchDeps(), map[string]bool{}
+	if agy.HooksOrchCleared(deps, req.Pane, identity.Conversation, "", checked) {
 		return map[string]any{"ok": true}
 	}
-	prevAtProbe := n.agyReports[req.Pane].conversation
-	boundAtProbe := n.agyBound[req.Pane].conversation
-	n.mu.Unlock()
-
+	v := n.panes.View()
+	prevAtProbe, boundAtProbe := v.AgyReport(req.Pane).Conversation(), v.AgyBound(req.Pane).Conversation()
 	probe := n.agyBindEnv(n.agyRootKnownFor).InspectHookSubagent(identity.Conversation, boundAtProbe, prevAtProbe)
-
-	n.mu.Lock()
-	if n.agyHookClearedLocked(req.Pane, identity.Conversation, probe.Parent(), &checked) {
-		n.mu.Unlock()
-		return map[string]any{"ok": true}
-	}
-	if n.agyReports == nil {
-		n.agyReports = map[string]agyHookReport{}
-	}
-	prev := n.agyReports[req.Pane]
-	act, _, nextOrch, changed := agy.HooksOrchApplyReport(
-		hooksReportToOrch(prev),
-		agy.HooksOrchReportInput{
-			Conversation:    identity.Conversation,
-			TranscriptPath:  identity.TranscriptPath,
-			Event:           identity.Event,
-			PromptDigest:    rep.PromptDigest,
-			LoopbackAddr:    nodeclient.AgyLoopbackAddr(rep.LoopbackAddr),
-			PID:             rep.PID,
-			InvocationSteps: rep.InvocationSteps,
-			Settled:         rep.Settled,
-		},
-		prevAtProbe,
-		probe,
-		time.Now(),
-	)
-	switch act {
-	case panebind.HookDrop:
-		n.mu.Unlock()
-		return map[string]any{"ok": true}
-	case panebind.HookSeedParent:
-		next := hooksReportFromOrch(nextOrch)
-		n.agyReports[req.Pane] = next
-		n.mu.Unlock()
-		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.Poke(false)
+	report := panes.NewAgyReport(identity.Conversation, identity.TranscriptPath, identity.Event, time.Now()).
+		WithTurn(rep.PromptDigest, rep.InvocationSteps, rep.Settled).
+		WithProcess(nodeclient.AgyLoopbackAddr(rep.LoopbackAddr), rep.PID)
+	for poke, done := false, false; !done; {
+		if agy.HooksOrchCleared(deps, req.Pane, identity.Conversation, probe.Parent(), checked) {
+			break
 		}
-		return map[string]any{"ok": true}
-	}
-	next := hooksReportFromOrch(nextOrch)
-	n.agyReports[req.Pane] = next
-	n.mu.Unlock()
-	if changed {
-		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.Poke(false)
+		seen := n.panes.View().AgyReport(req.Pane).Conversation()
+		judged := panes.NewAgyJudged(seen, checked)
+		switch act, parent := panebind.DecideSubagentHook(probe, identity.Conversation, seen, prevAtProbe); act {
+		case panebind.HookDrop:
+			done = true
+		case panebind.HookSeedParent:
+			done = n.panes.SeedAgyParent(req.Pane, judged, parent, report)
+			poke = done
+		default:
+			poke, done = n.panes.NoteAgyReport(req.Pane, judged, report)
+		}
+		if poke {
+			if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
+				sig.Poke(false)
+			}
 		}
 	}
 	return map[string]any{"ok": true}
@@ -358,15 +276,6 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 func agyReportInput(rep nodeclient.AgyReport) []byte {
 	b, _ := json.Marshal(map[string]string{"conversationId": rep.Conversation, "transcriptPath": rep.TranscriptPath})
 	return b
-}
-
-// agyReportGrace is how long a report may wait for its pane to show up in an engine's list (the hook can be quicker
-// than the next snapshot) before it is dropped as the report of a pane that is gone.
-const agyReportGrace = 15 * time.Second
-
-// agyRowOfPane is the row of pane in m, if there is one.
-func agyRowOfPane(m map[string]host.Agent, pane string) (host.Agent, bool) {
-	return agy.HooksOrchRowOfPane(m, pane)
 }
 
 const agyHooksCheck = "agy-hooks"

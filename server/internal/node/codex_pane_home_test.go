@@ -36,7 +36,7 @@ func TestHerdrWaitsForPaneHomeForDuplicateThreadOrTitle(t *testing.T) {
 	for _, reported := range []*host.AgentSession{nil, {Kind: "id", Value: remoteRaw}} {
 		a.AgentSession = reported
 		n.setAgentsAt([]host.Agent{a}, 0, nil)
-		if n.panes.AgentCount() != 0 {
+		if n.panes.View().AgentCount() != 0 {
 			t.Fatal("ambiguous title or raw UUID acquired a live owner")
 		}
 	}
@@ -356,7 +356,7 @@ func TestHerdrFollowsCodexInPlaceRewriteAndLegacyHookBinary(t *testing.T) {
 	n.codices.byPane, n.codices.byPanePID = map[string]string{a.PaneID: home}, map[string]int{a.PaneID: os.Getpid()}
 	n.setAgentsAt([]host.Agent{a}, 0, nil)
 	if _, ok := n.agent(childID); !ok {
-		t.Fatalf("pane did not follow rewrite to %s; agents=%v", childID, n.panes.AgentsSnapshot())
+		t.Fatalf("pane did not follow rewrite to %s; agents=%v", childID, n.panes.View().AgentsSnapshot())
 	}
 }
 

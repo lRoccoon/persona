@@ -331,11 +331,9 @@ import UIKit
         startedOn = route.map { UpdateMessage.Path($0.to) }
         let start = StartMessage(display: target.0.display, maxSize: Self.maxSize, fps: budget.fps, maxKbps: budget.maxKbps,
                                  codecs: ["hevc", "h264"], path: startedOn)
-        // The tiers (#6396), when this app has them: they start once the helper's hello says it has them too.
-        let tiers = ScreenTiers.appSupported
-            ? ScreenVideoTiers(.init(bias: bias, budget: tieredBudget, maxSize: Self.maxSize, link: route?.to,
-                                     remembered: Self.settled[settledKey(target.1)]))
-            : nil
+        // The tiers (#6396): they start once the helper's hello says it has them too.
+        let tiers = ScreenVideoTiers(.init(bias: bias, budget: tieredBudget, maxSize: Self.maxSize, link: route?.to,
+                                           remembered: Self.settled[settledKey(target.1)]))
         tier = nil
         tierAt = nil
         let s = ScreenVideoStream(transport: t, start: start, tiers: tiers, onEvent: streamEvents(tiers: tiers))
@@ -396,7 +394,7 @@ import UIKit
         if h.features?.contains("tiers") == true {
             tiers = true
             // On mobile data, the picture starts on Data Saver; until the user chooses, ask (twice at most).
-            if ScreenTiers.appSupported, net.expensive, !net.constrained, ScreenMobileData.shouldAsk, !askMobileData {
+            if net.expensive, !net.constrained, ScreenMobileData.shouldAsk, !askMobileData {
                 ScreenMobileData.markAsked()
                 onHotspot = !net.cellular
                 askMobileData = true

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -125,7 +126,7 @@ func (p personalTodoPort) deliverHandoff(ctx context.Context, store db.PersonalT
 			return modapi.PersonalTodoHandoffResult{}, fmt.Errorf("%w: %w", modapi.ErrPersonalTodoDelivery, err)
 		}
 	}
-	recorded, err := store.RecordPersonalTodoHandoff(ctx, id, op, time.Now().UTC(), handoffsMax)
+	recorded, err := store.RecordPersonalTodoHandoff(ctx, id, op, time.Now().UTC(), ledger.HandoffsMax)
 	if recorded {
 		p.s.todoChangedSoon()
 	}

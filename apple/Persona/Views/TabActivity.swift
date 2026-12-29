@@ -1,3 +1,4 @@
+import BeautifulUI
 import SwiftUI
 
 // Which page is in front, for the two kinds of background work that should only run there: polling and read
@@ -15,7 +16,12 @@ import SwiftUI
 
 extension EnvironmentValues {
     /// Whether this view's tab is the one picked (`TabActivityScope`). True outside any tab.
-    @Entry var tabIsActive = true
+    /// Backed by `BeautifulUI`'s `buiTabIsActive` so package-level views (`SpinningArc`, `BUISpinner`, `ProgressRing`)
+    /// observe the exact same tab visibility without requiring every caller to import `BeautifulUI`.
+    var tabIsActive: Bool {
+        get { buiTabIsActive }
+        set { buiTabIsActive = newValue }
+    }
 }
 
 /// Set on each tab's content in the platform TabView: whether it is in front (`tabIsActive`).
@@ -122,47 +128,9 @@ extension View {
     }
 }
 
-nonisolated enum VisibleScenePolicy {
-    static func permits(_ phase: ScenePhase) -> Bool {
-        #if os(iOS) || os(visionOS)
-        phase == .active
-        #else
-        // A visible Mac window stays useful when another application takes focus.
-        true
-        #endif
-    }
-}
-
-/// Display-only work: mounted, on the selected tab, in an active phone scene and at least partly on screen.
-/// Outside a scroll container no visibility callback arrives, so mounted content is visible by default.
-/// This does not send scene-driven disappear callbacks to business lifecycles such as voice calls.
-struct VisibleWork<Content: View>: View {
-    @Environment(\.tabIsActive) private var tabActive
-    @Environment(\.scenePhase) private var phase
-    @State private var visibility = VisibleWorkState()
-    @ViewBuilder var content: (Bool) -> Content
-
-    var body: some View {
-        content(visibility.eligible(tabActive: tabActive, sceneActive: VisibleScenePolicy.permits(phase)))
-            .onAppear { visibility.mounted = true }
-            .onDisappear { visibility.unmount() }
-            .onScrollVisibilityChange(threshold: 0.01) { visibility.onScreen = $0 }
-    }
-}
-
-nonisolated struct VisibleWorkState {
-    var mounted = false
-    var onScreen = true
-
-    func eligible(tabActive: Bool, sceneActive: Bool) -> Bool {
-        mounted && onScreen && tabActive && sceneActive
-    }
-
-    mutating func unmount() {
-        mounted = false
-        onScreen = true
-    }
-}
+typealias VisibleScenePolicy = BUIVisibleScenePolicy
+typealias VisibleWorkState = BUIVisibleWorkState
+typealias VisibleWork<Content: View> = BUIVisibleWork<Content>
 
 /// A paused display clock emits its current entry once, then finishes: no hidden periodic timer is retained.
 /// Resuming rebuilds the schedule from the current wall time, rather than replaying missed display ticks.

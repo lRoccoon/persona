@@ -31,7 +31,7 @@ func TestAssistantClassificationRespectsHostPane(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n, home := testNode(t)
 			id := "11111111-2222-4333-8444-555555555555"
-			seedLiveAgentLocked(n, id, host.Agent{PaneID: tc.pane})
+			seedLiveAgent(n, id, host.Agent{PaneID: tc.pane})
 			if tc.transcript {
 				p := filepath.Join(home, ".claude", "projects", projectName(filepath.Join(home, ".persona", "assistant")), id+".jsonl")
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {

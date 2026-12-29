@@ -799,7 +799,7 @@ export struct OverviewPage {
                     .layoutWeight(1)
                   SymbolGlyph(Symbols.expand)
                     .fontSize('12vp')
-                    .fontColor([Colors.tertiary])
+                    .fontColor([Colors.secondary])
                 }.width('100%')
 
                 if (item.summary && item.summary.trim().toLowerCase() !== 'ungrouped') {
@@ -990,7 +990,7 @@ export struct OverviewPage {
                   }
                   .layoutWeight(1)
                   .alignItems(HorizontalAlign.Start)
-                  SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.tertiary])
+                  SymbolGlyph(Symbols.expand).fontSize('12vp').fontColor([Colors.secondary])
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)

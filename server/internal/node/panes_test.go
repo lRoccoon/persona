@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr/classic"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -92,14 +93,12 @@ func TestPanesListRefreshesAStaleLayout(t *testing.T) {
 	if got := f.trace("session.snapshot"); len(got) != 1 {
 		t.Errorf("snapshots = %v", got)
 	}
-	n.mu.Lock()
-	l, _ := n.hostBook.LayoutOf(host.Herdr)
+	l, _ := n.panes.View().LayoutOf(host.Herdr)
 	var agedPanes []host.Agent
 	for p := range l.Panes() {
 		agedPanes = append(agedPanes, p)
 	}
-	n.hostBook.AcceptLayout(host.Herdr, 0, panes.NewLayout(nil, nil, agedPanes, nil, time.Now().Add(-time.Minute)))
-	n.mu.Unlock()
+	n.panes.AcceptLayout(n.panes.View().Epoch(), host.Herdr, 0, panes.NewLayout(nil, nil, agedPanes, nil, time.Now().Add(-time.Minute)))
 	f.handle("session.snapshot", func(map[string]any) any { return herdrFail{Code: "boom", Message: "herdr is gone"} })
 	f.handle("session.list", func(map[string]any) any { return herdrFail{Code: "boom", Message: "herdr is gone"} })
 	res, err = n.listPanes(context.Background())
@@ -154,9 +153,9 @@ func TestPaneAddressReachesOnlyTheTerminal(t *testing.T) {
 // A shell pane streams like an agent's: terminal.watch on its address starts the observe on that pane.
 func TestTerminalWatchStreamsAShellByPaneAddress(t *testing.T) {
 	streamingHerdr()
-	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: newState(),
+	n := &Node{panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)})}
-	n.hostBook.AcceptLayout(host.Herdr, 0, panes.NewLayout(nil, nil, []host.Agent{{PaneID: "w1:p1"}}, nil, time.Now()))
+	n.panes.AcceptLayout(n.panes.View().Epoch(), host.Herdr, 0, panes.NewLayout(nil, nil, []host.Agent{{PaneID: "w1:p1"}}, nil, time.Now()))
 	ctx := context.Background()
 	res, err := n.terminalWatch(ctx, "pane:w1:p1", nil)
 	if err != nil {
@@ -370,21 +369,56 @@ func TestPanesListSaysWhatEachHostCanDo(t *testing.T) {
 	}
 }
 
-func seedLiveAgentsLocked(n *Node, agents map[string]host.Agent) {
-	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(agents, n.panes.OnAgentsListSnapshot()))
+// seedGrants are the grants of a scan made up by a test, which judges none.
+type seedGrants struct{ panes.GrantStore }
+
+func (seedGrants) Sweep(panes.View) {}
+
+// seedPlan is the plan of a scan no host has answered: what was cleared in an Antigravity pane stays.
+func seedPlan(n *Node, agents map[string]host.Agent, onList map[string]bool) panes.ScanPlan {
+	v := n.panes.View()
+	return panes.NewScanPlan(v, v.Epoch(), 0, agents, onList, n.agyScan(v, agents, map[string]bool{}))
 }
-func seedLiveAgentLocked(n *Node, id string, a host.Agent) {
-	rows := n.panes.AgentsSnapshot()
+
+// seedAgyReport has the hook of pane report r, whatever it said before.
+func seedAgyReport(n *Node, pane string, r panes.AgyReport) {
+	n.panes.NoteAgyReport(pane, panes.NewAgyJudged(n.panes.View().AgyReport(pane).Conversation(), n.panes.View().AgyClearedSet(pane)), r)
+}
+
+// seedAgyCleared leaves conversation behind in pane, as a clear does; what the hook said before goes with it.
+func seedAgyCleared(n *Node, pane, conversation string) {
+	n.panes.ClearAgyPane(n.paneGrants(), pane, "", conversation)
+}
+
+// seedHostAnswer has the host kind say agents to its snapshot seq.
+func seedHostAnswer(n *Node, kind string, seq uint64, agents []host.Agent, agyRaw map[string]string) {
+	_, _, _ = n.panes.AcceptAnswers(n.panes.View().Epoch(), []panes.HostAnswer{panes.NewHostAnswer(kind, seq, agents, panebind.PaneRows(agents), agyRaw)}, false)
+}
+
+// seedManualWait has a scan find a Codex of the user's in pane.
+func seedManualWait(n *Node, pane string) *panes.Wait {
+	w := panes.NewWait(codexWaitID(), pane, "/", time.Now(), true, "")
+	rows := n.panes.View().AgentsSnapshot()
+	rows[w.ID()] = host.Agent{Agent: "codex", PaneID: pane}
+	n.panes.CommitScan(seedGrants{n.paneGrants()}, seedPlan(n, rows, n.panes.View().OnAgentsListSnapshot()).WithManualWait(w))
+	return w
+}
+
+func seedLiveAgents(n *Node, agents map[string]host.Agent) {
+	n.panes.CommitScan(seedGrants{n.paneGrants()}, seedPlan(n, agents, n.panes.View().OnAgentsListSnapshot()))
+}
+func seedLiveAgent(n *Node, id string, a host.Agent) {
+	rows := n.panes.View().AgentsSnapshot()
 	rows[id] = a
-	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(rows, n.panes.OnAgentsListSnapshot()))
+	n.panes.CommitScan(seedGrants{n.paneGrants()}, seedPlan(n, rows, n.panes.View().OnAgentsListSnapshot()))
 }
-func deleteLiveAgentLocked(n *Node, id string) {
-	rows := n.panes.AgentsSnapshot()
+func deleteLiveAgent(n *Node, id string) {
+	rows := n.panes.View().AgentsSnapshot()
 	delete(rows, id)
-	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(rows, n.panes.OnAgentsListSnapshot()))
+	n.panes.CommitScan(seedGrants{n.paneGrants()}, seedPlan(n, rows, n.panes.View().OnAgentsListSnapshot()))
 }
-func setAgentsListMarkerLocked(n *Node, id string, on bool) {
-	m := n.panes.OnAgentsListSnapshot()
+func setAgentsListMarker(n *Node, id string, on bool) {
+	m := n.panes.View().OnAgentsListSnapshot()
 	if on && m == nil {
 		m = map[string]bool{}
 	}
@@ -393,25 +427,37 @@ func setAgentsListMarkerLocked(n *Node, id string, on bool) {
 	} else {
 		delete(m, id)
 	}
-	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(n.panes.AgentsSnapshot(), m))
+	n.panes.CommitScan(seedGrants{n.paneGrants()}, seedPlan(n, n.panes.View().AgentsSnapshot(), m))
 }
 
-// relabelPaneLocked simulates a scan binding rename through the commit; the caller holds n.mu.
-func relabelPaneLocked(n *Node, pane, id string) string {
-	prev := n.panes.Session(pane)
-	plan := panes.NewScanPlan(n.panes.AgentsSnapshot(), n.panes.OnAgentsListSnapshot()).WithRelabel(pane, id)
-	n.panes.CommitScan(n.paneGrantsLocked(), plan)
+// relabelPane simulates a scan binding rename through the commit.
+func relabelPane(n *Node, pane, id string) string {
+	prev := n.panes.View().Session(pane)
+	plan := seedPlan(n, n.panes.View().AgentsSnapshot(), n.panes.View().OnAgentsListSnapshot()).WithRelabel(pane, id)
+	n.panes.CommitScan(seedGrants{n.paneGrants()}, plan)
 	return prev
 }
 
-func seedOnAgentsListLocked(n *Node, markers map[string]bool) {
-	n.panes.CommitScan(n.paneGrantsLocked(), panes.NewScanPlan(n.panes.AgentsSnapshot(), maps.Clone(markers)))
+func seedOnAgentsList(n *Node, markers map[string]bool) {
+	n.panes.CommitScan(seedGrants{n.paneGrants()}, seedPlan(n, n.panes.View().AgentsSnapshot(), maps.Clone(markers)))
 }
 
-func seedAliasLocked(n *Node, old, id, pane string) {
+func seedAlias(n *Node, old, id, pane string) {
 	n.panes.RegisterAliasForTest(old, id, pane)
 }
 
-func seedLastPanesLocked(n *Node, panes map[string]string) {
+func seedLastPanes(n *Node, panes map[string]string) {
 	n.panes.SetLastPanesForTest(panes)
+}
+
+// crossing runs other in the middle of an operation of the caller's: until it is done, or, held off by a lock the caller
+// has, for long enough to have come through if it could. done says when it ended.
+func crossing(other func()) (done chan struct{}) {
+	done = make(chan struct{})
+	go func() { defer close(done); other() }()
+	select {
+	case <-done:
+	case <-time.After(300 * time.Millisecond):
+	}
+	return done
 }

@@ -386,10 +386,8 @@ func TestCLICallOnlyForTheAssistant(t *testing.T) {
 
 func TestCLICallTaskSpawnUsesLivePaneSession(t *testing.T) {
 	n, hub := runtimeNode(t)
-	n.mu.Lock()
 	n.panes = boundPanes(map[string]string{"w1:p1": "sess-stale"})
-	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
-	n.mu.Unlock()
+	seedLiveAgents(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	taskCall := mcpRelay(t, n, hub)
 
 	// An unknown pane is rejected before the peer/hub call, regardless of forged request identity fields.
@@ -422,10 +420,8 @@ func TestCLICallTaskSpawnUsesLivePaneSession(t *testing.T) {
 // for that session (a worker's task_plan is refused there). What the request says of itself is never read.
 func TestCLICallAgentToolsGoAsThePaneAgent(t *testing.T) {
 	n, hub := runtimeNode(t)
-	n.mu.Lock()
 	n.panes = boundPanes(map[string]string{"w1:p1": "sess-stale", "w2:p2": "sess-bound"})
-	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
-	n.mu.Unlock()
+	seedLiveAgents(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	ask, refused := mcpRelayChecked(t, n, hub)
 	for _, name := range callerTools {
 		if assistantwire.IsA2ATool(name) || name == assistantwire.ExpandEventTool || name == assistantwire.AgentCommunicationTool || name == "secret_store" || isOnePasswordReadTool(name) || name == assistantwire.ArtifactToolName || strings.HasPrefix(name, "resource_") {
@@ -474,9 +470,7 @@ func TestCLICallAgentToolsRefuseUnknownCallers(t *testing.T) {
 	thread := "10000000-0000-0000-0000-000000000001"
 	n.codices = newCodexRegistry()
 	n.codices.threads["c0de-10000000000000000000000000000001"] = codexSource{thread: thread, home: "/profiles/codex"}
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
-	n.mu.Unlock()
+	seedLiveAgents(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	peer := n.peer
 	n.peer = nil
 	t.Cleanup(func() { n.peer = peer })
@@ -1061,9 +1055,7 @@ func TestMCPAssistantOfForcesAttestedInboxWorkerSessionID(t *testing.T) {
 	// GO-CRITICAL-1: Even when an originInbox worker sets assistant:false (with empty or forged session_id / pane),
 	// mcp.call, mcp.tools, and cli.call (callerTools) MUST lock session_id to inboxID, stamp origin="inbox" on calls,
 	// and NEVER escalate assistant to true or spoof another pane.
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{ordinaryID: {PaneID: "w9:p9"}})
-	n.mu.Unlock()
+	seedLiveAgents(n, map[string]host.Agent{ordinaryID: {PaneID: "w9:p9"}})
 	for _, tc := range []struct {
 		name       string
 		req        map[string]any
@@ -1125,10 +1117,8 @@ func TestMCPAssistantOfForcesAttestedInboxWorkerSessionID(t *testing.T) {
 
 func TestWebPublishRequiresVerifiedCallerAcrossHarnesses(t *testing.T) {
 	n, hub := runtimeNode(t)
-	n.mu.Lock()
 	n.panes = boundPanes(map[string]string{"w1:p1": "sess-pane"})
-	seedLiveAgentsLocked(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
-	n.mu.Unlock()
+	seedLiveAgents(n, map[string]host.Agent{"sess-live": {PaneID: "w1:p1"}})
 	_, refused := mcpRelayChecked(t, n, hub)
 
 	// Unverified caller (forged pane / forged session_id without OS lineage) MUST be refused on both mcp.call and cli.call.
@@ -1165,9 +1155,7 @@ func TestWebPublishRequiresVerifiedCallerAcrossHarnesses(t *testing.T) {
 	n.sessionScope = &nodeSessionScope{claude: claudeDir}
 
 	const codexThread = "019a1111-1111-7111-8111-111111111111"
-	n.mu.Lock()
-	seedLiveAgentLocked(n, codexThread, host.Agent{Agent: "codex"})
-	n.mu.Unlock()
+	seedLiveAgent(n, codexThread, host.Agent{Agent: "codex"})
 
 	const rawCLI = "aaaa1111-1111-4111-8111-111111111111"
 	const rawDesk = "bbbb2222-2222-4222-8222-222222222222"

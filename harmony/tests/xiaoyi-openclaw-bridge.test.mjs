@@ -952,3 +952,390 @@ test('isRecordingAllowed, start_recording, and runPreflightCheck fail closed whe
     detail: 'off (hub health unreachable; recording requests will fail closed)'
   });
 });
+
+test('Rfc6455WebSocket destroys late upgrades after close() and enforces payload limits and RFC 6455 frame validation', async () => {
+  const sendRawFrame = (socket, firstByte, payload, { secondByteOverride = null, len64 = null } = {}) => {
+    const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload || '');
+    let header;
+    if (len64 !== null) {
+      header = Buffer.alloc(10);
+      header[0] = firstByte;
+      header[1] = secondByteOverride !== null ? secondByteOverride : 127;
+      header.writeBigUInt64BE(len64, 2);
+    } else if (buf.length < 126) {
+      header = Buffer.from([firstByte, secondByteOverride !== null ? secondByteOverride : buf.length]);
+    } else {
+      header = Buffer.alloc(4);
+      header[0] = firstByte;
+      header[1] = secondByteOverride !== null ? secondByteOverride : 126;
+      header.writeUInt16BE(buf.length, 2);
+    }
+    socket.write(Buffer.concat([header, buf]));
+  };
+
+  // 1. Late 101 upgrade after close() while CONNECTING must NOT resurrect socket or emit open.
+  let upgradedServerSocket = null;
+  let releaseUpgrade = null;
+  let serverSocketClosed = false;
+  const delayedUpgradeServer = http.createServer((_req, res) => {
+    res.statusCode = 426;
+    res.end();
+  });
+  delayedUpgradeServer.on('upgrade', (req, socket) => {
+    upgradedServerSocket = socket;
+    socket.on('error', () => {});
+    socket.on('end', () => socket.destroy());
+    socket.on('close', () => { serverSocketClosed = true; });
+    socket.resume();
+    const key = req.headers['sec-websocket-key'];
+    const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    releaseUpgrade = () => {
+      if (!socket.destroyed && socket.writable) {
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+        );
+      }
+    };
+  });
+  await new Promise((resolve) => delayedUpgradeServer.listen(0, '127.0.0.1', resolve));
+  const delayedUrl = `ws://127.0.0.1:${delayedUpgradeServer.address().port}/ws`;
+  try {
+    const ws = new Rfc6455WebSocket(delayedUrl);
+    let openFired = false;
+    let closeCount = 0;
+    ws.addEventListener('open', () => { openFired = true; });
+    ws.addEventListener('close', () => { closeCount++; });
+    // Wait until the server has received the upgrade request, then close before 101 is sent.
+    const waitStart = Date.now();
+    while (!releaseUpgrade && Date.now() - waitStart < 1500) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.ok(releaseUpgrade, 'server should receive upgrade request');
+    ws.close(1000, 'cancel-before-upgrade');
+    // Also exercise the in-flight upgrade event race directly on the already-closed request.
+    let lateSocketDestroyed = false;
+    ws._req.emit(
+      'upgrade',
+      { headers: { 'sec-websocket-accept': 'ignored' } },
+      { destroy() { lateSocketDestroyed = true; } },
+      Buffer.alloc(0)
+    );
+    releaseUpgrade();
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(openFired, false, 'late 101 upgrade must never emit open on a closed socket');
+    assert.equal(ws.readyState, 3);
+    assert.equal(closeCount, 1);
+    assert.equal(lateSocketDestroyed, true, 'late upgraded socket must be destroyed immediately');
+    assert.equal(serverSocketClosed || Boolean(upgradedServerSocket?.destroyed), true);
+  } finally {
+    try { upgradedServerSocket?.destroy(); } catch (_) {}
+    await new Promise((resolve) => delayedUpgradeServer.close(resolve));
+  }
+
+  // 2. Oversized single frame, oversized fragmented message, and malformed control/fragment frames fail closed.
+  const runFrameCase = async (sendMalicious, expectedCode) => {
+    let activeSocket = null;
+    const rawServer = http.createServer((_req, res) => { res.statusCode = 426; res.end(); });
+    rawServer.on('upgrade', (req, socket) => {
+      activeSocket = socket;
+      socket.on('error', () => {});
+      socket.on('end', () => socket.destroy());
+      socket.resume();
+      const key = req.headers['sec-websocket-key'];
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+      );
+      sendMalicious(socket);
+    });
+    await new Promise((resolve) => rawServer.listen(0, '127.0.0.1', resolve));
+    const url = `ws://127.0.0.1:${rawServer.address().port}/ws`;
+    try {
+      const ws = new Rfc6455WebSocket(url, { maxPayloadBytes: 64, maxFragments: 4 });
+      const messages = [];
+      const errors = [];
+      const closed = await new Promise((resolve) => {
+        ws.addEventListener('message', (ev) => messages.push(ev.data));
+        ws.addEventListener('error', (err) => errors.push(err));
+        ws.addEventListener('close', (ev) => resolve(ev));
+      });
+      assert.equal(messages.length, 0);
+      assert.ok(errors.length >= 1, 'protocol or size violation should emit error');
+      assert.equal(closed.code, expectedCode);
+      assert.equal(ws.readyState, 3);
+    } finally {
+      try { activeSocket?.destroy(); } catch (_) {}
+      await new Promise((resolve) => rawServer.close(resolve));
+    }
+  };
+
+  // Oversized single text frame (128 > 64) -> 1009
+  await runFrameCase((socket) => sendRawFrame(socket, 0x81, Buffer.alloc(128, 0x61)), 1009);
+  // Oversized fragmented message (40 + 40 = 80 > 64) -> 1009
+  await runFrameCase((socket) => {
+    sendRawFrame(socket, 0x01, Buffer.alloc(40, 0x61));
+    sendRawFrame(socket, 0x80, Buffer.alloc(40, 0x62));
+  }, 1009);
+  // 64-bit length with MSB set (>= 2^63) -> 1002
+  await runFrameCase((socket) => sendRawFrame(socket, 0x81, Buffer.alloc(0), { len64: 1n << 63n }), 1002);
+  // Fragmented Ping control frame (fin=0) -> 1002
+  await runFrameCase((socket) => sendRawFrame(socket, 0x09, Buffer.from('hi')), 1002);
+  // Control frame payload > 125 bytes -> 1002
+  await runFrameCase((socket) => sendRawFrame(socket, 0x89, Buffer.alloc(126, 0x70)), 1002);
+  // Unexpected continuation frame with no active fragment -> 1002
+  await runFrameCase((socket) => sendRawFrame(socket, 0x80, Buffer.from('orphan')), 1002);
+  // Interleaved new data frame during active fragmentation -> 1002
+  await runFrameCase((socket) => {
+    sendRawFrame(socket, 0x01, Buffer.from('part1'));
+    sendRawFrame(socket, 0x81, Buffer.from('interleaved'));
+  }, 1002);
+  // Non-zero RSV1 bit when no extensions negotiated -> 1002
+  await runFrameCase((socket) => sendRawFrame(socket, 0xC1, Buffer.from('rsv')), 1002);
+  // 1-byte close frame payload -> 1002
+  await runFrameCase((socket) => sendRawFrame(socket, 0x88, Buffer.from([0x03])), 1002);
+  // Repeated empty continuation frames exceeding maxFragments -> 1009
+  await runFrameCase((socket) => {
+    sendRawFrame(socket, 0x01, Buffer.alloc(0));
+    for (let i = 0; i < 6; i++) sendRawFrame(socket, 0x00, Buffer.alloc(0));
+  }, 1009);
+});
+
+test('PersonaHubClient.askPersona honors pre-send cancellation, catches final items on idle, and handles non-prefix rewrites', async () => {
+  // 1. Pre-send cancellation during resolveMainConversation or baseline read must never publish target or POST /messages.
+  let postedCount = 0;
+  let cancelFlag = false;
+  const targetsPublished = [];
+  const preCancelClient = new PersonaHubClient(
+    { hubUrl: 'https://hub.example.test', hubToken: 'tok', askTimeoutMs: 2000 },
+    async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/v1/assistant') {
+        return Response.json({ main: 'main-1', main_machine_id: 'm1', conversations: [] });
+      }
+      if (path.endsWith('/items')) {
+        // Cancel during readBaseline: onTarget must NOT have fired yet.
+        cancelFlag = true;
+        return Response.json({ items: [] });
+      }
+      if (init.method === 'POST' && path.endsWith('/messages')) {
+        postedCount++;
+        return Response.json({ ok: true });
+      }
+      return Response.json({ items: [] });
+    }
+  );
+  const preCancelRes = await preCancelClient.askPersona('Do not send this', {
+    isCancelled: () => cancelFlag,
+    onTarget: (target) => targetsPublished.push(target)
+  });
+  assert.equal(preCancelRes.canceled, true);
+  assert.equal(postedCount, 0, 'canceled askPersona must never post /messages to Hub');
+  assert.equal(targetsPublished.length, 0, 'onTarget must not publish before POST /messages starts');
+
+  // 2. Final /items catch-up after observing idle captures text written between /items and /sessions.
+  let itemsCall = 0;
+  const chunks = [];
+  const catchupClient = new PersonaHubClient(
+    { hubUrl: 'https://hub.example.test', hubToken: 'tok', askTimeoutMs: 2000 },
+    async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/v1/assistant') {
+        return Response.json({ main: 'main-1', main_machine_id: 'm1', conversations: [] });
+      }
+      if (init.method === 'POST' && path.endsWith('/messages')) {
+        return Response.json({ ok: true });
+      }
+      if (path.endsWith('/items')) {
+        itemsCall++;
+        if (itemsCall === 1) return Response.json({ items: [{ seq: 1, kind: 'text', role: 'assistant', text: 'Old' }] });
+        if (itemsCall === 2) return Response.json({ items: [{ seq: 2, kind: 'text', role: 'assistant', text: 'Part 1' }] });
+        return Response.json({ items: [{ seq: 2, kind: 'text', role: 'assistant', text: 'Part 1\n\nFinal answer.' }] });
+      }
+      if (path === '/api/v1/sessions') {
+        // Session flipped idle right after itemsCall === 2 while final text was written.
+        return Response.json({ sessions: [{ id: 'main-1', machine_id: 'm1', assistant: true, state: 'idle' }] });
+      }
+      return new Response('not found', { status: 404 });
+    }
+  );
+  const catchupRes = await catchupClient.askPersona('Give full answer', {
+    onChunk: (delta, lastChunk) => chunks.push({ delta, lastChunk })
+  });
+  assert.equal(catchupRes.canceled, false);
+  assert.equal(catchupRes.text, 'Part 1\n\nFinal answer.');
+  assert.ok(chunks.some((c) => c.delta === '\n\nFinal answer.'));
+  assert.equal(chunks.at(-1).lastChunk, true);
+
+  // 3. Non-prefix rewrite followed by subsequent growth ('red' -> 'blue' -> 'blue sky')
+  // must NOT append ' sky' onto stale streamed 'red', while returning authoritative 'blue sky'.
+  let rewriteItemsCall = 0;
+  let rewriteSessionsCall = 0;
+  const rewriteChunks = [];
+  const rewriteClient = new PersonaHubClient(
+    { hubUrl: 'https://hub.example.test', hubToken: 'tok', askTimeoutMs: 3000 },
+    async (url, init = {}) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/v1/assistant') {
+        return Response.json({ main: 'main-1', main_machine_id: 'm1', conversations: [] });
+      }
+      if (init.method === 'POST' && path.endsWith('/messages')) {
+        return Response.json({ ok: true });
+      }
+      if (path.endsWith('/items')) {
+        rewriteItemsCall++;
+        if (rewriteItemsCall === 1) return Response.json({ items: [] });
+        if (rewriteItemsCall === 2) {
+          return Response.json({ items: [{ seq: 2, kind: 'text', role: 'assistant', text: 'red' }] });
+        }
+        if (rewriteItemsCall === 3) {
+          return Response.json({ items: [{ seq: 2, kind: 'text', role: 'assistant', text: 'blue' }] });
+        }
+        return Response.json({ items: [{ seq: 2, kind: 'text', role: 'assistant', text: 'blue sky' }] });
+      }
+      if (path === '/api/v1/sessions') {
+        rewriteSessionsCall++;
+        const state = rewriteSessionsCall < 3 ? 'working' : 'idle';
+        return Response.json({ sessions: [{ id: 'main-1', machine_id: 'm1', assistant: true, state }] });
+      }
+      return new Response('not found', { status: 404 });
+    }
+  );
+  const rewriteRes = await rewriteClient.askPersona('Rewrite test', {
+    onChunk: (delta, lastChunk) => rewriteChunks.push({ delta, lastChunk })
+  });
+  assert.equal(rewriteRes.text, 'blue sky');
+  const streamedCombined = rewriteChunks.map((c) => c.delta).join('');
+  assert.equal(streamedCombined, 'red', 'must not append post-rewrite suffix onto stale streamed text');
+});
+
+test('handleOpenClawRpc rejects duplicate active taskId and OpenClawBridge bounds and cleans sessionServerMap', async () => {
+  // 1. Duplicate in-flight taskId must be rejected with -32602 without clobbering the active task handle.
+  let releaseFirst = null;
+  let firstStarted = null;
+  const startedPromise = new Promise((r) => { firstStarted = r; });
+  const interrupts = [];
+  const stubHub = {
+    async interrupt(machineId, sessionId) {
+      interrupts.push({ machineId, sessionId });
+    },
+    async askPersona(_q, { onTarget, isCancelled }) {
+      onTarget?.({ machineId: 'm1', sessionId: 'main-1' });
+      firstStarted?.();
+      await new Promise((r) => { releaseFirst = r; });
+      return { text: 'done', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+    }
+  };
+  const activeTasks = new Map();
+  const out = [];
+  const firstRun = handleOpenClawRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'req-1',
+      method: 'SendMessage',
+      params: { taskId: 'dup-task-1', message: { parts: [{ text: 'first run' }] } }
+    },
+    stubHub,
+    (f) => out.push(f),
+    activeTasks
+  );
+  await startedPromise;
+
+  const dupOut = [];
+  await handleOpenClawRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'req-2',
+      method: 'SendMessage',
+      params: { taskId: 'dup-task-1', message: { parts: [{ text: 'duplicate run' }] } }
+    },
+    stubHub,
+    (f) => dupOut.push(f),
+    activeTasks
+  );
+  assert.equal(dupOut.length, 1);
+  assert.equal(dupOut[0].error?.code, -32602);
+  assert.match(dupOut[0].error?.message || '', /already in progress/i);
+
+  const cancelOut = [];
+  await handleOpenClawRpc(
+    {
+      jsonrpc: '2.0',
+      id: 'req-cancel',
+      method: 'CancelTask',
+      params: { taskId: 'dup-task-1' }
+    },
+    stubHub,
+    (f) => cancelOut.push(f),
+    activeTasks
+  );
+  assert.equal(cancelOut[0].result.status.state, 'canceled');
+  assert.equal(interrupts.length, 1);
+  releaseFirst?.();
+  await firstRun;
+  assert.equal(activeTasks.size, 0);
+
+  // 2. OpenClawBridge bounds sessionServerMap, deletes on clearContext, and clears on stop().
+  const wsServer = createMockWsServer();
+  const wsUrl = await wsServer.listen();
+  const silentLogger = { info() {}, warn() {}, error() {} };
+  const bridge = new OpenClawBridge(
+    {
+      wsUrl,
+      wsUrl2: '',
+      authMode: 'huawei',
+      ak: 'ak',
+      sk: 'sk',
+      agentId: 'agent-map',
+      hubUrl: 'https://hub.example.test',
+      hubToken: 'tok',
+      manager: '',
+      heartbeatMs: 30000,
+      askTimeoutMs: 2000
+    },
+    { logger: silentLogger }
+  );
+  test.after(() => bridge.stop());
+  bridge.start();
+  try {
+    const conn = await wsServer.waitForConnections(1);
+    await conn.waitForMessage((m) => m.msgType === 'clawd_bot_init');
+
+    for (let i = 0; i < 80; i++) {
+      conn.sendJson({
+        agentId: 'agent-map',
+        jsonrpc: '2.0',
+        id: `ping-${i}`,
+        method: 'ping',
+        sessionId: `sess-${i}`,
+        params: {}
+      });
+    }
+    await conn.waitForMessage((m) => m.msgType === 'agent_response' && JSON.parse(m.msgDetail).id === 'ping-79');
+    assert.ok(bridge.sessionServerMap.size <= 64, `sessionServerMap should be bounded (got ${bridge.sessionServerMap.size})`);
+    assert.equal(bridge.sessionServerMap.has('sess-79'), true);
+    assert.equal(bridge.sessionServerMap.has('sess-0'), false);
+
+    conn.sendJson({
+      agentId: 'agent-map',
+      jsonrpc: '2.0',
+      id: 'clear-79',
+      method: 'clearContext',
+      sessionId: 'sess-79',
+      params: {}
+    });
+    await conn.waitForMessage((m) => m.msgType === 'agent_response' && JSON.parse(m.msgDetail).id === 'clear-79');
+    assert.equal(bridge.sessionServerMap.has('sess-79'), false, 'clearContext must drop sessionServerMap entry');
+
+    bridge.stop();
+    assert.equal(bridge.sessionServerMap.size, 0, 'stop() must clear sessionServerMap');
+  } finally {
+    bridge.stop();
+    await wsServer.close();
+  }
+});

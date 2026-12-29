@@ -301,7 +301,7 @@ func TestCheckPaneRefusesDialog(t *testing.T) {
 func TestDialogKeysCheckRevision(t *testing.T) {
 	trust := screenFixture(t, "claude-2.1.312-trust-162.txt")
 	f := &fakePane{screens: []string{trust}}
-	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
+	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
 	ctx := context.Background()
 	rev := screenDialogRev(t, trust)
 	_, keys, pre, err := n.dialogKeys(ctx, "s1", rev, "2")
@@ -330,7 +330,7 @@ func TestDialogCardAndAnswerOnACutPane(t *testing.T) {
 	questions := screenFixture(t, "claude-2.1.318-questions-wrapped-100.txt")
 	cjk := strings.Repeat("一行很长的中文输出，说明这次发布要注意的事\n", 40)
 	f := &fakePane{screens: []string{cjk + questions}, plainCutOver: 30}
-	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
+	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
 	ctx := context.Background()
 	text, _, err := n.screen(ctx, "s1", screen.DialogLines, "", false) // what session.screen gives the hub for its card
 	if err != nil {
@@ -359,7 +359,7 @@ func TestDialogCardAndAnswerOnACutPane(t *testing.T) {
 	// no card is made from part of it, and an answer presses nothing, since another command could end the same way.
 	danger := screenFixture(t, "claude-2.1.316-danger-rm-120.txt")
 	g := &fakePane{screens: []string{cjk + danger}, plainCutOver: 12}
-	m := &Node{hosts: herdrHosts(g.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
+	m := &Node{hosts: herdrHosts(g.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
 	if text, _, err := m.screen(ctx, "s1", screen.DialogLines, "", false); err == nil {
 		t.Fatalf("a card's read of a cut permission: %q", text)
 	}
@@ -385,7 +385,7 @@ func TestDialogKeysAcrossWidths(t *testing.T) {
 	wide := screenFixture(t, "claude-2.1.318-questions-wrapped-100.txt")
 	f := &fakePane{screens: []string{wide}}
 	var logs bytes.Buffer
-	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), logger: log.New(&logs, "", 0)}
+	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), logger: log.New(&logs, "", 0)}
 	ctx := context.Background()
 	rev := dialogRev(wide, screen.DialogLines, "", "") // what session.screen gives the hub for its card
 	if rev == "" || rev != screenDialogRev(t, wide) {
@@ -433,7 +433,7 @@ func TestDialogKeysAcrossWidths(t *testing.T) {
 func TestDialogKeysWhileTheCountdownRuns(t *testing.T) {
 	wide := screenFixture(t, "claude-2.1.322-danger-shell-120.txt")
 	f := &fakePane{screens: []string{wide}}
-	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
+	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
 	ctx := context.Background()
 	rev := dialogRev(wide, screen.DialogLines, "", "") // the card's
 	for _, name := range []string{"later-120", "57", "later-57", "40"} {
@@ -466,7 +466,7 @@ func TestDialogKeysOnACutPromptWhileTheCountdownRuns(t *testing.T) {
 	card := head + screenFixture(t, "claude-2.1.337-danger-cut-127.txt")
 	later := head + screenFixture(t, "claude-2.1.337-danger-cut-later-127.txt")
 	f := &fakePane{screens: []string{card}, plainCutOver: 1000} // reads are the pane's last rows
-	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
+	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
 	ctx := context.Background()
 	text, _, err := n.screen(ctx, "s1", screen.DialogLines, "", false) // what session.screen gives the hub for its card
 	if err != nil {
@@ -520,7 +520,7 @@ func TestDialogKeysOnACutPromptWhileTheCountdownRuns(t *testing.T) {
 func TestDialogCardOfAPromptTallerThanTheBottomRows(t *testing.T) {
 	pane := screenFixture(t, "claude-2.1.337-danger-tall-120.txt")
 	f := &fakePane{screens: []string{pane}, plainCutOver: 1000} // reads are the pane's last rows
-	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
+	n := &Node{hosts: herdrHosts(f.serve(t)), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil)}
 	ctx := context.Background()
 	read := func(params map[string]any) (string, string) { // session.screen as a hub asks for a card's read
 		t.Helper()

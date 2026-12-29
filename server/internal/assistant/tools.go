@@ -296,7 +296,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	}
 	if requestrole.MarksNotOwner(name) { // what a conversation not the owner's asks of these is not the owner's either
 		notOwner, known := s.notOwnerSession(ctx, machine, self)
-		if !known && name != "kb_update" && name != "kb_get" { // KB reads and updates can enforce non-owner limits themselves.
+		if !known && name != "kb_update" && name != "kb_get" && name != "direction_get" { // These tools enforce non-owner limits themselves.
 			return "", i18n.Err("assistant-aside.source_unverified")
 		}
 		ctx = requestrole.WithNotOwner(ctx, notOwner || !known)
@@ -375,8 +375,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolTodoRepositories(ctx, machine, self, name, args)
 	case "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "todo_split", "todo_merge", "todo_external_run":
 		return s.toolTodo(ctx, machine, self, name, args) // todo_tools.go
-	case "direction_get":
-		return s.toolDirectionGet(ctx, self, args)
 	case "direction_name":
 		return s.toolDirectionName(ctx, self, args) // direction_progress.go
 	case "leader_progress":
@@ -389,7 +387,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", errors.New("remote knowledge folders are only available in private sessions")
 		}
 		return s.knowledge.FolderTool(ctx, name, args)
-	case "kb_search", "kb_list", "kb_get", "kb_update", "memory_remember", "kb_graph", "kb_relations":
+	case "direction_get", "kb_search", "kb_list", "kb_get", "kb_update", "memory_remember", "kb_graph", "kb_relations":
 		space, spaceKnown := s.selfSpace(ctx, self)
 		_, guest, guestErr := s.guestOf(ctx, machine, self)
 		policy := s.trackPolicy(ctx, space)
@@ -403,6 +401,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		ctx = kbrel.WithCaller(ctx, kbrel.Caller{Space: space, Known: spaceKnown && guestErr == nil, Guest: guest || guestErr != nil, NoKBWrite: policy.DeniesKBWrite(),
 			SpaceDenyMainRead: func(target string) bool { return s.trackPolicy(ctx, target).DeniesMainRead() }})
+		if name == "direction_get" {
+			return s.toolDirectionGet(ctx, self, args, kbtools.CanReadProjectWorkspaces(ctx))
+		}
 		// What kb_update writes is checked for plaintext credentials and track kb_write rules; known sensitive topic
 		// categories are allowed and returned so kb_update marks the stored entry for use-side gating. On tagging
 		// timeout or failure, mark info unknown so EvaluateKBWrite fails closed rather than storing untagged text.

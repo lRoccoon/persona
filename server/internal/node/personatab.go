@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 )
 
 // Every tab Persona opens for an agent is marked with personaTabToken (herdr keeps a pane's metadata tokens until the
@@ -145,7 +146,8 @@ func (n *Node) updatePersonaTabOnSessionMove(ctx context.Context, hh *herdrHost,
 	}
 	owned := false
 	n.mu.Lock()
-	l, _ := n.hostBook.LayoutOf(host.Herdr)
+	v := n.panes.View()
+	l, _ := v.LayoutOf(host.Herdr)
 	for p := range l.Panes() {
 		if p.PaneID == pane && p.Tokens[personaTabToken] != "" {
 			owned = true
@@ -186,7 +188,7 @@ func (n *Node) updatePersonaTabOnSessionMove(ctx context.Context, hh *herdrHost,
 // the start did not know it yet, "" for a pane the user opened. herdr's persona_tab token, else the node's own record
 // on an engine that keeps no marks. On Orca a matching creation receipt can restore the mark after a node restart.
 // n.mu is held.
-func (n *Node) personaTabLocked(p host.Agent) string {
+func (n *Node) personaTabLocked(v panes.View, p host.Agent) string {
 	if id := p.Tokens[personaTabToken]; id != "" {
 		return id
 	}
@@ -194,7 +196,7 @@ func (n *Node) personaTabLocked(p host.Agent) string {
 	if host.ParsePane(p.PaneID).Kind != host.Orca {
 		return id
 	}
-	bound := n.panes.Session(p.PaneID)
+	bound := v.Session(p.PaneID)
 	if id == "" {
 		// After a node restart there is no live mark; only a matching receipt
 		// may restore one. A binding alone never owns a terminal.
@@ -239,7 +241,7 @@ func (n *Node) namePersonaTab(ctx context.Context, pane, id string) {
 	}
 	n.mu.Lock()
 	mark, found := "", false
-	for _, l := range n.hostBook.Layouts() {
+	for _, l := range n.panes.View().Layouts() {
 		for p := range l.Panes() {
 			if p.PaneID == pane {
 				mark, found = p.Tokens[personaTabToken], true
@@ -323,13 +325,14 @@ func (n *Node) closeWorktreeShells(ctx context.Context, launch host.Launcher, ws
 	_, marks := h.(host.MetadataReporter)
 	var shells []host.Agent
 	n.mu.Lock()
+	v := n.panes.View()
 	inUse := map[string]bool{}
-	for _, a := range n.panes.Agents() {
+	for _, a := range v.Agents() {
 		inUse[a.PaneID] = true
 	}
-	l, _ := n.hostBook.LayoutOf(h.Kind())
+	l, _ := v.LayoutOf(h.Kind())
 	for p := range l.Panes() {
-		if p.WorkspaceID == ws && p.PaneID != "" && p.PaneID != keep && n.worktreeShellLocked(p, marks, inUse) {
+		if p.WorkspaceID == ws && p.PaneID != "" && p.PaneID != keep && n.worktreeShellLocked(v, p, marks, inUse) {
 			shells = append(shells, p)
 		}
 	}

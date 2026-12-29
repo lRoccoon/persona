@@ -54,6 +54,19 @@ type prFeedbackBook struct {
 	timers  map[string]*prFeedbackTimer
 }
 
+// announceDelivered has deliver announce obs unless the window already holds it, and records it only once deliver says
+// it went out: a failed delivery's churn cannot suppress its own retry (#34981), and the other channel's echo still
+// coalesces. It is false when obs was coalesced and deliver did not run.
+func (b *prFeedbackBook) announceDelivered(obs coalesce.PRObservation, deliver func() bool) bool {
+	if b.prWindow.Peek(obs) != coalesce.VerdictEmit {
+		return false
+	}
+	if deliver() {
+		b.prWindow.Commit(obs)
+	}
+	return true
+}
+
 type prFeedbackTimer struct {
 	at    time.Time
 	timer *time.Timer

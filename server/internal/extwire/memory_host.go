@@ -41,6 +41,20 @@ type MemoryEngineBinding struct {
 	TimeoutMS       int           `json:"timeout_ms"`
 }
 
+// MemoryTimeoutScope names the caller budget whose deadline owns a read.
+// It is in-process attribution only and never serialized.
+type MemoryTimeoutScope string
+
+const (
+	// MemoryTimeoutScopeUnspecified is a legacy pool or handoff budget: its
+	// caller deadline is exempt from failure accounting.
+	MemoryTimeoutScopeUnspecified MemoryTimeoutScope = ""
+	// MemoryTimeoutScopeMain is the main-conversation automatic injection budget.
+	MemoryTimeoutScopeMain MemoryTimeoutScope = "main"
+	// MemoryTimeoutScopeSearch is an active kb_search or scene-read budget.
+	MemoryTimeoutScopeSearch MemoryTimeoutScope = "search"
+)
+
 // MemoryReadBounds bound a complete read of one memory_sources contribution.
 type MemoryReadBounds struct {
 	// PageLimit is the limit each call asks for. MaxPages (when > 0), ReadTimeout and TotalMost bound the complete read, never a prefix.
@@ -51,6 +65,8 @@ type MemoryReadBounds struct {
 	// CallTimeout bounds one call; AnswerMost is the most bytes one answer may hold.
 	CallTimeout time.Duration
 	AnswerMost  int
+	// TimeoutScope attributes a caller-owned deadline to an independent backoff scope.
+	TimeoutScope MemoryTimeoutScope `json:"-"`
 }
 
 // MemorySourceRead is what one memory_sources contribution answered: its pages in the order read, or why none (Err;

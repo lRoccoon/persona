@@ -146,26 +146,26 @@ extension Machine {
         canDeploy = try c.decodeIfPresent(Bool.self, forKey: .canDeploy)
         deployReason = try c.decodeIfPresent(String.self, forKey: .deployReason)
         deployPhase = try c.decodeIfPresent(String.self, forKey: .deployPhase)
-        linkSwitch = try? c.decodeIfPresent(MachineLinkSwitch.self, forKey: .linkSwitch)
+        linkSwitch = c.decodeLossyIfPresent(MachineLinkSwitch.self, forKey: .linkSwitch)
         system = try c.decodeIfPresent(MachineSystem.self, forKey: .system)
         engine = try c.decodeIfPresent(MachineEngine.self, forKey: .engine) ?? .herdr
         engines = try c.decodeIfPresent([DetectedEngine].self, forKey: .engines) ?? []
-        engineHosts = try? c.decodeIfPresent([String].self, forKey: .engineHosts)
-        engineDefault = try? c.decodeIfPresent(String.self, forKey: .engineDefault)
-        desktop = try? c.decodeIfPresent(MachineDesktop.self, forKey: .desktop)
-        computer = try? c.decodeIfPresent(MachineComputer.self, forKey: .computer)
-        browser = try? c.decodeIfPresent(MachineBrowser.self, forKey: .browser)
-        iphone = try? c.decodeIfPresent(MachineIPhone.self, forKey: .iphone)
-        clipboard = try? c.decodeIfPresent(MachineClipboard.self, forKey: .clipboard)
-        hubID = try? c.decodeIfPresent(String.self, forKey: .hubID)
-        hubName = try? c.decodeIfPresent(String.self, forKey: .hubName)
-        machineUID = try? c.decodeIfPresent(String.self, forKey: .machineUID)
-        route = try? c.decodeIfPresent(MachineHubRoute.self, forKey: .route)
+        engineHosts = c.decodeLossyIfPresent([String].self, forKey: .engineHosts)
+        engineDefault = c.decodeLossyIfPresent(String.self, forKey: .engineDefault)
+        desktop = c.decodeLossyIfPresent(MachineDesktop.self, forKey: .desktop)
+        computer = c.decodeLossyIfPresent(MachineComputer.self, forKey: .computer)
+        browser = c.decodeLossyIfPresent(MachineBrowser.self, forKey: .browser)
+        iphone = c.decodeLossyIfPresent(MachineIPhone.self, forKey: .iphone)
+        clipboard = c.decodeLossyIfPresent(MachineClipboard.self, forKey: .clipboard)
+        hubID = c.decodeLossyIfPresent(String.self, forKey: .hubID)
+        hubName = c.decodeLossyIfPresent(String.self, forKey: .hubName)
+        machineUID = c.decodeLossyIfPresent(String.self, forKey: .machineUID)
+        route = c.decodeLossyIfPresent(MachineHubRoute.self, forKey: .route)
         hubGroup = try c.decodeIfPresent(String.self, forKey: .hubGroup)
-        groupLabel = try? c.decodeIfPresent(String.self, forKey: .groupLabel)
-        trust = try? c.decodeIfPresent(String.self, forKey: .trust)
-        errorCode = try? c.decodeIfPresent(String.self, forKey: .errorCode)
-        manager = try? c.decodeIfPresent(String.self, forKey: .manager)
+        groupLabel = c.decodeLossyIfPresent(String.self, forKey: .groupLabel)
+        trust = c.decodeLossyIfPresent(String.self, forKey: .trust)
+        errorCode = c.decodeLossyIfPresent(String.self, forKey: .errorCode)
+        manager = c.decodeLossyIfPresent(String.self, forKey: .manager)
     }
 }
 
@@ -189,9 +189,9 @@ nonisolated struct MachineHubRoute: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        via = (try? c.decodeIfPresent(String.self, forKey: .via)) ?? ""
-        hops = (try? c.decodeIfPresent(Int.self, forKey: .hops)) ?? 0
-        rttMS = try? c.decodeIfPresent(Int.self, forKey: .rttMS)
+        via = c.decodeLossy(String.self, forKey: .via, default: "")
+        hops = c.decodeLossy(Int.self, forKey: .hops, default: 0)
+        rttMS = c.decodeLossyIfPresent(Int.self, forKey: .rttMS)
     }
 }
 
@@ -365,10 +365,10 @@ nonisolated struct MachineScreenVideo: Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 0
-        codecs = (try? c.decodeIfPresent([String].self, forKey: .codecs)) ?? []
+        codecs = c.decodeLossy([String].self, forKey: .codecs, default: [])
         permission = try c.decodeIfPresent(String.self, forKey: .permission)
-        asked = (try? c.decodeIfPresent(Bool.self, forKey: .asked)) ?? false
-        x264 = (try? c.decodeIfPresent(String.self, forKey: .x264)) ?? nil
+        asked = c.decodeLossy(Bool.self, forKey: .asked, default: false)
+        x264 = c.decodeLossyIfPresent(String.self, forKey: .x264)
     }
 
     /// The node offers the video channel at all: the Picture / Quality switcher appears only then (#3954).
@@ -399,7 +399,7 @@ nonisolated struct MachineScreenInput: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 0
         permission = try c.decodeIfPresent(String.self, forKey: .permission)
-        asked = (try? c.decodeIfPresent(Bool.self, forKey: .asked)) ?? false
+        asked = c.decodeLossy(Bool.self, forKey: .asked, default: false)
     }
 
     /// The node reads this phone's records (version 1).
@@ -452,218 +452,516 @@ nonisolated struct PhoneScreenWindow: Decodable, Hashable, Sendable, Identifiabl
     var id: String { "\(pid)/\(window)" }
 }
 
-/// A Mac the assistant may operate through Cua Driver (the hub's plugin cua, docs/extensions/computer-use.md). `enabled`: the user
-/// turned it on for this machine; the rest is what its node found when last asked, and only for an enabled one.
-/// A Linux computer's own desktop over VNC (#18142, the hub's proto.Desktop): what its node read of the RFB handshake on
-/// its loopback, before any sign-in. `vnc` says a server greeted; whether a sign-in or the first frame works is only
-/// known once the live screen connects.
-nonisolated struct MachineDesktop: Codable, Hashable, Sendable {
-    var vnc = false
-    /// The loopback port it greeted on (configurable on the computer; 5900 by default and from a hub that sends none).
-    var port: Int? = nil
-    /// Its greeting ("RFB 003.008").
-    var version: String? = nil
-    /// The RFB security types it offered (1 None, 2 VNC Authentication, 19 VeNCrypt, 30 Apple Remote Desktop…).
-    var securityTypes: [Int] = []
-    /// The live-screen hardware video channel this computer's node advertises (a Windows node with Persona Screen).
-    var screenVideo: MachineScreenVideo? = nil
+/// Nonisolated namespace for `Models.swift` wire structs that use property wrappers under
+/// `-default-isolation MainActor` without tripping Swift's mutable-property isolation check.
+nonisolated enum ModelsWireScope {
+    /// A Mac the assistant may operate through Cua Driver (the hub's plugin cua, docs/extensions/computer-use.md). `enabled`: the user
+    /// turned it on for this machine; the rest is what its node found when last asked, and only for an enabled one.
+    /// A Linux computer's own desktop over VNC (#18142, the hub's proto.Desktop): what its node read of the RFB handshake on
+    /// its loopback, before any sign-in. `vnc` says a server greeted; whether a sign-in or the first frame works is only
+    /// known once the live screen connects.
+    struct MachineDesktop: Codable, Hashable, Sendable {
+        @DefaultFalse var vnc: Bool = false
+        /// The loopback port it greeted on (configurable on the computer; 5900 by default and from a hub that sends none).
+        @LossyOptional var port: Int? = nil
+        /// Its greeting ("RFB 003.008").
+        @LossyOptional var version: String? = nil
+        /// The RFB security types it offered (1 None, 2 VNC Authentication, 19 VeNCrypt, 30 Apple Remote Desktop…).
+        @DefaultEmpty var securityTypes: [Int] = []
+        /// The live-screen hardware video channel this computer's node advertises (a Windows node with Persona Screen).
+        @LossyOptional var screenVideo: MachineScreenVideo? = nil
 
-    enum CodingKeys: String, CodingKey {
-        case vnc, port, version
-        case securityTypes = "security_types"
-        case screenVideo = "screen_video"
+        enum CodingKeys: String, CodingKey {
+            case vnc, port, version
+            case securityTypes = "security_types"
+            case screenVideo = "screen_video"
+        }
+
+        /// The port the live screen's relay opens (…/ports/{port}/connect): the reported one when it is a port, else 5900.
+        var vncPort: Int {
+            guard let port, (1...65535).contains(port) else { return Self.defaultPort }
+            return port
+        }
+
+        static let defaultPort = 5900
+
+        /// The RFB security types the live screen's client signs in with (the screen-share module's RFBAuth.preferred;
+        /// RFBAuthTests keeps the two the same): None, VNC Authentication, VeNCrypt's Plain, Apple Remote Desktop.
+        static let signInTypes: Set<Int> = [1, 2, 19, 30]
+
+        /// The app can sign in to it: it offered one of signInTypes, or offered none the node read (a refusal, or a server
+        /// the handshake did not get that far with), which the live screen then explains itself.
+        var signsIn: Bool { securityTypes.isEmpty || securityTypes.contains(where: Self.signInTypes.contains) }
     }
 
-    init(vnc: Bool = false, port: Int? = nil, version: String? = nil, securityTypes: [Int] = []) {
-        self.vnc = vnc
-        self.port = port
-        self.version = version
-        self.securityTypes = securityTypes
+    struct MachineComputer: Codable, Hashable, Sendable {
+        @DefaultFalse var enabled: Bool = false
+        @DefaultFalse var installed: Bool = false
+        @LossyOptional var version: String? = nil
+        @DefaultFalse var daemon: Bool = false
+        /// granted | missing | unknown
+        @LossyOptional var accessibility: String? = nil
+        @LossyOptional var screenRecording: String? = nil
+        /// active | locked | away
+        @LossyOptional var desktop: String? = nil
+        @DefaultFalse var ready: Bool = false
+        /// What is missing and what to do, in Chinese.
+        @LossyOptional var note: String? = nil
+        /// Installing Cua Driver or asking for its permissions (the page's buttons): the running one, or the last.
+        @LossyOptional var job: ComputerJob? = nil
+        /// macOS's Screen Sharing answers on the Mac: its live screen can be shown (VNC).
+        @DefaultFalse var screenSharing: Bool = false
+        /// 「扩展开着时不自动锁屏」 is on for it (#1507 b2).
+        @DefaultFalse var noAutoLock: Bool = false
+        /// x264 is on for its live screen (#8859; the plugin's screen_x264): its own ffmpeg encodes on a direct LAN route.
+        @DefaultFalse var screenX264: Bool = false
+        /// cua or lcu. Nil from a hub that only knows Cua Driver.
+        @LossyOptional var backend: String? = nil
+        /// The official ChatGPT desktop app is installed (LCU's runtime).
+        @DefaultFalse var chatgpt: Bool = false
+        /// The Mac's displays as arranged in its System Settings, read with `screenSharing` (empty from an older node).
+        @DefaultEmpty var displays: [MachineDisplay] = []
+        /// The live-screen hardware video channel this Mac can carry (#3954); nil from a Mac without the helper or an older node.
+        @LossyOptional var screenVideo: MachineScreenVideo? = nil
+        /// Pixel scrolling (#7775); nil from a Mac without Persona Input or an older node.
+        @LossyOptional var screenInput: MachineScreenInput? = nil
+        /// Phone Screen (#9314); nil from a node or helper without it.
+        @LossyOptional var phoneScreen: MachinePhoneScreen? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case enabled, installed, version, daemon, accessibility, desktop, ready, note, job, backend, chatgpt, displays
+            case screenRecording = "screen_recording", screenSharing = "screen_sharing", noAutoLock = "no_auto_lock", screenVideo = "screen_video"
+            case screenInput = "screen_input", screenX264 = "screen_x264", phoneScreen = "phone_screen"
+        }
+
+        /// The node has said how it is (a never-asked one has neither a verdict nor a note).
+        var checked: Bool { ready || !(note ?? "").isEmpty }
+
+        /// The macOS permissions it still lacks, by their names in System Settings.
+        var missingPermissions: [String] {
+            [(accessibility, String(localized: "Accessibility", comment: "macOS privacy setting name")), (screenRecording, String(localized: "Screen Recording", comment: "macOS privacy setting name"))].compactMap { $0.0 == "missing" ? $0.1 : nil }
+        }
     }
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        vnc = (try? c.decodeIfPresent(Bool.self, forKey: .vnc)) ?? false
-        port = try? c.decodeIfPresent(Int.self, forKey: .port)
-        version = try? c.decodeIfPresent(String.self, forKey: .version)
-        securityTypes = (try? c.decodeIfPresent([Int].self, forKey: .securityTypes)) ?? []
-        screenVideo = try? c.decodeIfPresent(MachineScreenVideo.self, forKey: .screenVideo)
+    /// A Mac's ego lite, the browser the assistant drives (the hub's plugin ego, docs/plans/plan-ego-browser.md). `enabled`: the
+    /// user turned it on for this machine; the rest is what its node found when last asked.
+    struct MachineBrowser: Codable, Hashable, Sendable {
+        @DefaultFalse var enabled: Bool = false
+        @DefaultFalse var installed: Bool = false
+        @LossyOptional var version: String? = nil
+        /// Its first-run setup is done; `imported`, that setup took another browser's data.
+        @DefaultFalse var setUp: Bool = false
+        @DefaultFalse var imported: Bool = false
+        /// Chromium's usage statistics: on | off | unknown.
+        @LossyOptional var analytics: String? = nil
+        @DefaultFalse var ready: Bool = false
+        @LossyOptional var note: String? = nil
+        @DefaultFalse var screenSharing: Bool = false
+        @LossyOptional var job: ComputerJob? = nil
+        /// As `MachineComputer.displays`.
+        @DefaultEmpty var displays: [MachineDisplay] = []
+        /// As `MachineComputer.screenVideo` (#3954): a Mac the plugin ego is on for shares the same live screen and helper.
+        @LossyOptional var screenVideo: MachineScreenVideo? = nil
+        /// As `MachineComputer.screenInput` (#7775).
+        @LossyOptional var screenInput: MachineScreenInput? = nil
+        /// Phone Screen (#9314), as for the computer.
+        @LossyOptional var phoneScreen: MachinePhoneScreen? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case enabled, installed, version, imported, analytics, ready, note, job, displays
+            case setUp = "set_up", screenSharing = "screen_sharing", screenVideo = "screen_video", screenInput = "screen_input"
+            case phoneScreen = "phone_screen"
+        }
+
+        /// The node has said how it is.
+        var checked: Bool { ready || installed || !(note ?? "").isEmpty }
     }
 
-    /// The port the live screen's relay opens (…/ports/{port}/connect): the reported one when it is a port, else 5900.
-    var vncPort: Int {
-        guard let port, (1...65535).contains(port) else { return Self.defaultPort }
-        return port
+    struct Launcher: Codable, Identifiable, Hashable, Sendable {
+        var name: String
+        /// What people call it where it has a name of its own: a Persona-managed provider's name, or the label a runtime
+        /// gives its provider (Paseo's "Grok" for `grok`, #8261); nil for the others, which go by `name` (`title`).
+        @LossyOptional var displayName: String? = nil
+        var baseURL: String? = nil
+        var model: String? = nil
+        /// "codex" for plain codex or an alias running it (docs/integrations/codex.md「Starting from the phone」); nil: Claude Code.
+        var agent: String? = nil
+        /// The configured runtime kind, when the hub supplies one (claude, codex, or another runtime).
+        @LossyOptional var agentType: String? = nil
+        /// An agent runtime's launcher that can run the Persona assistant (DSH's, docs/integrations/runtimes.md「Assistant」).
+        var assistant: Bool? = nil
+        /// The runtime accepts manager-owned supervision instructions on a dedicated, per-session policy channel.
+        var supervisionPolicy: Bool? = nil
+        /// How its last check or start went on the computer the list is for (`GET …/machines/{id}/launchers`,
+        /// docs/server/launcher-health.md); nil: never checked, a failure too old to count, or an older hub.
+        @LossyOptional var health: LauncherHealth? = nil
+        /// A Codex launcher the computer also starts with no first message (docs/integrations/codex.md「Starting without a
+        /// first message」); nil from an older computer, whose Codex starts need one.
+        var promptOptional: Bool? = nil
+        /// Where the computer has it: zshrc, path, persona, a runtime's id, `claude_desktop` (`claudeDesktopSource`) or
+        /// `codex_app` (`codexAppSource`).
+        var source: String? = nil
+        /// A Codex launcher the computer starts in a shell pane the user picked (Run Agent Here) and keeps that pane when the
+        /// start fails (#5504); nil from an older computer, where Run Agent Here offers Claude Code only.
+        var runHere: Bool? = nil
+        /// The permission modes a start on it takes when its agent is not Claude Code (#8261, the node's `permission_modes`:
+        /// Paseo's Grok, OpenCode or Codex): `default`, its own approval, sent as no mode, and `bypassPermissions` where it
+        /// has an Allow Everything (`StartModes.listed`). Nil for Claude Code's launchers, which take its five, for the
+        /// others, which take none, and from an older computer.
+        @LossyOptional var permissionModes: [String]? = nil
+        /// Agy launchers the node tracks by profile: which Antigravity account/profile this launcher runs under, if any.
+        /// Older nodes and non-Agy launchers leave this out; a bare "agy" launcher also has no profile id.
+        var profileID: String? = nil
+        /// Where this Agy launcher keeps its OAuth credentials ("file" or "keychain"); nil from older nodes.
+        var isolationMode: String? = nil
+        /// Running Agy sessions this launcher has (quota consumption, health records, cross-account gating); nil from older nodes.
+        var activeSessions: Int? = nil
+        /// Optional driver capability descriptor for this launcher's family (`proto.Launcher.Driver`).
+        /// Nil from older hubs; clients fall back to built-in brand and capability tables.
+        @LossyOptional var driver: DriverDescriptorWire? = nil
+        var id: String { name }
+        /// Resolved driver facts with descriptor priority and built-in/static fallback.
+        var resolvedDriver: ResolvedDriver {
+            resolveDriver(descriptor: driver, agent: runtimeAgent, defaultToClaudeWhenEmpty: false)
+        }
+        /// Stack-light family resolution for hot predicates.
+        var resolvedFamily: DriverFamily {
+            resolveDriverFamily(descriptor: driver, agent: runtimeAgent, defaultToClaudeWhenEmpty: false)
+        }
+        /// What the pickers show: its display name, the driver descriptor's or built-in CLI's name, or its startup name.
+        var title: String {
+            let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = trimmed?.isEmpty == false ? trimmed : nil
+            return Self.traeCLITitle(name: name, source: source, agent: runtimeAgent, baseURL: baseURL, displayName: label)
+                ?? Self.builtinTitle(name: name, displayName: label, driver: driver)
+        }
+        /// Canonical product titles shown for built-in launchers when no explicit custom `display_name` is set.
+        static let builtinTitles: [String: String] = [
+            "claude": DriverDescriptorBuiltins.claude.effectiveDisplayName ?? "Claude Code",
+            "codex": DriverDescriptorBuiltins.codex.effectiveDisplayName ?? "Codex",
+            "claude-desktop": "Claude Desktop",
+            "codex-app": "Codex App",
+            "traex": DriverDescriptorBuiltins.traex.effectiveDisplayName ?? Session.traeCLIName,
+            "traecli": DriverDescriptorBuiltins.traex.effectiveDisplayName ?? Session.traeCLIName,
+            "trae-cli": DriverDescriptorBuiltins.traex.effectiveDisplayName ?? Session.traeCLIName,
+            "agy": "Antigravity CLI",
+            "omp": "Oh My Pi",
+            "cursor": "Cursor",
+            "gemini": "Gemini CLI",
+        ]
+        static func builtinTitle(name: String, displayName: String? = nil, driver: DriverDescriptorWire? = nil) -> String {
+            let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = trimmed?.isEmpty == false ? trimmed : nil
+            if let label, label.caseInsensitiveCompare(name) != .orderedSame {
+                return label
+            }
+            if let driver, let driverName = driver.effectiveDisplayName, driver.matchesIdentity(name) {
+                return driverName
+            }
+            return builtinTitles[name.lowercased()] ?? label ?? name
+        }
+        /// Older hubs and runtime providers can supply a legacy label. Keep other labels chosen by the user.
+        static func traeCLITitle(name: String, source: String?, agent: String?, baseURL: String?, displayName: String?) -> String? {
+            guard DriverDescriptorBuiltins.traex.matchesIdentity(name),
+                  displayName.map(Session.isTraeCLIName) ?? true else { return nil }
+            if agent == MachineEngine.paseo.rawValue { return Session.traeCLIName }
+            guard isMachineSource(source),
+                  DriverDescriptorBuiltins.traex.matchesIdentity(agent) || baseURL == "(traex)"
+            else { return nil }
+            return Session.traeCLIName
+        }
+        /// The launcher that starts the session in Claude's desktop app (docs/integrations/claude-integration.md「New sessions
+        /// in the desktop app」): with no folder it runs in the app's scratch folder, and a new folder is made for it.
+        var startsInDesktopApp: Bool { source == Self.claudeDesktopSource || source == Self.codexAppSource }
+        static let claudeDesktopSource = "claude_desktop"
+        /// The launcher that starts the chat in the Codex App (#5726, docs/integrations/codex.md):
+        /// a Codex launcher (`agent` codex) whose chat with no folder goes among the App's chats in no project.
+        static let codexAppSource = "codex_app"
+        /// A Codex start sends its first message with it and waits for the thread Codex makes.
+        var isCodex: Bool { resolvedFamily == .codex }
+        /// A TRAE CLI launcher, resolved via descriptor first and alias-folded fallback.
+        var isTraex: Bool { resolvedFamily == .traex }
+        /// Claude Code (or an older launcher that does not name an agent).
+        var isClaude: Bool {
+            if let family = driver?.family, family.isKnown || !family.rawValue.isEmpty {
+                return family == .claude
+            }
+            let kind = runtimeAgent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return kind.isEmpty || resolvedFamily == .claude
+        }
+        /// A CLI launcher discovered on the computer, including the source-less responses of older hubs.
+        var isMachineLauncher: Bool { Self.isMachineSource(source) }
+        private static func isMachineSource(_ source: String?) -> Bool {
+            source == nil || source == "" || source == "zshrc" || source == "path" || source == "builtin"
+        }
+        /// The node starts Oh My Pi only under its own launcher name.
+        var startsOmp: Bool {
+            guard name == "omp", isMachineLauncher else { return false }
+            guard let kind = runtimeAgent, !kind.isEmpty else { return true }
+            return kind == "omp"
+        }
+        /// The hub's configured kind wins when present; an empty or missing value falls back to the node's agent.
+        var runtimeAgent: String? { agentType?.isEmpty == false ? agentType : agent }
+        /// Starting it needs a first message: a Codex on a computer that cannot open it without one.
+        var needsFirstMessage: Bool {
+            if let promptOptional { return isCodex && !promptOptional }
+            if driver?.behaviors?.firstMessageDirectStart == true { return false }
+            return isCodex
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case name, model, agent, assistant, health, source, driver
+            case displayName = "display_name", agentType = "agent_type", supervisionPolicy = "supervision_policy"
+            case baseURL = "base_url"
+            case promptOptional = "prompt_optional"
+            case runHere = "run_here"
+            case permissionModes = "permission_modes"
+            case profileID = "profile_id"
+            case isolationMode = "isolation_mode"
+            case activeSessions = "active_sessions"
+        }
     }
 
-    static let defaultPort = 5900
+    /// New sources opt in to every operation; a partial capability object never grants missing permissions.
+    /// `modes` alone is optional: an older hub omits it and the client keeps its agent-based fallback.
+    struct SessionCapabilities: Codable, Hashable, Sendable {
+        static let history = SessionCapabilities()
+        private init() {
+            read = true
+            modes = false
+            close = false
+            rename = false
+            model = false
+            rewind = false
+            rewindCode = false
+            editInPlace = false
+            queueSendNow = false
+            queueEdit = false
+            modelQueue = false
+        }
 
-    /// The RFB security types the live screen's client signs in with (the screen-share module's RFBAuth.preferred;
-    /// RFBAuthTests keeps the two the same): None, VNC Authentication, VeNCrypt's Plain, Apple Remote Desktop.
-    static let signInTypes: Set<Int> = [1, 2, 19, 30]
+        @DefaultFalse var read: Bool = false
+        @DefaultFalse var send: Bool = false
+        @DefaultFalse var interrupt: Bool = false
+        @DefaultFalse var approve: Bool = false
+        @DefaultFalse var answerQuestions: Bool = false
+        @DefaultFalse var terminal: Bool = false
+        @DefaultFalse var attach: Bool = false
+        var modes: Bool? = nil
+        var takeover: CodexTakeoverCapability? = nil
+        /// Signed-in-device Claude takeover opt-in (`claude_takeover`, `proto.ClaudeTakeover`). Older peers omit it.
+        @LossyOptional var claudeTakeover: ClaudeTakeoverCapability? = nil
+        /// The node's word on closing, renaming, switching the model and rewinding (#6294; docs/protocol/protocol.md "Codex
+        /// sources and capabilities"): a runtime's session has no terminal, yet does these where its runtime can. Nil from an
+        /// older node, or a value this app cannot read: the app keeps its terminal rules (`Session.canClose`, `canRename`,
+        /// `switchesModel`, `Rewind.block`).
+        @LossyOptional var close: Bool? = nil
+        @LossyOptional var rename: Bool? = nil
+        @LossyOptional var model: Bool? = nil
+        @LossyOptional var rewind: Bool? = nil
+        /// Rewind Code and Chat as well (`rewind_code`).
+        @LossyOptional var rewindCode: Bool? = nil
+        /// In-place message editing (`edit_in_place`, #18238): server supports `target_item_id`, `edit_group_id`,
+        /// `reuse_images_from_item_id`, and historical branch endpoints.
+        @LossyOptional var editInPlace: Bool? = nil
+        /// The conversation rewinds to any item, stops a running turn when asked, and answers a preview (`rewind_any_point`,
+        /// `RewindPoint`). Nil from an older node or hub, and for other engines.
+        @LossyOptional var rewindAnyPoint: Bool? = nil
+        /// The permission modes an agent that is not Claude Code's takes (#8261, `permission_modes`: Paseo's Grok, OpenCode
+        /// or Codex): `default`, its own approval, and `bypassPermissions` where it has an Allow Everything
+        /// (`Session.listedModes`). Nil from an older node, on any other row, or a value this app cannot read.
+        @LossyOptional var permissionModes: [String]? = nil
+        /// The node's word on Send Now for this session's queue (`queue_send_now`, #27885; web `QueuePanel.tsx` `takesNow`):
+        /// true for an Antigravity CLI pane, a Codex pane with a live app-server route or a Claude Code it drives, false for
+        /// an external Codex owner or Codex Desktop. Nil from an older node, or a value this app cannot read: the app keeps
+        /// its agent-based fallback (`Session.steersQueue`).
+        @LossyOptional var queueSendNow: Bool? = nil
+        /// The node's word on editing this session's queue (`queue_edit`; web `QueuePanel.tsx` `editable`): taking a queued
+        /// message back to the composer, deleting one, or moving rows into a new order. A Cursor ACP runtime says true; an
+        /// Antigravity CLI pane says false although its queue takes Send Now. Nil from an older node, or a value this app
+        /// cannot read: the app keeps the web's fallback (`Session.canEditQueue`).
+        @LossyOptional var queueEdit: Bool? = nil
+        /// A model picked while the session works waits for its turn to end (`model_queue`, #38346; docs/protocol/protocol.md
+        /// "Queuing a model change"): a Claude Code terminal, an Antigravity conversation. Nil from an older node, or a value
+        /// this app cannot read: the model rows stay closed while it works (`SessionModes.modelBusy`).
+        @LossyOptional var modelQueue: Bool? = nil
+        #if os(iOS)
+        var stopCause: String? = nil
+        #endif
 
-    /// The app can sign in to it: it offered one of signInTypes, or offered none the node read (a refusal, or a server
-    /// the handshake did not get that far with), which the live screen then explains itself.
-    var signsIn: Bool { securityTypes.isEmpty || securityTypes.contains(where: Self.signInTypes.contains) }
+        enum CodingKeys: String, CodingKey {
+            case read, send, interrupt, approve, terminal, attach, modes, takeover, close, rename, model, rewind
+            case claudeTakeover = "claude_takeover"
+            case answerQuestions = "answer_questions"
+            case rewindCode = "rewind_code"
+            case editInPlace = "edit_in_place"
+            case rewindAnyPoint = "rewind_any_point"
+            case permissionModes = "permission_modes"
+            case queueSendNow = "queue_send_now"
+            case queueEdit = "queue_edit"
+            case modelQueue = "model_queue"
+            #if os(iOS)
+            case stopCause = "stop_cause"
+            #endif
+        }
+
+        /// Projects per-session takeover state through the driver descriptor's unified `DriverTakeoverKind` (`w7-f5`).
+        /// A legacy Codex `takeover` block never opts in to Claude takeover, and unrecognized kinds degrade to `nil`.
+        func resolvedTakeover(for driver: ResolvedDriver) -> TakeoverCapability? {
+            resolvedTakeover(wire: driver.takeover)
+        }
+
+        /// Projection for a session family, using the built-in descriptor's takeover declaration without constructing
+        /// a full `ResolvedDriver` in view hot paths.
+        func resolvedTakeover(family: DriverFamily) -> TakeoverCapability? {
+            resolvedTakeover(wire: DriverDescriptorBuiltins.takeoverWire(for: family))
+        }
+
+        private func resolvedTakeover(wire wireTakeover: DriverTakeoverWire?) -> TakeoverCapability? {
+            guard let wireTakeover, wireTakeover.supported, let kind = wireTakeover.kind else {
+                return nil
+            }
+            switch kind {
+            case .codex:
+                guard let cap = takeover else { return nil }
+                return TakeoverCapability(
+                    kind: .codex,
+                    running: cap.running,
+                    canResume: cap.canResume,
+                    reason: cap.reason,
+                    appOwned: cap.appOwned ?? false
+                )
+            case .claude:
+                guard let cap = claudeTakeover else { return nil }
+                return TakeoverCapability(
+                    kind: .claude,
+                    running: cap.running,
+                    canResume: cap.canResume,
+                    reason: cap.reason
+                )
+            case .driver:
+                if let cap = takeover {
+                    return TakeoverCapability(
+                        kind: .driver,
+                        running: cap.running,
+                        canResume: cap.canResume,
+                        reason: cap.reason,
+                        appOwned: cap.appOwned ?? false
+                    )
+                }
+                if let cap = claudeTakeover {
+                    return TakeoverCapability(
+                        kind: .driver,
+                        running: cap.running,
+                        canResume: cap.canResume,
+                        reason: cap.reason
+                    )
+                }
+                return nil
+            case .unknown:
+                return nil
+            }
+        }
+    }
+
+    /// A session's work state (docs/assistant/agent-work.md): the hub triages each stopped turn into done or blocked on something
+    /// named, with one line for the lists. Only `phase` is always there.
+    struct WorkState: Codable, Hashable, Sendable {
+        /// working / blocked / done.
+        var phase: String
+        /// Unified child-work counts (#29846): managed todos, native subagents, workflows and child sessions.
+        /// A counts-only object from a newer hub keeps an empty `phase`.
+        var running: Int? = nil
+        var needsYou: Int? = nil
+        var failed: Int? = nil
+        var doneRecent: Int? = nil
+        /// What a blocked one waits on: user (a decision), agent, external (a deploy, CI, a time), transient (a model error).
+        var on: String? = nil
+        /// One line for the lists: what it waits for, or what it concluded.
+        var line: String? = nil
+        var wait: String? = nil
+        var then: String? = nil
+        /// When the hub acts next on its own: Continue (transient) or a wake (external, agent).
+        var wakeAt: Date? = nil
+        /// When a usage limit resets (`resets_at`), for a wait on one.
+        var resetsAt: Date? = nil
+        var attempts: Int? = nil
+        var max: Int? = nil
+        /// The owner put off the work-card decision.
+        @LossyOptional var deferred: Bool? = nil
+        /// A recently finished turn nobody has seen. Hubs predating the flag omit it.
+        var justFinished: Bool? = nil
+        /// The agent it waits for.
+        var agent: WorkAgent? = nil
+        /// What the work produced: pull requests, commits, documents, builds (`WorkArtifact`). Nil from a hub without them.
+        @LossyOptional var artifacts: [WorkArtifact]? = nil
+        /// What the agent said of its own work as the turn ended (`Closeout`, #3612). A turn the hub could not call finished
+        /// carries it with an empty `phase` and a line. Nil when it wrote none, and from a hub before closeouts.
+        @LossyOptional var closeout: Closeout? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case phase, on, line, wait, then, attempts, max, deferred, agent, artifacts, closeout
+            case running, failed
+            case needsYou = "needs_you", doneRecent = "done_recent"
+            case wakeAt = "wake_at", resetsAt = "resets_at", justFinished = "just_finished"
+        }
+
+        /// A turn nobody can call finished (docs/assistant/agent-work.md "Closeout"): the hub publishes it with an empty
+        /// phase, the closeout and a line saying why. It stays Unread and never counts as waiting.
+        var notFinished: Bool { phase.isEmpty && closeout != nil && !(line ?? "").isEmpty }
+
+        /// The hub waits it out: it wakes it (`wake_at`), or it wakes itself (its background tasks, a /loop). Waiting in the
+        /// lists (the web's `hubWaits`, lib/work.ts).
+        var hubWaits: Bool {
+            guard phase == "blocked", on != "user" else { return false }
+            return wakeAt != nil || (on == "external" && (wait ?? "").isEmpty && agent == nil)
+        }
+    }
+
+    /// A compaction the user asked for (`Session.compaction`, the hub's proto.Compaction): its state, why it failed, and
+    /// when it started and finished. Not a turn: the session's status stays as it was.
+    struct CompactionRun: Codable, Hashable, Sendable {
+        enum State: String, Codable, Sendable { case running, done, failed }
+        var state: State
+        var error: String? = nil
+        @LossyOptional var startedAt: Date? = nil
+        @LossyOptional var finishedAt: Date? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case state, error
+            case startedAt = "started_at", finishedAt = "finished_at"
+        }
+    }
+
+    struct Question: Codable, Hashable, Sendable, Identifiable {
+        var question: String
+        var header: String? = nil
+        @DefaultFalse var multiSelect: Bool = false
+        @DefaultEmpty var options: [QuestionOption] = []
+        var body: String? = nil
+        var bodyFormat: String? = nil
+        var id: String { question }
+
+        static func hasBody(_ body: String?) -> Bool {
+            body?.unicodeScalars.contains { !$0.properties.isWhitespace } == true
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case question, header, options, body
+            case multiSelect = "multi_select"
+            case bodyFormat = "body_format"
+        }
+    }
 }
 
-nonisolated struct MachineComputer: Codable, Hashable, Sendable {
-    var enabled = false
-    var installed = false
-    var version: String? = nil
-    var daemon = false
-    /// granted | missing | unknown
-    var accessibility: String? = nil
-    var screenRecording: String? = nil
-    /// active | locked | away
-    var desktop: String? = nil
-    var ready = false
-    /// What is missing and what to do, in Chinese.
-    var note: String? = nil
-    /// Installing Cua Driver or asking for its permissions (the page's buttons): the running one, or the last.
-    var job: ComputerJob? = nil
-    /// macOS's Screen Sharing answers on the Mac: its live screen can be shown (VNC).
-    var screenSharing = false
-    /// 「扩展开着时不自动锁屏」 is on for it (#1507 b2).
-    var noAutoLock = false
-    /// x264 is on for its live screen (#8859; the plugin's screen_x264): its own ffmpeg encodes on a direct LAN route.
-    var screenX264 = false
-    /// cua or lcu. Nil from a hub that only knows Cua Driver.
-    var backend: String? = nil
-    /// The official ChatGPT desktop app is installed (LCU's runtime).
-    var chatgpt = false
-    /// The Mac's displays as arranged in its System Settings, read with `screenSharing` (empty from an older node).
-    var displays: [MachineDisplay] = []
-    /// The live-screen hardware video channel this Mac can carry (#3954); nil from a Mac without the helper or an older node.
-    var screenVideo: MachineScreenVideo? = nil
-    /// Pixel scrolling (#7775); nil from a Mac without Persona Input or an older node.
-    var screenInput: MachineScreenInput? = nil
-    /// Phone Screen (#9314); nil from a node or helper without it.
-    var phoneScreen: MachinePhoneScreen? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case enabled, installed, version, daemon, accessibility, desktop, ready, note, job, backend, chatgpt, displays
-        case screenRecording = "screen_recording", screenSharing = "screen_sharing", noAutoLock = "no_auto_lock", screenVideo = "screen_video"
-        case screenInput = "screen_input", screenX264 = "screen_x264", phoneScreen = "phone_screen"
-    }
-
-    init(enabled: Bool = false, installed: Bool = false, version: String? = nil, daemon: Bool = false, accessibility: String? = nil,
-         screenRecording: String? = nil, desktop: String? = nil, ready: Bool = false, note: String? = nil, job: ComputerJob? = nil,
-         backend: String? = nil, chatgpt: Bool = false) {
-        self.enabled = enabled
-        self.installed = installed
-        self.version = version
-        self.daemon = daemon
-        self.accessibility = accessibility
-        self.screenRecording = screenRecording
-        self.desktop = desktop
-        self.ready = ready
-        self.note = note
-        self.job = job
-        self.backend = backend
-        self.chatgpt = chatgpt
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-        installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? false
-        version = try c.decodeIfPresent(String.self, forKey: .version)
-        daemon = try c.decodeIfPresent(Bool.self, forKey: .daemon) ?? false
-        accessibility = try c.decodeIfPresent(String.self, forKey: .accessibility)
-        screenRecording = try c.decodeIfPresent(String.self, forKey: .screenRecording)
-        desktop = try c.decodeIfPresent(String.self, forKey: .desktop)
-        ready = try c.decodeIfPresent(Bool.self, forKey: .ready) ?? false
-        note = try c.decodeIfPresent(String.self, forKey: .note)
-        job = try? c.decodeIfPresent(ComputerJob.self, forKey: .job)
-        screenSharing = try c.decodeIfPresent(Bool.self, forKey: .screenSharing) ?? false
-        noAutoLock = try c.decodeIfPresent(Bool.self, forKey: .noAutoLock) ?? false
-        screenX264 = (try? c.decodeIfPresent(Bool.self, forKey: .screenX264)) ?? false
-        backend = try c.decodeIfPresent(String.self, forKey: .backend)
-        chatgpt = try c.decodeIfPresent(Bool.self, forKey: .chatgpt) ?? false
-        // An unreadable list only costs the display choice, not the machine.
-        displays = (try? c.decodeIfPresent([MachineDisplay].self, forKey: .displays)) ?? []
-        // An unreadable channel only costs the video switcher, not the machine (the page stays on RFB).
-        screenVideo = (try? c.decodeIfPresent(MachineScreenVideo.self, forKey: .screenVideo)) ?? nil
-        // An unreadable one only costs pixel scrolling (wheel notches instead).
-        screenInput = (try? c.decodeIfPresent(MachineScreenInput.self, forKey: .screenInput)) ?? nil
-        phoneScreen = (try? c.decodeIfPresent(MachinePhoneScreen.self, forKey: .phoneScreen)) ?? nil
-    }
-
-    /// The node has said how it is (a never-asked one has neither a verdict nor a note).
-    var checked: Bool { ready || !(note ?? "").isEmpty }
-
-    /// The macOS permissions it still lacks, by their names in System Settings.
-    var missingPermissions: [String] {
-        [(accessibility, String(localized: "Accessibility", comment: "macOS privacy setting name")), (screenRecording, String(localized: "Screen Recording", comment: "macOS privacy setting name"))].compactMap { $0.0 == "missing" ? $0.1 : nil }
-    }
-}
-
-/// A Mac's ego lite, the browser the assistant drives (the hub's plugin ego, docs/plans/plan-ego-browser.md). `enabled`: the
-/// user turned it on for this machine; the rest is what its node found when last asked.
-nonisolated struct MachineBrowser: Codable, Hashable, Sendable {
-    var enabled = false
-    var installed = false
-    var version: String? = nil
-    /// Its first-run setup is done; `imported`, that setup took another browser's data.
-    var setUp = false
-    var imported = false
-    /// Chromium's usage statistics: on | off | unknown.
-    var analytics: String? = nil
-    var ready = false
-    var note: String? = nil
-    var screenSharing = false
-    var job: ComputerJob? = nil
-    /// As `MachineComputer.displays`.
-    var displays: [MachineDisplay] = []
-    /// As `MachineComputer.screenVideo` (#3954): a Mac the plugin ego is on for shares the same live screen and helper.
-    var screenVideo: MachineScreenVideo? = nil
-    /// As `MachineComputer.screenInput` (#7775).
-    var screenInput: MachineScreenInput? = nil
-    /// Phone Screen (#9314), as for the computer.
-    var phoneScreen: MachinePhoneScreen? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case enabled, installed, version, imported, analytics, ready, note, job, displays
-        case setUp = "set_up", screenSharing = "screen_sharing", screenVideo = "screen_video", screenInput = "screen_input"
-        case phoneScreen = "phone_screen"
-    }
-
-    init(enabled: Bool = false, installed: Bool = false, version: String? = nil, setUp: Bool = false, imported: Bool = false,
-         analytics: String? = nil, ready: Bool = false, note: String? = nil, screenSharing: Bool = false, job: ComputerJob? = nil) {
-        self.enabled = enabled
-        self.installed = installed
-        self.version = version
-        self.setUp = setUp
-        self.imported = imported
-        self.analytics = analytics
-        self.ready = ready
-        self.note = note
-        self.screenSharing = screenSharing
-        self.job = job
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-        installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? false
-        version = try c.decodeIfPresent(String.self, forKey: .version)
-        setUp = try c.decodeIfPresent(Bool.self, forKey: .setUp) ?? false
-        imported = try c.decodeIfPresent(Bool.self, forKey: .imported) ?? false
-        analytics = try c.decodeIfPresent(String.self, forKey: .analytics)
-        ready = try c.decodeIfPresent(Bool.self, forKey: .ready) ?? false
-        note = try c.decodeIfPresent(String.self, forKey: .note)
-        screenSharing = try c.decodeIfPresent(Bool.self, forKey: .screenSharing) ?? false
-        job = try? c.decodeIfPresent(ComputerJob.self, forKey: .job)
-        displays = (try? c.decodeIfPresent([MachineDisplay].self, forKey: .displays)) ?? []
-        screenVideo = (try? c.decodeIfPresent(MachineScreenVideo.self, forKey: .screenVideo)) ?? nil
-        screenInput = (try? c.decodeIfPresent(MachineScreenInput.self, forKey: .screenInput)) ?? nil
-        phoneScreen = (try? c.decodeIfPresent(MachinePhoneScreen.self, forKey: .phoneScreen)) ?? nil
-    }
-
-    /// The node has said how it is.
-    var checked: Bool { ready || installed || !(note ?? "").isEmpty }
-}
+typealias MachineDesktop = ModelsWireScope.MachineDesktop
+typealias MachineComputer = ModelsWireScope.MachineComputer
+typealias MachineBrowser = ModelsWireScope.MachineBrowser
+typealias Launcher = ModelsWireScope.Launcher
+typealias SessionCapabilities = ModelsWireScope.SessionCapabilities
+typealias WorkState = ModelsWireScope.WorkState
+typealias CompactionRun = ModelsWireScope.CompactionRun
+typealias Question = ModelsWireScope.Question
 
 /// One of a Mac's displays, as its node read it (docs/extensions/computer-use.md "Displays"): the frame in points in the
 /// global display space (origin at the top-left corner of the main display, y down); `id` is macOS's display number.
@@ -695,7 +993,7 @@ nonisolated struct MachineDisplay: Codable, Hashable, Sendable {
         width = try c.decode(Double.self, forKey: .width)
         height = try c.decode(Double.self, forKey: .height)
         main = try c.decodeIfPresent(Bool.self, forKey: .main) ?? false
-        scale = (try? c.decodeIfPresent(Double.self, forKey: .scale)) ?? 0
+        scale = c.decodeLossy(Double.self, forKey: .scale, default: 0)
     }
 
     var frame: CGRect { CGRect(x: x, y: y, width: width, height: height) }
@@ -790,176 +1088,6 @@ extension Machine {
         if let engineHosts { return engineHosts.contains(target) }
         if target == herdr { return engine == .herdr || engine == .herdrBoth }
         return engine == .orca
-    }
-}
-
-nonisolated struct Launcher: Codable, Identifiable, Hashable, Sendable {
-    var name: String
-    /// What people call it where it has a name of its own: a Persona-managed provider's name, or the label a runtime
-    /// gives its provider (Paseo's "Grok" for `grok`, #8261); nil for the others, which go by `name` (`title`).
-    var displayName: String? = nil
-    var baseURL: String?
-    var model: String?
-    /// "codex" for plain codex or an alias running it (docs/integrations/codex.md「Starting from the phone」); nil: Claude Code.
-    var agent: String? = nil
-    /// The configured runtime kind, when the hub supplies one (claude, codex, or another runtime).
-    var agentType: String? = nil
-    /// An agent runtime's launcher that can run the Persona assistant (DSH's, docs/integrations/runtimes.md「Assistant」).
-    var assistant: Bool? = nil
-    /// The runtime accepts manager-owned supervision instructions on a dedicated, per-session policy channel.
-    var supervisionPolicy: Bool? = nil
-    /// How its last check or start went on the computer the list is for (`GET …/machines/{id}/launchers`,
-    /// docs/server/launcher-health.md); nil: never checked, a failure too old to count, or an older hub.
-    var health: LauncherHealth? = nil
-    /// A Codex launcher the computer also starts with no first message (docs/integrations/codex.md「Starting without a
-    /// first message」); nil from an older computer, whose Codex starts need one.
-    var promptOptional: Bool? = nil
-    /// Where the computer has it: zshrc, path, persona, a runtime's id, `claude_desktop` (`claudeDesktopSource`) or
-    /// `codex_app` (`codexAppSource`).
-    var source: String? = nil
-    /// A Codex launcher the computer starts in a shell pane the user picked (Run Agent Here) and keeps that pane when the
-    /// start fails (#5504); nil from an older computer, where Run Agent Here offers Claude Code only.
-    var runHere: Bool? = nil
-    /// The permission modes a start on it takes when its agent is not Claude Code (#8261, the node's `permission_modes`:
-    /// Paseo's Grok, OpenCode or Codex): `default`, its own approval, sent as no mode, and `bypassPermissions` where it
-    /// has an Allow Everything (`StartModes.listed`). Nil for Claude Code's launchers, which take its five, for the
-    /// others, which take none, and from an older computer.
-    var permissionModes: [String]? = nil
-    /// Agy launchers the node tracks by profile: which Antigravity account/profile this launcher runs under, if any.
-    /// Older nodes and non-Agy launchers leave this out; a bare "agy" launcher also has no profile id.
-    var profileID: String? = nil
-    /// Where this Agy launcher keeps its OAuth credentials ("file" or "keychain"); nil from older nodes.
-    var isolationMode: String? = nil
-    /// Running Agy sessions this launcher has (quota consumption, health records, cross-account gating); nil from older nodes.
-    var activeSessions: Int? = nil
-    /// Optional driver capability descriptor for this launcher's family (`proto.Launcher.Driver`).
-    /// Nil from older hubs; clients fall back to built-in brand and capability tables.
-    var driver: DriverDescriptorWire? = nil
-    var id: String { name }
-    /// Resolved driver facts with descriptor priority and built-in/static fallback.
-    var resolvedDriver: ResolvedDriver {
-        resolveDriver(descriptor: driver, agent: runtimeAgent, defaultToClaudeWhenEmpty: false)
-    }
-    /// Stack-light family resolution for hot predicates.
-    var resolvedFamily: DriverFamily {
-        resolveDriverFamily(descriptor: driver, agent: runtimeAgent, defaultToClaudeWhenEmpty: false)
-    }
-    /// What the pickers show: its display name, the driver descriptor's or built-in CLI's name, or its startup name.
-    var title: String {
-        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = trimmed?.isEmpty == false ? trimmed : nil
-        return Self.traeCLITitle(name: name, source: source, agent: runtimeAgent, baseURL: baseURL, displayName: label)
-            ?? Self.builtinTitle(name: name, displayName: label, driver: driver)
-    }
-    /// Canonical product titles shown for built-in launchers when no explicit custom `display_name` is set.
-    static let builtinTitles: [String: String] = [
-        "claude": DriverDescriptorBuiltins.claude.effectiveDisplayName ?? "Claude Code",
-        "codex": DriverDescriptorBuiltins.codex.effectiveDisplayName ?? "Codex",
-        "claude-desktop": "Claude Desktop",
-        "codex-app": "Codex App",
-        "traex": DriverDescriptorBuiltins.traex.effectiveDisplayName ?? Session.traeCLIName,
-        "traecli": DriverDescriptorBuiltins.traex.effectiveDisplayName ?? Session.traeCLIName,
-        "trae-cli": DriverDescriptorBuiltins.traex.effectiveDisplayName ?? Session.traeCLIName,
-        "agy": "Antigravity CLI",
-        "omp": "Oh My Pi",
-        "cursor": "Cursor",
-        "gemini": "Gemini CLI",
-    ]
-    static func builtinTitle(name: String, displayName: String? = nil, driver: DriverDescriptorWire? = nil) -> String {
-        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = trimmed?.isEmpty == false ? trimmed : nil
-        if let label, label.caseInsensitiveCompare(name) != .orderedSame {
-            return label
-        }
-        if let driver, let driverName = driver.effectiveDisplayName, driver.matchesIdentity(name) {
-            return driverName
-        }
-        return builtinTitles[name.lowercased()] ?? label ?? name
-    }
-    /// Older hubs and runtime providers can supply a legacy label. Keep other labels chosen by the user.
-    static func traeCLITitle(name: String, source: String?, agent: String?, baseURL: String?, displayName: String?) -> String? {
-        guard DriverDescriptorBuiltins.traex.matchesIdentity(name),
-              displayName.map(Session.isTraeCLIName) ?? true else { return nil }
-        if agent == MachineEngine.paseo.rawValue { return Session.traeCLIName }
-        guard isMachineSource(source),
-              DriverDescriptorBuiltins.traex.matchesIdentity(agent) || baseURL == "(traex)"
-        else { return nil }
-        return Session.traeCLIName
-    }
-    /// The launcher that starts the session in Claude's desktop app (docs/integrations/claude-integration.md「New sessions
-    /// in the desktop app」): with no folder it runs in the app's scratch folder, and a new folder is made for it.
-    var startsInDesktopApp: Bool { source == Self.claudeDesktopSource || source == Self.codexAppSource }
-    static let claudeDesktopSource = "claude_desktop"
-    /// The launcher that starts the chat in the Codex App (#5726, docs/integrations/codex.md):
-    /// a Codex launcher (`agent` codex) whose chat with no folder goes among the App's chats in no project.
-    static let codexAppSource = "codex_app"
-    /// A Codex start sends its first message with it and waits for the thread Codex makes.
-    var isCodex: Bool { resolvedFamily == .codex }
-    /// A TRAE CLI launcher, resolved via descriptor first and alias-folded fallback.
-    var isTraex: Bool { resolvedFamily == .traex }
-    /// Claude Code (or an older launcher that does not name an agent).
-    var isClaude: Bool {
-        if let family = driver?.family, family.isKnown || !family.rawValue.isEmpty {
-            return family == .claude
-        }
-        let kind = runtimeAgent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return kind.isEmpty || resolvedFamily == .claude
-    }
-    /// A CLI launcher discovered on the computer, including the source-less responses of older hubs.
-    private var isMachineLauncher: Bool { Self.isMachineSource(source) }
-    private static func isMachineSource(_ source: String?) -> Bool {
-        source == nil || source == "" || source == "zshrc" || source == "path" || source == "builtin"
-    }
-    /// The node starts Oh My Pi only under its own launcher name.
-    var startsOmp: Bool {
-        guard name == "omp", isMachineLauncher else { return false }
-        guard let kind = runtimeAgent, !kind.isEmpty else { return true }
-        return kind == "omp"
-    }
-    /// The hub's configured kind wins when present; an empty or missing value falls back to the node's agent.
-    var runtimeAgent: String? { agentType?.isEmpty == false ? agentType : agent }
-    /// Starting it needs a first message: a Codex on a computer that cannot open it without one.
-    var needsFirstMessage: Bool {
-        if let promptOptional { return isCodex && !promptOptional }
-        if driver?.behaviors?.firstMessageDirectStart == true { return false }
-        return isCodex
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case name, model, agent, assistant, health, source, driver
-        case displayName = "display_name", agentType = "agent_type", supervisionPolicy = "supervision_policy"
-        case baseURL = "base_url"
-        case promptOptional = "prompt_optional"
-        case runHere = "run_here"
-        case permissionModes = "permission_modes"
-        case profileID = "profile_id"
-        case isolationMode = "isolation_mode"
-        case activeSessions = "active_sessions"
-    }
-}
-
-nonisolated extension Launcher {
-    /// A health record this app cannot read is left out, never the launcher (the list is what New Agent starts from);
-    /// so is a `display_name`, `agent_type`, `permission_modes` or `driver` it cannot read (#8261).
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        name = try c.decode(String.self, forKey: .name)
-        displayName = (try? c.decodeIfPresent(String.self, forKey: .displayName)).flatMap { $0 }
-        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
-        model = try c.decodeIfPresent(String.self, forKey: .model)
-        agent = try c.decodeIfPresent(String.self, forKey: .agent)
-        agentType = (try? c.decodeIfPresent(String.self, forKey: .agentType)).flatMap { $0 }
-        assistant = try c.decodeIfPresent(Bool.self, forKey: .assistant)
-        supervisionPolicy = try c.decodeIfPresent(Bool.self, forKey: .supervisionPolicy)
-        health = (try? c.decodeIfPresent(LauncherHealth.self, forKey: .health)) ?? nil
-        promptOptional = try c.decodeIfPresent(Bool.self, forKey: .promptOptional)
-        source = try c.decodeIfPresent(String.self, forKey: .source)
-        runHere = try c.decodeIfPresent(Bool.self, forKey: .runHere)
-        permissionModes = (try? c.decodeIfPresent([String].self, forKey: .permissionModes)) ?? nil
-        profileID = try c.decodeIfPresent(String.self, forKey: .profileID)
-        isolationMode = try c.decodeIfPresent(String.self, forKey: .isolationMode)
-        activeSessions = try c.decodeIfPresent(Int.self, forKey: .activeSessions)
-        driver = (try? c.decodeIfPresent(DriverDescriptorWire.self, forKey: .driver)) ?? nil
     }
 }
 
@@ -1449,7 +1577,7 @@ nonisolated struct AgentModel: Codable, Hashable, Sendable, Identifiable {
         aliases = try c.decodeIfPresent([String].self, forKey: .aliases)
         effortModels = try c.decodeIfPresent([String: String].self, forKey: .effortModels)
         orchestrator = try c.decodeIfPresent(OrchestratorSpec.self, forKey: .orchestrator)
-        contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
+        contextWindow = c.decodeLossyIfPresent(Int.self, forKey: .contextWindow)
     }
 
     /// Selectable effort IDs: server-supplied `effortOptions` verbatim when present, else `efforts`.
@@ -1495,186 +1623,13 @@ nonisolated struct SessionTodoRef: Codable, Hashable, Sendable {
     var title: String
 }
 
-nonisolated enum SessionStatus: String, Codable, Sendable {
+nonisolated enum SessionStatus: String, Codable, UnknownFallbackEnum {
     case idle, working, blocked, done, unknown, offline
 
-    init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = SessionStatus(rawValue: raw) ?? .unknown
-    }
+    static func unknownFallback(_ rawValue: String) -> Self { .unknown }
 
     var isActive: Bool { self == .working || self == .blocked }
     var isLive: Bool { self != .offline }
-}
-
-/// New sources opt in to every operation; a partial capability object never grants missing permissions.
-/// `modes` alone is optional: an older hub omits it and the client keeps its agent-based fallback.
-nonisolated struct SessionCapabilities: Codable, Hashable, Sendable {
-    static let history = SessionCapabilities()
-    private init() {
-        read = true
-        modes = false
-        close = false
-        rename = false
-        model = false
-        rewind = false
-        rewindCode = false
-        editInPlace = false
-        queueSendNow = false
-        queueEdit = false
-        modelQueue = false
-    }
-
-    var read = false
-    var send = false
-    var interrupt = false
-    var approve = false
-    var answerQuestions = false
-    var terminal = false
-    var attach = false
-    var modes: Bool?
-    var takeover: CodexTakeoverCapability? = nil
-    /// Signed-in-device Claude takeover opt-in (`claude_takeover`, `proto.ClaudeTakeover`). Older peers omit it.
-    var claudeTakeover: ClaudeTakeoverCapability? = nil
-    /// The node's word on closing, renaming, switching the model and rewinding (#6294; docs/protocol/protocol.md "Codex
-    /// sources and capabilities"): a runtime's session has no terminal, yet does these where its runtime can. Nil from an
-    /// older node, or a value this app cannot read: the app keeps its terminal rules (`Session.canClose`, `canRename`,
-    /// `switchesModel`, `Rewind.block`).
-    var close: Bool?
-    var rename: Bool?
-    var model: Bool?
-    var rewind: Bool?
-    /// Rewind Code and Chat as well (`rewind_code`).
-    var rewindCode: Bool?
-    /// In-place message editing (`edit_in_place`, #18238): server supports `target_item_id`, `edit_group_id`,
-    /// `reuse_images_from_item_id`, and historical branch endpoints.
-    var editInPlace: Bool?
-    /// The conversation rewinds to any item, stops a running turn when asked, and answers a preview (`rewind_any_point`,
-    /// `RewindPoint`). Nil from an older node or hub, and for other engines.
-    var rewindAnyPoint: Bool?
-    /// The permission modes an agent that is not Claude Code's takes (#8261, `permission_modes`: Paseo's Grok, OpenCode
-    /// or Codex): `default`, its own approval, and `bypassPermissions` where it has an Allow Everything
-    /// (`Session.listedModes`). Nil from an older node, on any other row, or a value this app cannot read.
-    var permissionModes: [String]?
-    /// The node's word on Send Now for this session's queue (`queue_send_now`, #27885; web `QueuePanel.tsx` `takesNow`):
-    /// true for an Antigravity CLI pane, a Codex pane with a live app-server route or a Claude Code it drives, false for
-    /// an external Codex owner or Codex Desktop. Nil from an older node, or a value this app cannot read: the app keeps
-    /// its agent-based fallback (`Session.steersQueue`).
-    var queueSendNow: Bool?
-    /// The node's word on editing this session's queue (`queue_edit`; web `QueuePanel.tsx` `editable`): taking a queued
-    /// message back to the composer, deleting one, or moving rows into a new order. A Cursor ACP runtime says true; an
-    /// Antigravity CLI pane says false although its queue takes Send Now. Nil from an older node, or a value this app
-    /// cannot read: the app keeps the web's fallback (`Session.canEditQueue`).
-    var queueEdit: Bool?
-    /// A model picked while the session works waits for its turn to end (`model_queue`, #38346; docs/protocol/protocol.md
-    /// "Queuing a model change"): a Claude Code terminal, an Antigravity conversation. Nil from an older node, or a value
-    /// this app cannot read: the model rows stay closed while it works (`SessionModes.modelBusy`).
-    var modelQueue: Bool?
-    #if os(iOS)
-    var stopCause: String?
-    #endif
-
-    enum CodingKeys: String, CodingKey {
-        case read, send, interrupt, approve, terminal, attach, modes, takeover, close, rename, model, rewind
-        case claudeTakeover = "claude_takeover"
-        case answerQuestions = "answer_questions"
-        case rewindCode = "rewind_code"
-        case editInPlace = "edit_in_place"
-        case rewindAnyPoint = "rewind_any_point"
-        case permissionModes = "permission_modes"
-        case queueSendNow = "queue_send_now"
-        case queueEdit = "queue_edit"
-        case modelQueue = "model_queue"
-        #if os(iOS)
-        case stopCause = "stop_cause"
-        #endif
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        read = try c.decodeIfPresent(Bool.self, forKey: .read) ?? false
-        send = try c.decodeIfPresent(Bool.self, forKey: .send) ?? false
-        interrupt = try c.decodeIfPresent(Bool.self, forKey: .interrupt) ?? false
-        approve = try c.decodeIfPresent(Bool.self, forKey: .approve) ?? false
-        answerQuestions = (try? c.decode(Bool.self, forKey: .answerQuestions)) ?? false
-        terminal = try c.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
-        attach = try c.decodeIfPresent(Bool.self, forKey: .attach) ?? false
-        modes = try c.decodeIfPresent(Bool.self, forKey: .modes)
-        takeover = try c.decodeIfPresent(CodexTakeoverCapability.self, forKey: .takeover)
-        claudeTakeover = (try? c.decodeIfPresent(ClaudeTakeoverCapability.self, forKey: .claudeTakeover)) ?? nil
-        close = try? c.decodeIfPresent(Bool.self, forKey: .close)
-        rename = try? c.decodeIfPresent(Bool.self, forKey: .rename)
-        model = try? c.decodeIfPresent(Bool.self, forKey: .model)
-        rewind = try? c.decodeIfPresent(Bool.self, forKey: .rewind)
-        rewindCode = try? c.decodeIfPresent(Bool.self, forKey: .rewindCode)
-        editInPlace = try? c.decodeIfPresent(Bool.self, forKey: .editInPlace)
-        rewindAnyPoint = try? c.decodeIfPresent(Bool.self, forKey: .rewindAnyPoint)
-        permissionModes = try? c.decodeIfPresent([String].self, forKey: .permissionModes)
-        queueSendNow = try? c.decodeIfPresent(Bool.self, forKey: .queueSendNow)
-        queueEdit = try? c.decodeIfPresent(Bool.self, forKey: .queueEdit)
-        modelQueue = try? c.decodeIfPresent(Bool.self, forKey: .modelQueue)
-        #if os(iOS)
-        stopCause = try c.decodeIfPresent(String.self, forKey: .stopCause)
-        #endif
-    }
-
-    /// Projects per-session takeover state through the driver descriptor's unified `DriverTakeoverKind` (`w7-f5`).
-    /// A legacy Codex `takeover` block never opts in to Claude takeover, and unrecognized kinds degrade to `nil`.
-    func resolvedTakeover(for driver: ResolvedDriver) -> TakeoverCapability? {
-        resolvedTakeover(wire: driver.takeover)
-    }
-
-    /// Projection for a session family, using the built-in descriptor's takeover declaration without constructing
-    /// a full `ResolvedDriver` in view hot paths.
-    func resolvedTakeover(family: DriverFamily) -> TakeoverCapability? {
-        resolvedTakeover(wire: DriverDescriptorBuiltins.takeoverWire(for: family))
-    }
-
-    private func resolvedTakeover(wire wireTakeover: DriverTakeoverWire?) -> TakeoverCapability? {
-        guard let wireTakeover, wireTakeover.supported, let kind = wireTakeover.kind else {
-            return nil
-        }
-        switch kind {
-        case .codex:
-            guard let cap = takeover else { return nil }
-            return TakeoverCapability(
-                kind: .codex,
-                running: cap.running,
-                canResume: cap.canResume,
-                reason: cap.reason,
-                appOwned: cap.appOwned ?? false
-            )
-        case .claude:
-            guard let cap = claudeTakeover else { return nil }
-            return TakeoverCapability(
-                kind: .claude,
-                running: cap.running,
-                canResume: cap.canResume,
-                reason: cap.reason
-            )
-        case .driver:
-            if let cap = takeover {
-                return TakeoverCapability(
-                    kind: .driver,
-                    running: cap.running,
-                    canResume: cap.canResume,
-                    reason: cap.reason,
-                    appOwned: cap.appOwned ?? false
-                )
-            }
-            if let cap = claudeTakeover {
-                return TakeoverCapability(
-                    kind: .driver,
-                    running: cap.running,
-                    canResume: cap.canResume,
-                    reason: cap.reason
-                )
-            }
-            return nil
-        case .unknown:
-            return nil
-        }
-    }
 }
 
 nonisolated struct CodexTakeoverCapability: Codable, Hashable, Sendable {
@@ -1747,7 +1702,7 @@ nonisolated struct SessionChildren: Codable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // An odd count reads as 0, never dropping the rollup.
-        func count(_ key: CodingKeys) -> Int { (try? c.decodeIfPresent(Int.self, forKey: key)).flatMap { $0 } ?? 0 }
+        func count(_ key: CodingKeys) -> Int { c.decodeLossy(Int.self, forKey: key, default: 0) }
         total = count(.total)
         working = count(.working)
         needsYou = count(.needsYou)
@@ -1780,27 +1735,23 @@ nonisolated struct SessionServiceTier: Codable, Hashable, Sendable {
 }
 
 nonisolated struct AgentArchiveSource: Codable, Hashable, Sendable {
-    enum Kind: String, Codable, Sendable {
+    enum Kind: String, Codable, UnknownFallbackEnum {
         case user, assistant
         case spaceClose = "space_close", idleAPI = "idle_api", autoClosed = "auto_closed"
         case taskRetired = "task_retired", autoActive = "auto_active"
         case unknown
 
-        init(from decoder: Decoder) throws {
-            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-        }
+        static func unknownFallback(_ rawValue: String) -> Self { .unknown }
     }
 
-    enum Action: String, Codable, Sendable {
+    enum Action: String, Codable, UnknownFallbackEnum {
         case archive, unarchive, archiveClose = "archive_close", forceArchive = "force_archive"
         case spaceClose = "space_close", spaceCloseUndo = "space_close_undo"
         case idleArchive = "archive_idle", idleClose = "archive_idle_close", autoClosed = "auto_closed"
         case taskRetired = "task_retired", activityRestore = "activity_restore"
         case unknown
 
-        init(from decoder: Decoder) throws {
-            self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-        }
+        static func unknownFallback(_ rawValue: String) -> Self { .unknown }
     }
 
     var kind: Kind
@@ -2688,8 +2639,8 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         subagentOrigin = Self.lenientText(c, .subagentOrigin)
         parentAgentID = Self.lenientText(c, .parentAgentID)
         // An odd rollup never drops the session. Omitted is none.
-        children = (try? c.decodeIfPresent(SessionChildren.self, forKey: .children)).flatMap { $0 }
-        startedAt = (try? c.decodeIfPresent(Date.self, forKey: .startedAt)).flatMap { $0 }.flatMap { $0.isMeaningful ? $0 : nil }
+        children = c.decodeLossyIfPresent(SessionChildren.self, forKey: .children)
+        startedAt = c.decodeLossyIfPresent(Date.self, forKey: .startedAt).flatMap { $0.isMeaningful ? $0 : nil }
         readOnlyReason = try c.decodeIfPresent(String.self, forKey: .readOnlyReason)
         capabilities = try c.decodeIfPresent(SessionCapabilities.self, forKey: .capabilities)
         attached = try c.decodeIfPresent(Bool.self, forKey: .attached)
@@ -2701,14 +2652,12 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         launcher = try c.decodeIfPresent(String.self, forKey: .launcher)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         // Another type reads as absent and never drops the session; "" stays: it names the launcher's default.
-        requestedModel = (try? c.decodeIfPresent(String.self, forKey: .requestedModel)).flatMap { $0 }
-        reportedModels = (try? c.decodeIfPresent([String: String].self, forKey: .reportedModels)).flatMap { $0.isEmpty ? nil : $0 }
+        requestedModel = c.decodeLossyIfPresent(String.self, forKey: .requestedModel)
+        reportedModels = c.decodeLossyIfPresent([String: String].self, forKey: .reportedModels).flatMap { $0.isEmpty ? nil : $0 }
         permissionMode = try c.decodeIfPresent(String.self, forKey: .permissionMode)
-        pendingPermissionMode = Self.lenientText(c, .pendingPermissionMode)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .flatMap { $0.isEmpty ? nil : $0 }
-        bypassAvailable = (try? c.decodeIfPresent(Bool.self, forKey: .bypassAvailable)).flatMap { $0 } ?? false
-        bypassPending = (try? c.decodeIfPresent(Bool.self, forKey: .bypassPending)).flatMap { $0 } ?? false
+        pendingPermissionMode = NonEmptyString.normalize(Self.lenientText(c, .pendingPermissionMode))
+        bypassAvailable = c.decodeLossy(Bool.self, forKey: .bypassAvailable, default: false)
+        bypassPending = c.decodeLossy(Bool.self, forKey: .bypassPending, default: false)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         pendingEffort = try c.decodeIfPresent(String.self, forKey: .pendingEffort)
         effortChangeFailed = try c.decodeIfPresent(Bool.self, forKey: .effortChangeFailed)
@@ -2716,33 +2665,33 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         serviceTier = try c.decodeIfPresent(String.self, forKey: .serviceTier)
         serviceTiers = try c.decodeIfPresent([SessionServiceTier].self, forKey: .serviceTiers)
         // The conversation's own pick (#5033): an odd one never drops the session, which then follows its default.
-        modelPick = (try? c.decodeIfPresent(ModelPick.self, forKey: .modelPick)).flatMap { $0 }
-        pendingSwitch = (try? c.decodeIfPresent(AgentPendingSwitchFields.self, forKey: .pendingSwitch)).flatMap { $0 }
-        pendingModel = (try? c.decodeIfPresent(QueuedModel.self, forKey: .pendingModel)).flatMap { $0 } // an odd one never drops the session
-        engineHistory = (try? c.decodeIfPresent([AgentEngineLegFields].self, forKey: .engineHistory)).flatMap { $0.isEmpty ? nil : $0 }
-        contextTokens = try? c.decodeIfPresent(Int.self, forKey: .contextTokens) // an odd one never drops the session
-        contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
+        modelPick = c.decodeLossyIfPresent(ModelPick.self, forKey: .modelPick)
+        pendingSwitch = c.decodeLossyIfPresent(AgentPendingSwitchFields.self, forKey: .pendingSwitch)
+        pendingModel = c.decodeLossyIfPresent(QueuedModel.self, forKey: .pendingModel) // an odd one never drops the session
+        engineHistory = c.decodeLossyIfPresent([AgentEngineLegFields].self, forKey: .engineHistory).flatMap { $0.isEmpty ? nil : $0 }
+        contextTokens = c.decodeLossyIfPresent(Int.self, forKey: .contextTokens) // an odd one never drops the session
+        contextWindow = c.decodeLossyIfPresent(Int.self, forKey: .contextWindow)
         // An odd ultracode field never drops the session; omitted is unknown (an older hub or node), not off.
-        ultracode = (try? c.decodeIfPresent(Bool.self, forKey: .ultracode)).flatMap { $0 }
-        ultracodeNote = (try? c.decodeIfPresent(String.self, forKey: .ultracodeNote)).flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
-        ultracodePending = (try? c.decodeIfPresent(Bool.self, forKey: .ultracodePending)).flatMap { $0 } ?? false
-        ultracodeLostAt = (try? c.decodeIfPresent(Date.self, forKey: .ultracodeLostAt)).flatMap { $0 }.flatMap { $0.isMeaningful ? $0 : nil }
+        ultracode = c.decodeLossyIfPresent(Bool.self, forKey: .ultracode)
+        ultracodeNote = c.decodeLossyIfPresent(String.self, forKey: .ultracodeNote).flatMap { $0.isEmpty ? nil : $0 }
+        ultracodePending = c.decodeLossy(Bool.self, forKey: .ultracodePending, default: false)
+        ultracodeLostAt = c.decodeLossyIfPresent(Date.self, forKey: .ultracodeLostAt).flatMap { $0.isMeaningful ? $0 : nil }
         startedByPersona = try c.decodeIfPresent(Bool.self, forKey: .startedByPersona) ?? false
         assistant = try c.decodeIfPresent(Bool.self, forKey: .assistant) ?? false
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived)
         archiveSource = try c.decodeIfPresent(AgentArchiveSource.self, forKey: .archiveSource)
         deleted = try c.decodeIfPresent(Bool.self, forKey: .deleted)
-        guest = try? c.decodeIfPresent(Bool.self, forKey: .guest)
-        switching = try? c.decodeIfPresent(Bool.self, forKey: .switching)
-        pendingInput = try? c.decodeIfPresent(Bool.self, forKey: .pendingInput)
+        guest = c.decodeLossyIfPresent(Bool.self, forKey: .guest)
+        switching = c.decodeLossyIfPresent(Bool.self, forKey: .switching)
+        pendingInput = c.decodeLossyIfPresent(Bool.self, forKey: .pendingInput)
         hiddenByDirectory = try c.decodeIfPresent(Bool.self, forKey: .hiddenByDirectory)
         hiddenInAgents = try c.decodeIfPresent(Bool.self, forKey: .hiddenInAgents)
         // A bot's identity (#42034): missing, null or unreadable values read as none and never drop the session.
-        bot = (try? c.decodeIfPresent(SessionBot.self, forKey: .bot)).flatMap { $0 }
+        bot = c.decodeLossyIfPresent(SessionBot.self, forKey: .bot)
         assistantSpace = try c.decodeIfPresent(String.self, forKey: .assistantSpace).flatMap { $0.isEmpty ? nil : $0 }
         spaceKind = try c.decodeIfPresent(String.self, forKey: .spaceKind)
         host = try c.decodeIfPresent(String.self, forKey: .host)
-        alsoOpenIn = (try? c.decodeIfPresent([String].self, forKey: .alsoOpenIn)).flatMap { $0.isEmpty ? nil : $0 }
+        alsoOpenIn = c.decodeLossyIfPresent([String].self, forKey: .alsoOpenIn).flatMap { $0.isEmpty ? nil : $0 }
         spaceID = try c.decodeIfPresent(String.self, forKey: .spaceID)
         spaceName = try c.decodeIfPresent(String.self, forKey: .spaceName)
         spaceRole = try c.decodeIfPresent(String.self, forKey: .spaceRole)
@@ -2758,48 +2707,48 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         seenAt = try c.decodeIfPresent(Date.self, forKey: .seenAt)
         stateSince = try c.decodeIfPresent(Date.self, forKey: .stateSince)
         queued = try c.decodeIfPresent([String].self, forKey: .queued)
-        queuedUnconfirmed = (try? c.decodeIfPresent([Int].self, forKey: .queuedUnconfirmed)).flatMap { $0.isEmpty ? nil : $0 }
+        queuedUnconfirmed = c.decodeLossyIfPresent([Int].self, forKey: .queuedUnconfirmed).flatMap { $0.isEmpty ? nil : $0 }
         queuedRelayed = try c.decodeIfPresent(Int.self, forKey: .queuedRelayed)
-        withdrawnQueuedIDs = (try? c.decodeIfPresent([String].self, forKey: .withdrawnQueuedIDs)).flatMap { $0 }
-        undelivered = try? c.decodeIfPresent([UndeliveredMessage].self, forKey: .undelivered) // a malformed one never hides the row
+        withdrawnQueuedIDs = c.decodeLossyIfPresent([String].self, forKey: .withdrawnQueuedIDs)
+        undelivered = c.decodeLossyIfPresent([UndeliveredMessage].self, forKey: .undelivered) // a malformed one never hides the row
         background = try c.decodeIfPresent([BackgroundTask].self, forKey: .background)
         listWaiting = try c.decodeIfPresent(Bool.self, forKey: .listWaiting)
         listBackgroundCount = try c.decodeIfPresent(Int.self, forKey: .listBackgroundCount)
         listRunningSubagents = try c.decodeIfPresent(Int.self, forKey: .listRunningSubagents)
         listRunningWorkflows = try c.decodeIfPresent(Int.self, forKey: .listRunningWorkflows)
         listBackgroundTasksCount = try c.decodeIfPresent(Int.self, forKey: .listBackgroundTasksCount)
-        listWorkflowProgress = (try? c.decodeIfPresent(WorkflowRun.self, forKey: .listWorkflowProgress)).flatMap { $0 }
+        listWorkflowProgress = c.decodeLossyIfPresent(WorkflowRun.self, forKey: .listWorkflowProgress)
         loop = try c.decodeIfPresent(LoopInfo.self, forKey: .loop)
         goal = try c.decodeIfPresent(GoalInfo.self, forKey: .goal)
         subagents = try c.decodeIfPresent([Subagent].self, forKey: .subagents)
         // An odd workflow (or a shape this app does not know) never drops the session.
-        workflows = (try? c.decodeIfPresent([Lossy<WorkflowRun>].self, forKey: .workflows))?.compactMap(\.value)
+        workflows = c.decodeLossyIfPresent([Lossy<WorkflowRun>].self, forKey: .workflows)?.compactMap(\.value)
         ports = try c.decodeIfPresent([ListeningPort].self, forKey: .ports)
         state = try c.decodeIfPresent(AgentState.self, forKey: .state) ?? AgentState(status: status)
         // An odd view never drops the session: the row falls back to `AgentViewFallback`.
-        view = (try? c.decodeIfPresent(AgentView.self, forKey: .view)).flatMap { $0 }
+        view = c.decodeLossyIfPresent(AgentView.self, forKey: .view)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
         lastText = try c.decodeIfPresent(String.self, forKey: .lastText)
-        asks = (try? c.decodeIfPresent(String.self, forKey: .asks)).flatMap { $0 } // an odd one never drops the session
-        awaitsReply = (try? c.decodeIfPresent(Bool.self, forKey: .awaitsReply)).flatMap { $0 } ?? false
-        backgroundWaiting = (try? c.decodeIfPresent(Bool.self, forKey: .backgroundWaiting)).flatMap { $0 } ?? false
-        backgroundWorking = (try? c.decodeIfPresent(Bool.self, forKey: .backgroundWorking)).flatMap { $0 } ?? false
-        backgroundStalledSince = (try? c.decodeIfPresent(Date.self, forKey: .backgroundStalledSince)).flatMap { $0.isMeaningful ? $0 : nil }
+        asks = c.decodeLossyIfPresent(String.self, forKey: .asks) // an odd one never drops the session
+        awaitsReply = c.decodeLossy(Bool.self, forKey: .awaitsReply, default: false)
+        backgroundWaiting = c.decodeLossy(Bool.self, forKey: .backgroundWaiting, default: false)
+        backgroundWorking = c.decodeLossy(Bool.self, forKey: .backgroundWorking, default: false)
+        backgroundStalledSince = c.decodeLossyIfPresent(Date.self, forKey: .backgroundStalledSince).flatMap { $0.isMeaningful ? $0 : nil }
         activity = try c.decodeIfPresent(String.self, forKey: .activity)
         activityAt = try c.decodeIfPresent(Date.self, forKey: .activityAt)
         // odd values never drop the session: the row keeps its older line
-        activitySummary = (try? c.decodeIfPresent(String.self, forKey: .activitySummary)).flatMap { $0 }
-        activityOriginal = (try? c.decodeIfPresent(String.self, forKey: .activityOriginal)).flatMap { $0 }
-        checklist = (try? c.decodeIfPresent(SessionChecklist.self, forKey: .checklist)).flatMap { $0 }
+        activitySummary = c.decodeLossyIfPresent(String.self, forKey: .activitySummary)
+        activityOriginal = c.decodeLossyIfPresent(String.self, forKey: .activityOriginal)
+        checklist = c.decodeLossyIfPresent(SessionChecklist.self, forKey: .checklist)
         pendingInteractions = try c.decodeIfPresent(Int.self, forKey: .pendingInteractions) ?? 0
         rev = try c.decodeIfPresent(Int64.self, forKey: .rev)
         suggestion = try c.decodeIfPresent(String.self, forKey: .suggestion)
-        suggestionRisky = (try? c.decodeIfPresent(Bool.self, forKey: .suggestionRisky)).flatMap { $0 } ?? false
+        suggestionRisky = c.decodeLossy(Bool.self, forKey: .suggestionRisky, default: false)
         starting = try c.decodeIfPresent(Bool.self, forKey: .starting)
         awaitingFirstMessage = try c.decodeIfPresent(Bool.self, forKey: .awaitingFirstMessage)
         startError = try c.decodeIfPresent(String.self, forKey: .startError)
-        startErrorCode = try? c.decodeIfPresent(String.self, forKey: .startErrorCode)
-        startErrorArgs = try? c.decodeIfPresent([String: String].self, forKey: .startErrorArgs)
+        startErrorCode = c.decodeLossyIfPresent(String.self, forKey: .startErrorCode)
+        startErrorArgs = c.decodeLossyIfPresent([String: String].self, forKey: .startErrorArgs)
         todo = try c.decodeIfPresent(SessionTodoRef.self, forKey: .todo)
         quiet = try c.decodeIfPresent(Bool.self, forKey: .quiet) ?? false
         attentionReason = try c.decodeIfPresent(String.self, forKey: .attentionReason)
@@ -2807,23 +2756,23 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         turnError = try c.decodeIfPresent(String.self, forKey: .turnError)
         turnErrorKind = try c.decodeIfPresent(String.self, forKey: .turnErrorKind)
         turnErrorCode = try c.decodeIfPresent(String.self, forKey: .turnErrorCode)
-        turnErrorResetsAt = try? c.decodeIfPresent(Date.self, forKey: .turnErrorResetsAt)
-        turnErrorResumes = try? c.decodeIfPresent(Bool.self, forKey: .turnErrorResumes)
+        turnErrorResetsAt = c.decodeLossyIfPresent(Date.self, forKey: .turnErrorResetsAt)
+        turnErrorResumes = c.decodeLossyIfPresent(Bool.self, forKey: .turnErrorResumes)
         externalURL = try c.decodeIfPresent(String.self, forKey: .externalURL)
         channels = try c.decodeIfPresent([String].self, forKey: .channels)
         origin = try c.decodeIfPresent(String.self, forKey: .origin)
         openedBy = try c.decodeIfPresent(String.self, forKey: .openedBy)
-        listedInAgents = try? c.decodeIfPresent(Bool.self, forKey: .listedInAgents) // an odd one never drops the session
-        tags = try? c.decodeIfPresent([String].self, forKey: .tags) // an odd one never drops the session
-        originRef = try? c.decodeIfPresent(String.self, forKey: .originRef) // an odd one never drops the session
-        compaction = try? c.decodeIfPresent(CompactionRun.self, forKey: .compaction) // an odd one never drops the session
-        work = try? c.decodeIfPresent(WorkState.self, forKey: .work) // an odd one never drops the session
+        listedInAgents = c.decodeLossyIfPresent(Bool.self, forKey: .listedInAgents) // an odd one never drops the session
+        tags = c.decodeLossyIfPresent([String].self, forKey: .tags) // an odd one never drops the session
+        originRef = c.decodeLossyIfPresent(String.self, forKey: .originRef) // an odd one never drops the session
+        compaction = c.decodeLossyIfPresent(CompactionRun.self, forKey: .compaction) // an odd one never drops the session
+        work = c.decodeLossyIfPresent(WorkState.self, forKey: .work) // an odd one never drops the session
         hubGroup = try c.decodeIfPresent(String.self, forKey: .hubGroup)
     }
 
     /// A text key a newer hub added: another type reads as none, and so does an empty one.
     private static func lenientText(_ c: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys) -> String? {
-        (try? c.decodeIfPresent(String.self, forKey: key)).flatMap { $0 }.flatMap { $0.isEmpty ? nil : $0 }
+        c.decodeLossyIfPresent(String.self, forKey: key).flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 
@@ -2904,8 +2853,8 @@ nonisolated struct SessionChecklist: Codable, Hashable, Sendable {
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            text = (try? c.decodeIfPresent(String.self, forKey: .text)).flatMap { $0 } ?? ""
-            status = (try? c.decodeIfPresent(String.self, forKey: .status)).flatMap { $0 }.flatMap(Status.init(rawValue:)) ?? .pending
+            text = c.decodeLossy(String.self, forKey: .text, default: "")
+            status = c.decodeLossy(Status.self, forKey: .status, default: .pending)
         }
     }
 
@@ -2923,10 +2872,10 @@ nonisolated struct SessionChecklist: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        done = (try? c.decodeIfPresent(Int.self, forKey: .done)).flatMap { $0 }
-        total = (try? c.decodeIfPresent(Int.self, forKey: .total)).flatMap { $0 }
-        current = (try? c.decodeIfPresent(String.self, forKey: .current)).flatMap { $0 }
-        items = (try? c.decodeIfPresent([Item].self, forKey: .items)).flatMap { $0 }?.filter { !$0.text.isEmpty }
+        done = c.decodeLossyIfPresent(Int.self, forKey: .done)
+        total = c.decodeLossyIfPresent(Int.self, forKey: .total)
+        current = c.decodeLossyIfPresent(String.self, forKey: .current)
+        items = c.decodeLossyIfPresent([Item].self, forKey: .items)?.filter { !$0.text.isEmpty }
     }
 
     enum CodingKeys: String, CodingKey { case done, total, current, items }
@@ -2949,12 +2898,12 @@ nonisolated struct BlockingBackgroundTask: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
-        if let raw = try? c.decodeIfPresent(String.self, forKey: .startedAt) {
+        description = c.decodeLossy(String.self, forKey: .description, default: "")
+        if let raw = c.decodeLossyIfPresent(String.self, forKey: .startedAt) {
             let parsed = JSON.parseDate(raw)
             startedAt = parsed.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
         } else {
-            let parsed = try? c.decodeIfPresent(Date.self, forKey: .startedAt)
+            let parsed = c.decodeLossyIfPresent(Date.self, forKey: .startedAt)
             startedAt = parsed.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
         }
     }
@@ -3032,23 +2981,19 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
-        images = try? c.decodeIfPresent(Int.self, forKey: .images)
-        at = (try? c.decodeIfPresent(Date.self, forKey: .at)) ?? .distantPast
+        images = c.decodeLossyIfPresent(Int.self, forKey: .images)
+        at = c.decodeLossy(Date.self, forKey: .at, default: .distantPast)
         state = try c.decode(String.self, forKey: .state)
-        attempts = try? c.decodeIfPresent(Int.self, forKey: .attempts)
-        nextAt = try? c.decodeIfPresent(Date.self, forKey: .nextAt)
-        error = try? c.decodeIfPresent(String.self, forKey: .error)
-        deleteOnly = try? c.decodeIfPresent(Bool.self, forKey: .deleteOnly)
-        queued = try? c.decodeIfPresent(Bool.self, forKey: .queued)
-        computer = try? c.decodeIfPresent(String.self, forKey: .computer)
-        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
-        blocker = try? c.decodeIfPresent(String.self, forKey: .blocker)
-        if let rawTasks = try? c.decodeIfPresent([Lossy<BlockingBackgroundTask>].self, forKey: .backgroundTasks) {
-            backgroundTasks = rawTasks.compactMap(\.value)
-        } else {
-            backgroundTasks = nil
-        }
-        backgroundTasksCount = try? c.decodeIfPresent(Int.self, forKey: .backgroundTasksCount)
+        attempts = c.decodeLossyIfPresent(Int.self, forKey: .attempts)
+        nextAt = c.decodeLossyIfPresent(Date.self, forKey: .nextAt)
+        error = c.decodeLossyIfPresent(String.self, forKey: .error)
+        deleteOnly = c.decodeLossyIfPresent(Bool.self, forKey: .deleteOnly)
+        queued = c.decodeLossyIfPresent(Bool.self, forKey: .queued)
+        computer = c.decodeLossyIfPresent(String.self, forKey: .computer)
+        reason = c.decodeLossyIfPresent(String.self, forKey: .reason)
+        blocker = c.decodeLossyIfPresent(String.self, forKey: .blocker)
+        backgroundTasks = c.decodeLossyIfPresent([Lossy<BlockingBackgroundTask>].self, forKey: .backgroundTasks)?.compactMap(\.value)
+        backgroundTasksCount = c.decodeLossyIfPresent(Int.self, forKey: .backgroundTasksCount)
     }
 
     var heldForComputer: Bool { computer?.isEmpty == false }
@@ -3235,83 +3180,6 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
     }
 }
 
-/// A session's work state (docs/assistant/agent-work.md): the hub triages each stopped turn into done or blocked on something
-/// named, with one line for the lists. Only `phase` is always there.
-nonisolated struct WorkState: Codable, Hashable, Sendable {
-    /// working / blocked / done.
-    var phase: String
-    /// Unified child-work counts (#29846): managed todos, native subagents, workflows and child sessions.
-    /// A counts-only object from a newer hub keeps an empty `phase`.
-    var running: Int? = nil
-    var needsYou: Int? = nil
-    var failed: Int? = nil
-    var doneRecent: Int? = nil
-    /// What a blocked one waits on: user (a decision), agent, external (a deploy, CI, a time), transient (a model error).
-    var on: String? = nil
-    /// One line for the lists: what it waits for, or what it concluded.
-    var line: String? = nil
-    var wait: String? = nil
-    var then: String? = nil
-    /// When the hub acts next on its own: Continue (transient) or a wake (external, agent).
-    var wakeAt: Date? = nil
-    /// When a usage limit resets (`resets_at`), for a wait on one.
-    var resetsAt: Date? = nil
-    var attempts: Int? = nil
-    var max: Int? = nil
-    /// The owner put off the work-card decision.
-    var deferred: Bool? = nil
-    /// A recently finished turn nobody has seen. Hubs predating the flag omit it.
-    var justFinished: Bool? = nil
-    /// The agent it waits for.
-    var agent: WorkAgent? = nil
-    /// What the work produced: pull requests, commits, documents, builds (`WorkArtifact`). Nil from a hub without them.
-    var artifacts: [WorkArtifact]? = nil
-    /// What the agent said of its own work as the turn ended (`Closeout`, #3612). A turn the hub could not call finished
-    /// carries it with an empty `phase` and a line. Nil when it wrote none, and from a hub before closeouts.
-    var closeout: Closeout? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case phase, on, line, wait, then, attempts, max, deferred, agent, artifacts, closeout
-        case running, failed
-        case needsYou = "needs_you", doneRecent = "done_recent"
-        case wakeAt = "wake_at", resetsAt = "resets_at", justFinished = "just_finished"
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        phase = try c.decode(String.self, forKey: .phase)
-        running = try c.decodeIfPresent(Int.self, forKey: .running)
-        needsYou = try c.decodeIfPresent(Int.self, forKey: .needsYou)
-        failed = try c.decodeIfPresent(Int.self, forKey: .failed)
-        doneRecent = try c.decodeIfPresent(Int.self, forKey: .doneRecent)
-        on = try c.decodeIfPresent(String.self, forKey: .on)
-        line = try c.decodeIfPresent(String.self, forKey: .line)
-        wait = try c.decodeIfPresent(String.self, forKey: .wait)
-        then = try c.decodeIfPresent(String.self, forKey: .then)
-        wakeAt = try c.decodeIfPresent(Date.self, forKey: .wakeAt)
-        resetsAt = try c.decodeIfPresent(Date.self, forKey: .resetsAt)
-        attempts = try c.decodeIfPresent(Int.self, forKey: .attempts)
-        max = try c.decodeIfPresent(Int.self, forKey: .max)
-        deferred = try? c.decodeIfPresent(Bool.self, forKey: .deferred)
-        justFinished = try c.decodeIfPresent(Bool.self, forKey: .justFinished)
-        agent = try c.decodeIfPresent(WorkAgent.self, forKey: .agent)
-        // New (#3612): one that does not decode is as if there were none, never the whole work state failing.
-        artifacts = try? c.decodeIfPresent([WorkArtifact].self, forKey: .artifacts)
-        closeout = try? c.decodeIfPresent(Closeout.self, forKey: .closeout)
-    }
-
-    /// A turn nobody can call finished (docs/assistant/agent-work.md "Closeout"): the hub publishes it with an empty
-    /// phase, the closeout and a line saying why. It stays Unread and never counts as waiting.
-    var notFinished: Bool { phase.isEmpty && closeout != nil && !(line ?? "").isEmpty }
-
-    /// The hub waits it out: it wakes it (`wake_at`), or it wakes itself (its background tasks, a /loop). Waiting in the
-    /// lists (the web's `hubWaits`, lib/work.ts).
-    var hubWaits: Bool {
-        guard phase == "blocked", on != "user" else { return false }
-        return wakeAt != nil || (on == "external" && (wait ?? "").isEmpty && agent == nil)
-    }
-}
-
 /// The session triage's switches (`GET / PUT /api/v1/agents/triage`, docs/assistant/agent-work.md「Switches」): the triage itself, then
 /// what it may do, each only while it is on. A switch the hub leaves out is off, apart from `replyReminder`.
 nonisolated struct TriageSwitches: Codable, Hashable, Sendable {
@@ -3373,10 +3241,10 @@ nonisolated struct TriageSwitches: Codable, Hashable, Sendable {
         decide = try c.decodeIfPresent(Bool.self, forKey: .decide) ?? false
         autoContinue = try c.decodeIfPresent(Bool.self, forKey: .autoContinue) ?? false
         wake = try c.decodeIfPresent(Bool.self, forKey: .wake) ?? false
-        replyReminder = (try? c.decodeIfPresent(Bool.self, forKey: .replyReminder)).flatMap { $0 } ?? true
-        replyReminderMinutes = (try? c.decodeIfPresent(Int.self, forKey: .replyReminderMinutes)).flatMap { $0 }
-        closeout = (try? c.decodeIfPresent(Bool.self, forKey: .closeout)).flatMap { $0 }
-        closeoutAsk = (try? c.decodeIfPresent(Bool.self, forKey: .closeoutAsk)).flatMap { $0 }
+        replyReminder = c.decodeLossy(Bool.self, forKey: .replyReminder, default: true)
+        replyReminderMinutes = c.decodeLossyIfPresent(Int.self, forKey: .replyReminderMinutes)
+        closeout = c.decodeLossyIfPresent(Bool.self, forKey: .closeout)
+        closeoutAsk = c.decodeLossyIfPresent(Bool.self, forKey: .closeoutAsk)
     }
 }
 
@@ -3800,12 +3668,10 @@ extension Session {
 
 /// Unified agent state (docs/protocol/agent-states.md), computed by the hub from herdr status, pending interactions and
 /// whether the result has been seen.
-nonisolated enum AgentState: String, Codable, Sendable, CaseIterable {
+nonisolated enum AgentState: String, Codable, UnknownFallbackEnum, CaseIterable {
     case needsYou = "needs_you", working, unread, idle, offline, unknown
 
-    init(from decoder: Decoder) throws {
-        self = AgentState(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-    }
+    static func unknownFallback(_ rawValue: String) -> Self { .unknown }
 
     /// Fallback for hubs older than the state field.
     init(status: SessionStatus) {
@@ -3925,7 +3791,7 @@ nonisolated struct ImagePayload: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated enum ItemKind: String, Codable, Sendable {
+nonisolated enum ItemKind: String, Codable, UnknownFallbackEnum {
     case text, thinking, toolUse = "tool_use", toolResult = "tool_result", notice, image, recap, fold
     /// Codex's duration row. Counted in the turn's usage, never drawn (#5426).
     case turnDuration = "turn_duration"
@@ -3937,10 +3803,7 @@ nonisolated enum ItemKind: String, Codable, Sendable {
     /// Shared by turn building, folding, read marks, summaries, child results and actions so new answer kinds land once.
     static let answerKinds: Set<ItemKind> = [.text, .visualization]
 
-    init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = ItemKind(rawValue: raw) ?? .unknown
-    }
+    static func unknownFallback(_ rawValue: String) -> Self { .unknown }
 }
 
 /// An HTML page a reply shows (docs/protocol/protocol.md "Pages in a reply (`visualizations`)", #41217): its file on the
@@ -4138,8 +4001,8 @@ nonisolated struct FoldCategoryCount: Codable, Hashable, Sendable {
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? ""
-        count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? 0
+        kind = c.decodeLossy(String.self, forKey: .kind, default: "")
+        count = c.decodeLossy(Int.self, forKey: .count, default: 0)
     }
 
     enum CodingKeys: String, CodingKey { case kind, count }
@@ -4217,25 +4080,25 @@ nonisolated struct Fold: Codable, Hashable, Sendable {
 
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let calls = (try? c.decodeIfPresent(Int.self, forKey: .calls)) ?? 0
-        items = (try? c.decodeIfPresent(Int.self, forKey: .items)) ?? calls
-        tools = (try? c.decodeIfPresent(Int.self, forKey: .tools)) ?? calls
-        thoughts = (try? c.decodeIfPresent(Int.self, forKey: .thoughts)) ?? 0
-        until = try? c.decodeIfPresent(Date.self, forKey: .until)
-        throughSeq = (try? c.decodeIfPresent(Int.self, forKey: .throughSeq)) ?? 0
-        throughID = (try? c.decodeIfPresent(String.self, forKey: .throughID)) ?? ""
-        scope = (try? c.decodeIfPresent(String.self, forKey: .scope)) ?? nil
-        rounds = (try? c.decodeIfPresent(Int.self, forKey: .rounds)) ?? nil
-        categories = ((try? c.decodeIfPresent([FoldCategoryCount].self, forKey: .categories)) ?? nil)?.filter { !$0.kind.isEmpty }
-        images = try? c.decodeIfPresent([FoldImage].self, forKey: .images)
-        tasks = try? c.decodeIfPresent([FoldTasks].self, forKey: .tasks)
+        let calls = c.decodeLossy(Int.self, forKey: .calls, default: 0)
+        items = c.decodeLossy(Int.self, forKey: .items, default: calls)
+        tools = c.decodeLossy(Int.self, forKey: .tools, default: calls)
+        thoughts = c.decodeLossy(Int.self, forKey: .thoughts, default: 0)
+        until = c.decodeLossyIfPresent(Date.self, forKey: .until)
+        throughSeq = c.decodeLossy(Int.self, forKey: .throughSeq, default: 0)
+        throughID = c.decodeLossy(String.self, forKey: .throughID, default: "")
+        scope = c.decodeLossyIfPresent(String.self, forKey: .scope)
+        rounds = c.decodeLossyIfPresent(Int.self, forKey: .rounds)
+        categories = c.decodeLossyIfPresent([FoldCategoryCount].self, forKey: .categories)?.filter { !$0.kind.isEmpty }
+        images = c.decodeLossyIfPresent([FoldImage].self, forKey: .images)
+        tasks = c.decodeLossyIfPresent([FoldTasks].self, forKey: .tasks)
         planSnapshot = try c.decodeIfPresent(PlanSnapshot.self, forKey: .planSnapshot)
         retainedFromSeq = try c.decodeIfPresent(Int.self, forKey: .retainedFromSeq)
-        supervisionUser = try? c.decodeIfPresent(Bool.self, forKey: .supervisionUser)
-        changes = try? c.decodeIfPresent([FoldChange].self, forKey: .changes)
-        usage = try? c.decodeIfPresent([TokenUsage].self, forKey: .usage)
-        toolViews = try? c.decodeIfPresent([FoldToolView].self, forKey: .toolViews)
-        botmux = try? c.decodeIfPresent([BotmuxMessage].self, forKey: .botmux)
+        supervisionUser = c.decodeLossyIfPresent(Bool.self, forKey: .supervisionUser)
+        changes = c.decodeLossyIfPresent([FoldChange].self, forKey: .changes)
+        usage = c.decodeLossyIfPresent([TokenUsage].self, forKey: .usage)
+        toolViews = c.decodeLossyIfPresent([FoldToolView].self, forKey: .toolViews)
+        botmux = c.decodeLossyIfPresent([BotmuxMessage].self, forKey: .botmux)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -4385,36 +4248,6 @@ nonisolated struct Compaction: Codable, Hashable, Sendable {
     }
 }
 
-/// A compaction the user asked for (`Session.compaction`, the hub's proto.Compaction): its state, why it failed, and
-/// when it started and finished. Not a turn: the session's status stays as it was.
-nonisolated struct CompactionRun: Codable, Hashable, Sendable {
-    enum State: String, Codable, Sendable { case running, done, failed }
-    var state: State
-    var error: String?
-    var startedAt: Date?
-    var finishedAt: Date?
-
-    enum CodingKeys: String, CodingKey {
-        case state, error
-        case startedAt = "started_at", finishedAt = "finished_at"
-    }
-
-    init(state: State, error: String? = nil, startedAt: Date? = nil, finishedAt: Date? = nil) {
-        self.state = state
-        self.error = error
-        self.startedAt = startedAt
-        self.finishedAt = finishedAt
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        state = try c.decode(State.self, forKey: .state)
-        error = try c.decodeIfPresent(String.self, forKey: .error)
-        startedAt = try? c.decodeIfPresent(Date.self, forKey: .startedAt)
-        finishedAt = try? c.decodeIfPresent(Date.self, forKey: .finishedAt)
-    }
-}
-
 /// A background task reporting back (`Item.task` on a notice): a command run in the background, a Monitor's event or
 /// end, a subagent. The hub reads it from the notification (decoded); `TaskIndex` finds the call it came from.
 nonisolated struct TaskNote: Codable, Hashable, Sendable {
@@ -4456,9 +4289,9 @@ nonisolated struct ToolOutcome: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) {
         let c = try? decoder.container(keyedBy: CodingKeys.self)
-        status = (try? c?.decodeIfPresent(String.self, forKey: .status)) ?? nil
-        exitCode = (try? c?.decodeIfPresent(Int.self, forKey: .exitCode)) ?? nil
-        tail = (try? c?.decodeIfPresent(String.self, forKey: .tail)) ?? nil
+        status = c?.decodeLossyIfPresent(String.self, forKey: .status)
+        exitCode = c?.decodeLossyIfPresent(Int.self, forKey: .exitCode)
+        tail = c?.decodeLossyIfPresent(String.self, forKey: .tail)
     }
 
     /// The call did not run, or was stopped partway: denied (by the user, a rule or a hook), blocked (refused before it
@@ -4715,45 +4548,6 @@ nonisolated struct QuestionOption: Codable, Hashable, Sendable {
             return (String(label.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces), true)
         }
         return (label, false)
-    }
-}
-
-nonisolated struct Question: Codable, Hashable, Sendable, Identifiable {
-    var question: String
-    var header: String?
-    var multiSelect: Bool
-    var options: [QuestionOption]
-    var body: String?
-    var bodyFormat: String?
-    var id: String { question }
-
-    static func hasBody(_ body: String?) -> Bool {
-        body?.unicodeScalars.contains { !$0.properties.isWhitespace } == true
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case question, header, options, body
-        case multiSelect = "multi_select"
-        case bodyFormat = "body_format"
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        question = try c.decode(String.self, forKey: .question)
-        header = try c.decodeIfPresent(String.self, forKey: .header)
-        multiSelect = try c.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
-        options = try c.decodeIfPresent([QuestionOption].self, forKey: .options) ?? []
-        body = try c.decodeIfPresent(String.self, forKey: .body)
-        bodyFormat = try c.decodeIfPresent(String.self, forKey: .bodyFormat)
-    }
-
-    init(question: String, header: String?, multiSelect: Bool, options: [QuestionOption], body: String? = nil, bodyFormat: String? = nil) {
-        self.question = question
-        self.header = header
-        self.multiSelect = multiSelect
-        self.options = options
-        self.body = body
-        self.bodyFormat = bodyFormat
     }
 }
 
@@ -5172,7 +4966,7 @@ nonisolated extension Interaction {
         delegating = try c.decodeIfPresent(Bool.self, forKey: .delegating)
         delegate = try c.decodeIfPresent(Delegate.self, forKey: .delegate)
         // One in a shape this build does not know never takes the card with it (`TodoDecisionRuleSuggestion`).
-        suggestion = (try? c.decodeIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion)) ?? nil
+        suggestion = c.decodeLossyIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion)
         manager = try c.decodeIfPresent(String.self, forKey: .manager)
         mirrorOf = try c.decodeIfPresent(String.self, forKey: .mirrorOf)
         elicitation = try c.decodeIfPresent(ElicitationRequest.self, forKey: .elicitation)
@@ -5190,19 +4984,19 @@ nonisolated extension Interaction {
         noExpiry = try c.decodeIfPresent(Bool.self, forKey: .noExpiry)
         ownerApprovalPhrases = try c.decodeIfPresent([String].self, forKey: .ownerApprovalPhrases)
         noHandBack = try c.decodeIfPresent(Bool.self, forKey: .noHandBack)
-        requiresReview = (try? c.decodeIfPresent(Bool.self, forKey: .requiresReview)) ?? nil
-        contextView = kind == .question ? try? c.decodeIfPresent(InteractionContextView.self, forKey: .contextView) : nil
+        requiresReview = c.decodeLossyIfPresent(Bool.self, forKey: .requiresReview)
+        contextView = kind == .question ? c.decodeLossyIfPresent(InteractionContextView.self, forKey: .contextView) : nil
         senderOptions = try c.decodeIfPresent([SenderOption].self, forKey: .senderOptions)
         defaultSender = try c.decodeIfPresent(String.self, forKey: .defaultSender)
         editableText = try c.decodeIfPresent(String.self, forKey: .editableText)
         // Lenient voice-lint decode: an unrecognized or malformed payload never drops the card.
-        lintReport = (try? c.decodeIfPresent(VoiceLintReport.self, forKey: .lintReport)) ?? nil
-        draftSHA256 = try? c.decodeIfPresent(String.self, forKey: .draftSHA256)
+        lintReport = c.decodeLossyIfPresent(VoiceLintReport.self, forKey: .lintReport)
+        draftSHA256 = c.decodeLossyIfPresent(String.self, forKey: .draftSHA256)
         // One in a shape this build does not know never takes the card with it.
-        card = (try? c.decodeIfPresent(PendingCard.self, forKey: .card)) ?? nil
+        card = c.decodeLossyIfPresent(PendingCard.self, forKey: .card)
         reviewReport = try c.decodeIfPresent(String.self, forKey: .reviewReport)
-        reviewCount = try? c.decodeIfPresent(Int.self, forKey: .reviewCount)
-        reviewBlockingCount = try? c.decodeIfPresent(Int.self, forKey: .reviewBlockingCount)
+        reviewCount = c.decodeLossyIfPresent(Int.self, forKey: .reviewCount)
+        reviewBlockingCount = c.decodeLossyIfPresent(Int.self, forKey: .reviewBlockingCount)
         reviewerSessionID = try c.decodeIfPresent(String.self, forKey: .reviewerSessionID)
         reviewerLauncher = try c.decodeIfPresent(String.self, forKey: .reviewerLauncher)
         reviewerModel = try c.decodeIfPresent(String.self, forKey: .reviewerModel)
@@ -5403,13 +5197,13 @@ nonisolated struct Delegate: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try? decoder.container(keyedBy: CodingKeys.self)
-        links = (try? c?.decodeIfPresent([TodoCardLink].self, forKey: .links)).flatMap { $0 }
-        what = (try? c?.decodeIfPresent(String.self, forKey: .what)).flatMap { $0 }
-        whyNow = (try? c?.decodeIfPresent(String.self, forKey: .whyNow)).flatMap { $0 }
-        recommend = (try? c?.decodeIfPresent(String.self, forKey: .recommend)).flatMap { $0 }
-        cost = (try? c?.decodeIfPresent(String.self, forKey: .cost)).flatMap { $0 }
-        reason = (try? c?.decodeIfPresent(String.self, forKey: .reason)).flatMap { $0 }
-        deadline = (try? c?.decodeIfPresent(Date.self, forKey: .deadline)).flatMap { $0 }
+        links = c?.decodeLossyIfPresent([TodoCardLink].self, forKey: .links)
+        what = c?.decodeLossyIfPresent(String.self, forKey: .what)
+        whyNow = c?.decodeLossyIfPresent(String.self, forKey: .whyNow)
+        recommend = c?.decodeLossyIfPresent(String.self, forKey: .recommend)
+        cost = c?.decodeLossyIfPresent(String.self, forKey: .cost)
+        reason = c?.decodeLossyIfPresent(String.self, forKey: .reason)
+        deadline = c?.decodeLossyIfPresent(Date.self, forKey: .deadline)
     }
 }
 
@@ -5589,12 +5383,10 @@ nonisolated struct DesktopDevice: Codable, Hashable, Sendable, Identifiable {
     enum CodingKeys: String, CodingKey { case device, name, since, kind, machineID = "machine_id" }
 
     /// `link` is Persona Link; a kind this build doesn't know reads as `unknown` and is left out of what the app shows (`shown`).
-    nonisolated enum Kind: String, Codable, Sendable {
+    nonisolated enum Kind: String, Codable, UnknownFallbackEnum {
         case link, unknown
 
-        init(from decoder: Decoder) throws {
-            self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-        }
+        static func unknownFallback(_ rawValue: String) -> Self { .unknown }
     }
 
     /// The Mac app: only an entry without `kind`.
@@ -5768,15 +5560,15 @@ nonisolated struct NotifyPrefs: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         input = try c.decodeIfPresent(Bool.self, forKey: .input) ?? true
-        done = (try? c.decodeIfPresent(Done.self, forKey: .done)) ?? .long
+        done = c.decodeLossy(Done.self, forKey: .done, default: .long)
         liveActivity = try c.decodeIfPresent(Bool.self, forKey: .liveActivity) ?? true
         lockDetails = try c.decodeIfPresent(Bool.self, forKey: .lockDetails) ?? false
-        island = (try? c.decodeIfPresent(IslandPrefs.self, forKey: .island)) ?? IslandPrefs()
+        island = c.decodeLossy(IslandPrefs.self, forKey: .island, default: IslandPrefs())
         longTurnSeconds = try c.decodeIfPresent(Int.self, forKey: .longTurnSeconds)
         doneDelaySeconds = try c.decodeIfPresent(Int.self, forKey: .doneDelaySeconds)
         muteWhileDesktop = try c.decodeIfPresent(Bool.self, forKey: .muteWhileDesktop) ?? false
-        mutedManagers = try? c.decodeIfPresent([String].self, forKey: .mutedManagers)
-        quiet = try? c.decodeIfPresent(QuietHours.self, forKey: .quiet)
+        mutedManagers = c.decodeLossyIfPresent([String].self, forKey: .mutedManagers)
+        quiet = c.decodeLossyIfPresent(QuietHours.self, forKey: .quiet)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -6004,7 +5796,7 @@ nonisolated struct ScreenDialog: Codable, Hashable, Sendable {
 
         init(from decoder: Decoder) throws {
             let c = try? decoder.container(keyedBy: CodingKeys.self)
-            func field(_ key: CodingKeys) -> String? { (try? c?.decodeIfPresent(String.self, forKey: key)) ?? nil }
+            func field(_ key: CodingKeys) -> String? { c?.decodeLossyIfPresent(String.self, forKey: key) }
             self.init(cause: field(.cause), deliver: field(.deliver), deny: field(.deny), from: field(.from),
                       fromRuntime: field(.fromRuntime), fromSession: field(.fromSession), text: field(.text))
         }

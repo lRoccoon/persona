@@ -188,7 +188,10 @@ export function buildTurnStarControl({
 
   const sessionRows = parseSessionStarRows(starredRows, mid, sid);
   const matched: ParsedRow[] = [];
+  const verified = new Set(sessionRows.filter((row) => row.ref.input_generation &&
+    matchesStarSource(row.ref.item_id, row.proof, itemFingerprints)).map((row) => row.ref.item_id));
   for (const row of sessionRows) {
+    if (row.proof.startsWith("time:") && verified.has(row.ref.item_id)) continue;
     if (!matchesStarSource(row.ref.item_id, row.proof, itemFingerprints)) continue;
     const byLine = segItemIds.has(row.ref.item_id);
     const byTickId = row.ref.item_id === rawId;

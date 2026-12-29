@@ -22,6 +22,7 @@ import (
 )
 
 const methodMemoryRetain = ext.MemoryRetainMethod
+const supersedeMethod = "experimental_supersede"
 
 var ErrRetainPending = errors.New("memory retain receipt is pending")
 
@@ -55,11 +56,12 @@ func (h *Service) WorkerMemoryWritable() bool {
 }
 
 type retainGrant struct {
-	config   *Config
-	binding  *Binding
-	target   assistantwire.PurgeTarget
-	epoch    uint64
-	consumer kbwire.EventConsumer
+	supersede bool
+	config    *Config
+	binding   *Binding
+	target    assistantwire.PurgeTarget
+	epoch     uint64
+	consumer  kbwire.EventConsumer
 }
 
 func (h *Service) retainGrant() (retainGrant, bool) {
@@ -88,7 +90,10 @@ func (h *Service) retainGrant() (retainGrant, bool) {
 		Dataset:      b.Dataset,
 	}
 	consumer := kbwire.EventConsumer("memory-retain:" + retainIdentity(target.Installation, b.Contribution, b.Dataset, string(b.OwnerID)))
-	return retainGrant{config: cfg, binding: b, target: target, epoch: epoch, consumer: consumer}, true
+	supersede := slices.ContainsFunc(p.Manifest.MemorySources(), func(source extension.MemorySourceItem) bool {
+		return source.ID == b.Contribution && slices.Contains(source.Methods, supersedeMethod)
+	})
+	return retainGrant{supersede: supersede, config: cfg, binding: b, target: target, epoch: epoch, consumer: consumer}, true
 }
 
 func retainIdentity(parts ...string) string {
@@ -167,10 +172,20 @@ func retainParams(grant retainGrant, event kbwire.DurableEvent, material kbwire.
 		project = slug
 	}
 	var topic string
+	if ref.Kind == kbwire.SourceSummary {
+		if slug, ok := strings.CutPrefix(source, "topic:"); ok {
+			topic = slug
+		}
+	}
 	if slug, ok := strings.CutPrefix(source, "entity:topics:"); ok {
 		topic = slug
 	}
 	coordinate := retainSourceCoordinate(event.StreamID, ref.SourceID, ref.SourceEpoch, ref.Day, event.Position)
+	// Person profiles have one private document per source ID. Preserve the
+	// original unsegmented coordinate when replacing an imported profile.
+	if ref.Kind == kbwire.SourceSummary && strings.HasPrefix(source, "person:") {
+		coordinate.Segment = ""
+	}
 	// Each authorized timeline entry is independent of the replaceable summary.
 	if ref.Kind == kbwire.SourceSummary && (strings.HasPrefix(string(ref.SourceRevision), "log-") || strings.HasPrefix(string(ref.SourceRevision), "decision-")) {
 		coordinate.Segment = retainIdentity(coordinate.Segment, string(ref.SourceRevision))
@@ -180,17 +195,55 @@ func retainParams(grant retainGrant, event kbwire.DurableEvent, material kbwire.
 	if material.SharedWithWorkers && ref.Kind == kbwire.SourceSummary {
 		coordinate.Segment = retainIdentity(coordinate.Segment, project, visibility)
 	}
+	var epoch string
+	var segments []string
+	if ref.Kind == "" {
+		epoch = string(ref.SourceEpoch)
+		if ref.EpochStart {
+			for _, part := range event.SourceRefs {
+				if part.Day != "" {
+					segments = append(segments, retainIdentity(string(event.StreamID), epoch, part.Day))
+				}
+			}
+		}
+	}
 	return RetainParams{
+		Epoch: epoch, EpochSegments: segments,
 		Space: "main", Project: project, Topic: topic, Async: true, Contribution: b.Contribution, ContractVersion: ContractVersion, OwnerID: string(b.OwnerID), SpaceID: "main", DatasetID: b.Dataset,
 		OperationID: "retain-" + retainIdentity(string(grant.consumer), string(event.StreamID), string(event.EventID), ref.Day),
 		SourceRef:   coordinate,
 		Scope:       legacyRetainScope(project, material.SharedWithWorkers), Visibility: visibility,
-		Categories: material.Categories, Context: material.Context, Content: material.Content, Timestamp: ref.ObservedAt.UTC().Format(time.RFC3339Nano),
+		Categories: material.Categories, Context: material.Context, Content: material.Content, Timestamp: ref.ObservedAt.Format(time.RFC3339Nano),
 	}
 }
 
 func retainSourceCoordinate(stream kbwire.EventStreamID, source kbwire.SourceID, epoch kbwire.SourceEpoch, day string, position kbwire.EventPosition) memoryRetainSourceRef {
 	return memoryRetainSourceRef{ID: string(source), Segment: retainIdentity(string(stream), string(epoch), day), Revision: uint64(position)}
+}
+
+// SupersedeMemorySummary uses only the source coordinate. Older writers
+// do not advertise this optional method and never receive an empty retain.
+func (h *Service) SupersedeMemorySummary(ctx context.Context, consumer kbwire.EventConsumer, event kbwire.DurableEvent, ref kbwire.DurableSourceRef) error {
+	grant, ok := h.retainGrant()
+	if !ok || consumer != grant.consumer {
+		return ErrSourceChanged
+	}
+	if !grant.supersede {
+		return nil
+	}
+	if ref.Kind != kbwire.SourceSummary || event.StreamID == "" || event.Position <= 0 || event.EventID == "" || !slices.ContainsFunc(event.SourceRefs, ref.Equal) {
+		return ErrMemoryRequestInvalid
+	}
+	m := kbwire.RetainMaterial{Ref: ref, Categories: []string{}}
+	if err := h.dispatchRetain(ctx, grant, event, m, nil); err != nil {
+		return err
+	}
+	// A project can have both the original private segment and a shared replacement.
+	if slug, ok := strings.CutPrefix(string(ref.SourceID), "project:"); ok && allowsWrite(*grant.binding, kbwire.RetainWorkerVisibility) {
+		m.Project, m.SharedWithWorkers = slug, true
+		return h.dispatchRetain(ctx, grant, event, m, nil)
+	}
+	return nil
 }
 
 // RetainMemorySource is called only with a staged source revision. Recheck
@@ -213,6 +266,10 @@ func (h *Service) RetainMemorySource(ctx context.Context, consumer kbwire.EventC
 		fmt.Sprintf("%x", sha256.Sum256([]byte(material.Content))) != material.Ref.Digest {
 		return ErrMemoryRequestInvalid
 	}
+	return h.dispatchRetain(ctx, grant, event, material, reserve)
+}
+
+func (h *Service) dispatchRetain(ctx context.Context, grant retainGrant, event kbwire.DurableEvent, material kbwire.RetainMaterial, reserve func() (func(), error)) error {
 	st := memorypurge.StoreOf(h.store)
 	if st == nil {
 		return memorypurge.ErrUnavailable
@@ -252,6 +309,13 @@ func (h *Service) RetainMemorySource(ctx context.Context, consumer kbwire.EventC
 		return ps.tracker.EngineConfig() == grant.config && ps.memorySourceCurrent(b.Extension, hp, grant.epoch, gen) && !h.member()
 	}
 	params := retainParams(grant, event, material)
+	method := methodMemoryRetain
+	if reserve == nil {
+		method = "memory." + supersedeMethod
+		params.Async, params.Timestamp = false, ""
+		params.OperationID = "supersede-" + retainIdentity(params.OperationID, params.SourceRef.Segment)
+		reserve = func() (func(), error) { return func() {}, nil }
+	}
 	var raw json.RawMessage
 	var release, finish func()
 	err = memorypurge.CommitWork(ctx, func() error {
@@ -270,7 +334,7 @@ func (h *Service) RetainMemorySource(ctx context.Context, consumer kbwire.EventC
 			return err
 		}
 
-		if material.Ref.ChatID != "" && !slices.Contains(ledger.Installations, grant.target) {
+		if method == methodMemoryRetain && material.Ref.ChatID != "" && !slices.Contains(ledger.Installations, grant.target) {
 			if err := memorypurge.RegisterDispatch(ctx, grant.target); err != nil {
 				release()
 				return err
@@ -290,7 +354,7 @@ func (h *Service) RetainMemorySource(ctx context.Context, consumer kbwire.EventC
 		return err
 	}
 	callCtx := rpc.WithAfterDispatched(ctx, release)
-	err = fencedMemoryCaller{caller, current}.Call(callCtx, methodMemoryRetain, params, &raw)
+	err = fencedMemoryCaller{caller, current}.Call(callCtx, method, params, &raw)
 	if err != nil {
 		var remote *rpc.Error
 		if errors.As(err, &remote) && remote.Code == "conflict" && current() && ctx.Err() == nil && memorypurge.CheckWork(ctx) == nil {

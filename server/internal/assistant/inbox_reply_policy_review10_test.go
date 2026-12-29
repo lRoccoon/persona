@@ -63,7 +63,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectationsLegacySche
 		h, mail, it, target, text := newSentMail(t)
 		staleUID := target.UID + 1
 		_, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &staleUID, nil)
-		if !errors.Is(err, errMailReplyTargetChanged) {
+		if !errors.Is(err, record.ErrMailReplyTargetChanged) {
 			t.Fatalf("stale checked retry error = %v, want target changed", err)
 		}
 		if got := len(mail.sent); got != 1 {
@@ -172,7 +172,7 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraftLegacySchema(
 		}()
 	}
 	text, err := h.Service.draftReply(t.Context(), it.ID, "")
-	if !errors.Is(err, errSuggestionStale) || text != "" {
+	if !errors.Is(err, record.ErrSuggestionStale) || text != "" {
 		t.Fatalf("publication commit returned a draft replaced before its second write: text=%q err=%v", text, err)
 	}
 	select {
@@ -199,7 +199,7 @@ func TestInboxReplyPolicyUnexpectedClassifierKeyFailsClosedLegacySchema(t *testi
 	before := len(conversationStarts(h.f))
 	h.Service.startInboxAgents(t.Context(), InboxAgentConfig{Enabled: true})
 	starts := len(conversationStarts(h.f)) - before
-	if it.ReplyCategory != "unknown" || it.ReplyMode != ReplyRouteOwnerOnly || !replyPolicyClassificationCurrent(it, cfg) || starts != 0 {
+	if it.ReplyCategory != "unknown" || it.ReplyMode != record.ReplyRouteOwnerOnly || !record.ReplyPolicyClassificationCurrent(it, cfg) || starts != 0 {
 		t.Fatalf("classifier response with an unexpected key authorized handling: category=%q mode=%q classified_of=%q revision=%q starts=%d",
 			it.ReplyCategory, it.ReplyMode, it.ReplyClassifiedOf, it.ReplyPolicyRev, starts)
 	}
@@ -238,7 +238,7 @@ func TestInboxReplyPolicyFollowMergedLaterRoundIncludesOlderMemberEvidenceLegacy
 	h.Service.inbox.FollowMerged(changed, time.Now())
 	h.Service.inbox.Release()
 	h.Service.classifyInboxReplyPolicies(t.Context(), cfg)
-	if !strings.Contains(survivor.Context, memberMarker) || survivor.ReplyCategory != "approval_permission" || survivor.ReplyMode != ReplyRouteOwnerOnly {
+	if !strings.Contains(survivor.Context, memberMarker) || survivor.ReplyCategory != "approval_permission" || survivor.ReplyMode != record.ReplyRouteOwnerOnly {
 		t.Fatalf("later-round member advancement was skipped because its event was older than the survivor: context=%q category=%q mode=%q",
 			survivor.Context, survivor.ReplyCategory, survivor.ReplyMode)
 	}
@@ -282,7 +282,7 @@ func review10BlockingKBStartLegacy(t *testing.T, mutate func(*inboxHub, *InboxIt
 	it := actionItem("lark:review10-kb-authorization", time.Now())
 	it.Source = "lark"
 	it.Agent = &InboxAgent{State: AgentQueued, ProcessingTurn: "synthetic-old-processing-turn"}
-	it.ReplyCategory, it.ReplyMode = "ordinary_coordination", ReplyRouteOwnerDraft
+	it.ReplyCategory, it.ReplyMode = "ordinary_coordination", record.ReplyRouteOwnerDraft
 	it.ReplyClassifiedOf, it.ReplyPolicyRev = record.ReplyPolicyContentVersion(it), "test-v1"
 	h.Service.inbox.look().Items()[it.ID] = it
 	blocking := &inboxGroupStateWakeBlockingHelloHub{Hub: h.f, entered: make(chan struct{}), release: make(chan struct{})}
@@ -372,7 +372,7 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHelloLegacySchema(t *tes
 	}
 	h.setConfig(func(c *assistantwire.InboxConfig) {
 		cfg := legacyReplyPolicyTestConfig()
-		cfg.Routes["ordinary_coordination"] = ReplyRouteOwnerOnly
+		cfg.Routes["ordinary_coordination"] = record.ReplyRouteOwnerOnly
 		cfg.Revision = "test-v2"
 		c.ReplyPolicy = cfg
 	})
@@ -409,7 +409,7 @@ func TestInboxReplyPolicyInstructedAgentReplacementRequiresTextReviewLegacySchem
 	const restricted = "Restricted generated Agent replacement requiring text review"
 	_, err := suggestTool(t, h, `{"kind":"agent","text":"`+restricted+`"}`)
 	got := calls()
-	if !errors.Is(err, errReplyPolicyDenied) || len(got) != 1 || record.CurrentSuggestion(it) != nil {
+	if !errors.Is(err, record.ErrReplyPolicyDenied) || len(got) != 1 || record.CurrentSuggestion(it) != nil {
 		t.Fatalf("instructed Agent replacement bypassed generated-text review: err=%v model_calls=%d suggestion=%+v", err, len(got), record.CurrentSuggestion(it))
 	}
 	for _, marker := range []string{restricted, instruction, original} {
@@ -431,7 +431,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectations(t *testin
 		now := time.Now()
 		it := &InboxItem{ID: "mail:synthetic:completed-checked", Source: "mail", Kind: KindMail, Last: "1", BodyOf: "1", Context: "Synthetic checked retry",
 			StartedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute), Tier: TierAction, TriagedAt: "1",
-			Mail: &InboxMail{AccountID: "synthetic-account", Mailbox: "INBOX", UIDs: []uint32{9}, Thread: "Synthetic thread"}, ReplyPolicy: &InboxReplyPolicySnapshot{Category: "ordinary_coordination", Route: "owner_draft", PolicyRevision: compileReplyPolicy(cfg).revision}}
+			Mail: &InboxMail{AccountID: "synthetic-account", Mailbox: "INBOX", UIDs: []uint32{9}, Thread: "Synthetic thread"}, ReplyPolicy: &InboxReplyPolicySnapshot{Category: "ordinary_coordination", Route: "owner_draft", PolicyRevision: record.CompileReplyPolicy(cfg).Revision()}}
 		{
 			replyPolicyTestSetContentVersion(it, record.ReplyPolicyContentVersion(it))
 		}
@@ -466,7 +466,7 @@ func TestInboxReplyPolicyCheckedMailCompletedReceiptHonorsExpectations(t *testin
 		h, mail, it, target, text := newSentMail(t)
 		staleUID := target.UID + 1
 		_, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, &staleUID, nil)
-		if !errors.Is(err, errMailReplyTargetChanged) {
+		if !errors.Is(err, record.ErrMailReplyTargetChanged) {
 			t.Fatalf("stale checked retry error = %v, want target changed", err)
 		}
 		if got := len(mail.sent); got != 1 {
@@ -584,7 +584,7 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraft(t *testing.T
 		}()
 	}
 	text, err := h.Service.draftReply(t.Context(), it.ID, "")
-	if !errors.Is(err, errSuggestionStale) || text != "" {
+	if !errors.Is(err, record.ErrSuggestionStale) || text != "" {
 		t.Fatalf("publication commit returned a draft replaced before its second write: text=%q err=%v", text, err)
 	}
 	select {
@@ -607,7 +607,7 @@ func TestInboxReplyPolicyPublicationCommitCannotReturnReplacedDraft(t *testing.T
 	pending := false
 	if loaded != nil {
 		current = record.CurrentSuggestion(loaded)
-		legacy = mirroredLegacyReply(loaded)
+		legacy = record.MirroredLegacyReply(loaded)
 		pending = loaded.Suggestion != nil && loaded.Suggestion.ReplyPublicationPending
 		if loaded.Agent != nil {
 			agentDraft = loaded.Agent.Draft
@@ -671,7 +671,7 @@ func review10BlockingKBStart(t *testing.T, mutate func(*inboxHub, *InboxItem)) {
 	it.Agent = &InboxAgent{State: AgentQueued, ProcessingTurn: "synthetic-old-processing-turn"}
 	{
 		replyPolicyTestSetCategory(it, "ordinary_coordination")
-		replyPolicyTestSetRoute(it, ReplyRouteOwnerDraft)
+		replyPolicyTestSetRoute(it, record.ReplyRouteOwnerDraft)
 	}
 	{
 		replyPolicyTestSetContentVersion(it, record.ReplyPolicyContentVersion(it))
@@ -762,7 +762,7 @@ func TestInboxReplyPolicyDeliverNotesRechecksPolicyAfterHello(t *testing.T) {
 	}
 	h.setConfig(func(c *assistantwire.InboxConfig) {
 		cfg := replyPolicyTestConfig()
-		cfg.Categories["ordinary_coordination"] = ReplyRouteOwnerOnly
+		cfg.Categories["ordinary_coordination"] = record.ReplyRouteOwnerOnly
 		cfg.Revision = "test-v2"
 		c.ReplyPolicy = cfg
 	})

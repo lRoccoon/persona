@@ -39,14 +39,7 @@ func (p Presence) WithHostReadiness(fn func(pane string) bool) Presence {
 	return p
 }
 
-// WithCodexIdentity supplies Node-side normalization from a host-reported
-// native Codex thread ID to the Persona public session ID.
-func (p Presence) WithCodexIdentity(fn func(id string, a host.Agent) string) Presence {
-	p.codexIdentity = func(id string, a host.Agent) (string, bool) { return fn(id, a), true }
-	return p
-}
-
-// WithCodexSessions supplies what the Codex rows were resolved to beforehand, for a sweep.
+// WithCodexSessions supplies the Persona session each Codex row was resolved to beforehand.
 func (p Presence) WithCodexSessions(resolved CodexSessions) Presence {
 	p.codexIdentity = resolved.session
 	return p
@@ -142,7 +135,7 @@ func identifiedCodexSession(id string, a host.Agent, resolve func(string, host.A
 }
 
 // WithNodeReadiness applies Node-level snapshot readiness and per-terminal-host readiness to p.
-func (p Presence) WithNodeReadiness(stateLoading bool, stateReady <-chan struct{}, committed uint64, waitingRows, startingRows int, hostAgents map[string][]host.Agent, hosts *host.Registry) Presence {
+func (p Presence) WithNodeReadiness(stateLoading bool, stateReady <-chan struct{}, committed uint64, waitingRows, startingRows int, anyAnswered bool, answered func(kind string) bool, hosts *host.Registry) Presence {
 	ready := PresenceReady(stateLoading, stateReady, committed, len(p.agents), waitingRows, startingRows)
 	p.ready = ready
 	p.hostReady = func(pane string) bool {
@@ -156,11 +149,11 @@ func (p Presence) WithNodeReadiness(stateLoading bool, stateReady <-chan struct{
 				return false
 			}
 		}
-		if len(hostAgents) == 0 {
+		if !anyAnswered {
 			return ready
 		}
 		kind := host.ParsePane(pane).Kind
-		if _, ok := hostAgents[kind]; ok {
+		if answered(kind) {
 			return true
 		}
 		return hosts == nil || hosts.Get(kind) == nil

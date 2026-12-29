@@ -143,15 +143,9 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 	}
 	// Publish while the exact bytes are pinned. A failed receipt leaves the
 	// project dirty so the next refresh can retry even if the file is unchanged.
-	if s.recordEvents() && current.SummaryOrigin == OriginAgent && !current.LocalOnly && len(current.SensitiveCategories) == 0 && strings.TrimSpace(d.Summary) != "" && !taggingFieldLocked(&current.Tagging, "summary") {
-		material, readErr := s.readSummaryLocked("project:" + current.Slug)
-		if readErr != nil {
-			return readErr
-		}
-		if material.Ref.SourceID != "" && material.Content == summary {
-			if err = s.publishSummaryRef(material.Ref); err != nil {
-				return err
-			}
+	if current.SummaryOrigin == OriginAgent && !current.LocalOnly && strings.TrimSpace(d.Summary) != "" && !taggingFieldLocked(&current.Tagging, "summary") {
+		if err = s.publishSummaryLocked(KindProject, current.Slug, []byte(summary)); err != nil {
+			return err
 		}
 	}
 	if err = s.writeProjectReplayMetadata(current); err != nil {

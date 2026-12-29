@@ -9,7 +9,7 @@ You sort a note the owner jotted down in passing (shared from another app, dicta
 
 Categories:
 - health: physical or mental health, medical care, medication, checkups, exercise and body data.
-- finance: income, assets, accounts, bills, transactions, taxes, loans.
+- finance: personal income, assets, bank or investment accounts, bills, transactions, taxes and loans. Company business pricing, commercial vehicle or goods purchases and sales, supply chain, and retail margin or cost figures are work, not personal finance.
 - relationships: relationships between family members, partners, friends or colleagues, and opinions about specific people.
 - emotion: the owner's own emotional state and feelings.
 - legal_id: identity documents and their numbers, visas and immigration, contracts, lawsuits, lawyers' material.

@@ -58,9 +58,7 @@ func (n *Node) codexOwnsApprovalScreen(id string, a host.Agent, view screen.Code
 	if !liveCodexApprovalPane(a) || !native && view.View != screen.CodexComposer {
 		return false
 	}
-	n.mu.Lock()
-	current := n.panes.Agent(id)
-	n.mu.Unlock()
+	current := n.panes.View().Agent(id)
 	if !liveCodexApprovalPane(current) || current.PaneID != a.PaneID || current.ForegroundPID != a.ForegroundPID {
 		return false
 	}
@@ -126,11 +124,11 @@ func (c *codexRemote) noteChildApproval(request codexApprovalRequest, command st
 		return
 	}
 	n := c.n
-	n.mu.Lock()
-	childAgent := n.panes.Agent(child.publicID)
+	v := n.panes.View()
+	childAgent := v.Agent(child.publicID)
 	var pane codexApprovalPane
 	for _, t := range ancestors {
-		a := n.panes.Agent(t.publicID)
+		a := v.Agent(t.publicID)
 		if liveCodexApprovalPane(a) {
 			if !t.joined && (childAgent.PaneID == "" || childAgent.PaneID == a.PaneID) {
 				pane = codexApprovalPane{session: t.publicID, pane: a.PaneID, pid: a.ForegroundPID, remote: c}
@@ -138,7 +136,6 @@ func (c *codexRemote) noteChildApproval(request codexApprovalRequest, command st
 			break
 		}
 	}
-	n.mu.Unlock()
 	if pane.session == "" {
 		return
 	}

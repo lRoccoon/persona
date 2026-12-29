@@ -1033,19 +1033,42 @@ nonisolated final class RecordingDayStore: @unchecked Sendable {
 
     // MARK: Receiver side (synchronous, any queue but the main one)
 
-    /// A chunk from `sendMessageData` (`audio`: the envelope's audio part).
+    /// A chunk from `sendMessageData` (`audio`: the envelope's audio part). Must be called off the main queue.
     func store(header: RecordingDayHeader, audio: Data?) throws -> StoreResult {
-        try queue.sync { try commit(header, audio: audio.map(Audio.data)) }
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return try queue.sync { try commit(header, audio: audio.map(Audio.data)) }
     }
 
     /// A chunk from `transferFile`: the file is moved in before this returns (the system deletes it right after).
+    /// Must be called off the main queue.
     func store(header: RecordingDayHeader, movingFile: URL) throws -> StoreResult {
-        try queue.sync { try commit(header, audio: .file(movingFile)) }
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return try queue.sync { try commit(header, audio: .file(movingFile)) }
     }
 
     /// A control event: on disk (`events.log`) before this returns, applied in order with the ones before it.
+    /// Must be called off the main queue.
     func store(event envelope: RecordingDayEventEnvelope) throws -> EventResult {
-        try queue.sync { try commitEvent(envelope) }
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return try queue.sync { try commitEvent(envelope) }
+    }
+
+    /// Async wrapper for `store(header:audio:)` that executes on the store's serial queue without blocking the caller
+    /// (safe to call from `@MainActor`).
+    func storeAsync(header: RecordingDayHeader, audio: Data?) async throws -> StoreResult {
+        try await onQueueThrowing { try self.commit(header, audio: audio.map(Audio.data)) }
+    }
+
+    /// Async wrapper for `store(header:movingFile:)` that executes on the store's serial queue without blocking the
+    /// caller (safe to call from `@MainActor`).
+    func storeAsync(header: RecordingDayHeader, movingFile: URL) async throws -> StoreResult {
+        try await onQueueThrowing { try self.commit(header, audio: .file(movingFile)) }
+    }
+
+    /// Async wrapper for `store(event:)` that executes on the store's serial queue without blocking the caller
+    /// (safe to call from `@MainActor`).
+    func storeAsync(event envelope: RecordingDayEventEnvelope) async throws -> EventResult {
+        try await onQueueThrowing { try self.commitEvent(envelope) }
     }
 
     /// Whether the audio's retention pass (`RecordingDayKeeper`) may run now, counted across launches: it reads every day
@@ -1115,7 +1138,8 @@ nonisolated final class RecordingDayStore: @unchecked Sendable {
         await onQueue { self.writeDirty() }
     }
 
-    /// Synchronous flush for `willTerminateNotification`, where async tasks may not finish before process exit.
+    /// Synchronous flush reserved for `willTerminateNotification` (delivered on the main thread), where async tasks may
+    /// not finish before process exit. Backgrounding and all other callers must use `flushAll()`.
     func flushAllSync() {
         queue.sync { self.writeDirty() }
     }
@@ -1257,6 +1281,18 @@ nonisolated final class RecordingDayStore: @unchecked Sendable {
     private func onQueue<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private func onQueueThrowing<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    continuation.resume(returning: try work())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 

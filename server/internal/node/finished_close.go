@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orca"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -169,24 +170,25 @@ func (n *Node) closeFinishedRound(ctx context.Context, grace time.Duration, now 
 		}
 	}
 	n.mu.Lock()
+	v := n.panes.View()
 	for pane := range n.finishedSince {
-		if !seen[pane] && n.hostAnsweredSinceLocked(pane, start) {
+		if !seen[pane] && hostAnsweredSince(v, pane, start) {
 			delete(n.finishedSince, pane)
 		}
 	}
 	// Closed, or its engine restarted: a record never outlives its terminal.
 	for pane := range n.agentTerms {
-		if !n.inFreshLayout(pane, start) {
+		if !inFreshLayout(v, pane, start) {
 			delete(n.agentTerms, pane)
 		}
 	}
 	for pane := range n.agentRoots {
-		if !n.inFreshLayout(pane, start) {
+		if !inFreshLayout(v, pane, start) {
 			delete(n.agentRoots, pane)
 		}
 	}
 	for pane := range n.herdrTabMarks {
-		if !n.inFreshLayout(pane, start) {
+		if !inFreshLayout(v, pane, start) {
 			delete(n.herdrTabMarks, pane)
 		}
 	}
@@ -210,18 +212,18 @@ func (n *Node) finishedOrcaScreen(ctx context.Context, h *orcaHost, id, pane str
 	return sha256.Sum256([]byte(t.IncarnationID + "\x00" + screen.Text())), true
 }
 
-// hostAnsweredSinceLocked reports whether pane's host produced a fresh snapshot at or after since. n.mu held.
-func (n *Node) hostAnsweredSinceLocked(pane string, since time.Time) bool {
+// hostAnsweredSince reports whether pane's host produced a fresh snapshot at or after since.
+func hostAnsweredSince(v panes.View, pane string, since time.Time) bool {
 	kind := host.ParsePane(pane).Kind
-	l, ok := n.hostBook.LayoutOf(kind)
+	l, ok := v.LayoutOf(kind)
 	return ok && !l.At().Before(since)
 }
 
 // inFreshLayout: pane is in the snapshot its host gave at or after since; true when that host has not answered since
-// (nothing is known about it then). n.mu held.
-func (n *Node) inFreshLayout(pane string, since time.Time) bool {
+// (nothing is known about it then).
+func inFreshLayout(v panes.View, pane string, since time.Time) bool {
 	kind := host.ParsePane(pane).Kind
-	l, ok := n.hostBook.LayoutOf(kind)
+	l, ok := v.LayoutOf(kind)
 	if !ok || l.At().Before(since) {
 		return true
 	}
@@ -241,8 +243,9 @@ func (n *Node) inFreshLayout(pane string, since time.Time) bool {
 func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string]string) []finishedPane {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	v := n.panes.View()
 	inUse := map[string]bool{}
-	for _, a := range n.panes.Agents() {
+	for _, a := range v.Agents() {
 		inUse[a.PaneID] = true
 	}
 	var out []finishedPane
@@ -252,7 +255,7 @@ func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string
 		default:
 			continue // other engines keep their terminals as before
 		}
-		l, ok := n.hostBook.LayoutOf(h.Kind())
+		l, ok := v.LayoutOf(h.Kind())
 		if !ok || l.At().Before(since) {
 			continue // this host did not answer this round
 		}
@@ -263,9 +266,9 @@ func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string
 			if p.PaneID == "" {
 				continue
 			}
-			if c, ok := n.finishedAgentPaneLocked(h, p, inUse, herdrMarks); ok {
+			if c, ok := n.finishedAgentPaneLocked(v, h, p, inUse, herdrMarks); ok {
 				agentDone[p.PaneID] = c
-			} else if n.worktreeShellLocked(p, marks, inUse) {
+			} else if n.worktreeShellLocked(v, p, marks, inUse) {
 				roots = append(roots, p)
 			}
 		}
@@ -297,19 +300,19 @@ func (n *Node) finishedPanes(since time.Time, only string, herdrMarks map[string
 }
 
 // finishedAgentPaneLocked: p is a terminal Persona opened for an Agent that has finished (finishedPanes). n.mu held.
-func (n *Node) finishedAgentPaneLocked(h host.Host, p host.Agent, inUse map[string]bool, herdrMarks map[string]string) (finishedPane, bool) {
+func (n *Node) finishedAgentPaneLocked(v panes.View, h host.Host, p host.Agent, inUse map[string]bool, herdrMarks map[string]string) (finishedPane, bool) {
 	if p.Agent != "" || inUse[p.PaneID] {
 		return finishedPane{}, false
 	}
-	id := n.personaTabLocked(p)
+	id := n.personaTabLocked(v, p)
 	if id == "" && h.Kind() == host.Herdr {
 		id = herdrMarks[p.PaneID]
 	}
 	if id == "" {
 		return finishedPane{}, false // not one Persona opened for an Agent
 	}
-	if bound := n.panes.Session(p.PaneID); bound != "" {
-		if a, running := n.panes.AgentOK(bound); running && (a.PaneID == "" || a.PaneID == p.PaneID) {
+	if bound := v.Session(p.PaneID); bound != "" {
+		if a, running := v.AgentOK(bound); running && (a.PaneID == "" || a.PaneID == p.PaneID) {
 			return finishedPane{}, false
 		}
 		if id == "" || id == "agent" {
@@ -320,11 +323,11 @@ func (n *Node) finishedAgentPaneLocked(h host.Host, p host.Agent, inUse map[stri
 	}
 	otherLive := false
 	if validID(id) {
-		if a, running := n.panes.AgentOK(id); running && a.PaneID != "" && a.PaneID != p.PaneID {
+		if a, running := v.AgentOK(id); running && a.PaneID != "" && a.PaneID != p.PaneID {
 			otherLive = true // the session moved to another pane; watching or starting it there does not hold this old shell
 		}
 	}
-	if _, kept := n.keptStarts[p.PaneID]; kept || n.panes.Wait(p.PaneID) != nil || n.panes.Starting(p.PaneID) {
+	if _, kept := n.keptStarts[p.PaneID]; kept || v.Wait(p.PaneID) != nil || v.Starting(p.PaneID) {
 		return finishedPane{}, false
 	}
 	if n.terms[panePrefix+p.PaneID] != nil || (!otherLive && validID(id) && n.terms[id] != nil) {
@@ -340,11 +343,11 @@ func (n *Node) finishedAgentPaneLocked(h host.Host, p host.Agent, inUse map[stri
 
 // worktreeShellLocked: p is the first shell of an Agent's worktree (markWorktreeShell), with no Agent in it, not
 // bound to a session and nobody watching it. n.mu held.
-func (n *Node) worktreeShellLocked(p host.Agent, marks bool, inUse map[string]bool) bool {
-	if p.Agent != "" || inUse[p.PaneID] || n.panes.Session(p.PaneID) != "" || n.terms[panePrefix+p.PaneID] != nil {
+func (n *Node) worktreeShellLocked(v panes.View, p host.Agent, marks bool, inUse map[string]bool) bool {
+	if p.Agent != "" || inUse[p.PaneID] || v.Session(p.PaneID) != "" || n.terms[panePrefix+p.PaneID] != nil {
 		return false
 	}
-	if _, kept := n.keptStarts[p.PaneID]; kept || n.panes.Wait(p.PaneID) != nil || n.panes.Starting(p.PaneID) {
+	if _, kept := n.keptStarts[p.PaneID]; kept || v.Wait(p.PaneID) != nil || v.Starting(p.PaneID) {
 		return false
 	}
 	if marks {
@@ -490,14 +493,13 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		n.state.persistMu.Lock()
 		n.mu.Lock()
 		saved, persist, _ := n.state.updateRecordLocked(c.id, nil, func(v *sessionState) bool {
-			owner := n.panes.Session(p.PaneID)
-			if _, live := n.panes.AgentOK(c.id); live || ctx.Err() != nil || !n.hostCurrent(c.h) || (owner != "" && owner != c.id) ||
+			if ctx.Err() != nil || !n.hostCurrent(c.h) ||
 				v.paneRun != st.paneRun || v.Pane != st.Pane || v.OrcaTerminal != nil || v.Incarnation != st.Incarnation || v.CreationID != st.CreationID ||
-				!v.StartedAt.Equal(st.StartedAt) || v.RanAt != st.RanAt || v.StopCause != st.StopCause || v.StopCauseAt != st.StopCauseAt {
+				!v.StartedAt.Equal(st.StartedAt) || v.RanAt != st.RanAt || v.StopCause != st.StopCause || v.StopCauseAt != st.StopCauseAt ||
+				!n.panes.ReleaseClosed(n.paneGrants(), p.PaneID, c.id) {
 				return false
 			}
 			v.Pane, v.ReclaimedHerdr, v.PersonaTab = "", true, false
-			n.panes.ReleaseIf(n.paneGrantsLocked(), p.PaneID, c.id)
 			return true
 		})
 		n.mu.Unlock()
@@ -507,7 +509,7 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		n.state.persistMu.Unlock()
 	}
 	n.mu.Lock()
-	if owner := n.panes.Session(p.PaneID); owner == "" || owner == c.id {
+	if owner := n.panes.View().Session(p.PaneID); owner == "" || owner == c.id {
 		delete(n.finishedSince, p.PaneID)
 		delete(n.agentTerms, p.PaneID)
 		delete(n.agentRoots, p.PaneID)

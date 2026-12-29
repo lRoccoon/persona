@@ -17,9 +17,6 @@ type Held struct{ book *Book }
 // in between.
 func (b *Book) Hold() { b.mu.Lock() }
 
-// TryHold is Hold for a caller that must not wait; false when the items are held.
-func (b *Book) TryHold() bool { return b.mu.TryLock() }
-
 // Release ends the hold.
 func (b *Book) Release() { b.mu.Unlock() }
 
@@ -45,17 +42,8 @@ func (h Held) Mutes() []InboxMute { return h.book.mutes }
 
 func (h Held) Policies() []InboxPolicy { return h.book.policies }
 
-// Filing says whether a filing of the item has not settled yet, FilingHolds whether the item still shows that filing's
-// mark, and FilingCloses whether that filing also ends the item's conversation.
+// Filing says whether a filing of the item has not settled yet.
 func (h Held) Filing(id string) bool { return h.book.filing[id] != nil }
-
-func (h Held) FilingHolds(id string) bool {
-	return h.book.filingHoldsIDLocked(id)
-}
-
-func (h Held) FilingCloses(id string) bool {
-	return h.FilingHolds(id) && h.book.filing[id].close
-}
 
 // reopenPendingLocked says whether a filed item may come back open once the requests under way settle: one of them
 // reopens it, or its stored row is still open. The caller holds mu.
@@ -71,17 +59,3 @@ func (b *Book) reopenPendingLocked(it *record.InboxItem) bool {
 	committed, _ := b.filingSnapshot(it, nil)
 	return committed.Open()
 }
-
-// Closing says whether a write that ends the item's conversation has not settled, and KeepsPlace whether the
-// conversation still takes a place until then.
-func (h Held) Closing(it *record.InboxItem) bool { return h.book.closing.Decision(it) != nil }
-
-func (h Held) KeepsPlace(it *record.InboxItem) bool { return h.book.closing.Held(it) }
-
-// Acting says whether an accepted action of the item is being started. Act marks it and Acted ends that: two starts of
-// one item cannot overlap.
-func (h Held) Acting(id string) bool { return h.book.acting[id] }
-
-func (h Held) Act(id string) { h.book.acting[id] = true }
-
-func (h Held) Acted(id string) { delete(h.book.acting, id) }

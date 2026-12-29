@@ -106,7 +106,7 @@ func keepFixture(t *testing.T, scoped bool) *Node {
 	}
 	at := func(m int) time.Time { return listT0.Add(time.Duration(m) * time.Minute) }
 	for i := 3; i >= 1; i-- { // live panes with no transcript yet: tied at zero
-		seedLiveAgentLocked(n, listID(i), host.Agent{Agent: "claude", AgentStatus: proto.StatusWorking, Cwd: "/work/repo", PaneID: fmt.Sprintf("p%d", i)})
+		seedLiveAgent(n, listID(i), host.Agent{Agent: "claude", AgentStatus: proto.StatusWorking, Cwd: "/work/repo", PaneID: fmt.Sprintf("p%d", i)})
 	}
 	n.runtimes.setSessions(h, []proto.Session{
 		{SessionID: listID(10), Agent: "pi", Status: proto.StatusIdle, Title: "tied a", Cwd: "/work/app", UpdatedAt: at(5), Rev: 10},

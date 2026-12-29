@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/connector"
 )
 
@@ -116,7 +117,7 @@ func TestMessageCardSentBeforeTheRecord(t *testing.T) {
 	draft(t, h, "在修了")
 	h.Service.inbox.Hold()
 	at := time.Now().Add(time.Second)
-	h.Service.inbox.noteSent(it, at)
+	h.Service.inbox.NoteSentLocked(it, at)
 	it.Done(at, "replied")
 	h.Service.inbox.Release()
 	got := cards(t, h, time.Time{})
@@ -319,7 +320,7 @@ func TestMessageCardOfAnItemFiledWhileSendingSendsNothing(t *testing.T) {
 			h.Service.inbox.Release()
 			return h.Service.replyInboxChecked(context.Background(), it.ID, "在修了", "", true, nil, nil)
 		}
-		if _, _, err := h.Service.sendFromCard(context.Background(), list[0].ID, it.ID, send); !errors.Is(err, errInboxItemDone) {
+		if _, _, err := h.Service.sendFromCard(context.Background(), list[0].ID, it.ID, send); !errors.Is(err, record.ErrItemDone) {
 			t.Fatalf("filed by %s: 发送 = %v", by, err)
 		}
 		h.Service.inbox.Hold()
@@ -380,7 +381,7 @@ func TestMessageCardOfAnItemFiledWhileAnotherReplyIsOutSendsNothing(t *testing.T
 		it.Done(time.Now(), by)
 		h.Service.inbox.Release()
 		other.Unlock()
-		if err := <-sent; !errors.Is(err, errInboxItemDone) {
+		if err := <-sent; !errors.Is(err, record.ErrItemDone) {
 			t.Fatalf("filed by %s: 发送 = %v", by, err)
 		}
 		h.Service.inbox.Hold()

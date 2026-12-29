@@ -237,7 +237,7 @@ private final class Gate: Sendable {
     func chunk(_ seq: Int, at offset: Double, texts: [String]) async throws {
         let header = RecordingDayHeader(recording: id, recordingStartedAt: anchor, tz: "Asia/Shanghai", day: "2027-01-15", seq: seq,
                                         startedAt: at(offset), duration: 10, level: -30)
-        _ = try store.store(header: header, audio: Data([1, 2, 3]))
+        _ = try await store.storeAsync(header: header, audio: Data([1, 2, 3]))
         let sentences = texts.enumerated().map { RecordingSentence(start: Double($0.offset) + 1, end: Double($0.offset) + 1.5, text: $0.element) }
         await store.update(id) { record in
             record.chunks[seq]?.state = .transcribed
@@ -247,17 +247,17 @@ private final class Gate: Sendable {
     }
 
     /// The watch's next control event (numbered in the order the test sends them).
-    func event(_ make: (Int) -> RecordingDayEvent) throws {
+    func event(_ make: (Int) -> RecordingDayEvent) async throws {
         let envelope = RecordingDayEventEnvelope(recording: id, recordingStartedAt: anchor, tz: "Asia/Shanghai", day: "2027-01-15",
                                                  event: make(events))
         events += 1
-        #expect(try store.store(event: envelope) == .applied)
+        #expect(try await store.storeAsync(event: envelope) == .applied)
     }
 
     /// The microphone closed at `offset` by itself, and the day closed at `closed` with `seqCount` chunks.
-    func end(at offset: Double, closed: Double, seqCount: Int) throws {
-        try event { .paused($0, at: at(offset), reason: RecordingDayContract.Reason.stopped) }
-        try event { .closed($0, at: at(closed), seqCount: seqCount) }
+    func end(at offset: Double, closed: Double, seqCount: Int) async throws {
+        try await event { .paused($0, at: at(offset), reason: RecordingDayContract.Reason.stopped) }
+        try await event { .closed($0, at: at(closed), seqCount: seqCount) }
     }
 
     func record() async throws -> RecordingDayRecord { try #require(await store.record(id)) }
@@ -333,7 +333,7 @@ private extension DayHub.Request {
         let f = Fixture()
         defer { f.cleanUp() }
         try await f.chunk(0, at: 0, texts: ["Morning."])
-        try f.event { .mark($0, at: f.at(4), label: RecordingDayEvent.Label.meeting) }
+        try await f.event { .mark($0, at: f.at(4), label: RecordingDayEvent.Label.meeting) }
         try await f.chunk(1, at: 10, texts: ["Second.", "Third."])
         let sync = f.sync()
         #expect(await sync.syncNow(f.id) == .done)
@@ -395,7 +395,7 @@ private extension DayHub.Request {
         let sync = f.sync()
         await sync.syncNow(f.id)
         try await f.chunk(1, at: 10, texts: ["Evening."])
-        try f.end(at: 20, closed: 3600, seqCount: 2)
+        try await f.end(at: 20, closed: 3600, seqCount: 2)
         #expect(await sync.syncNow(f.id) == .done, "the day closed: no throttle")
         let last = try #require(f.hub.calls("POST").last)
         #expect(last.texts == ["Evening."])
@@ -420,7 +420,7 @@ private extension DayHub.Request {
         let sync = f.sync()
         await sync.syncNow(f.id)
         // A call took the microphone 10 s in, and the user hasn't continued yet.
-        try f.event { .paused($0, at: f.at(10), reason: RecordingDayContract.Reason.interrupted) }
+        try await f.event { .paused($0, at: f.at(10), reason: RecordingDayContract.Reason.interrupted) }
         f.clock.advance(30)
         #expect(await sync.syncNow(f.id) == .done)
         #expect(f.hub.requests.count == 2, "nothing new to say yet")
@@ -615,7 +615,7 @@ private extension DayHub.Request {
         #expect(f.hub.calls("POST").last?.segments.first?["start"] as? Double == 11, "the day's clock: never negative")
 
         // The day closes: both parts are told they are complete.
-        try f.end(at: 20, closed: 3600, seqCount: 2)
+        try await f.end(at: 20, closed: 3600, seqCount: 2)
         #expect(await sync.syncNow(f.id) == .done)
         let finals = f.hub.calls("POST").suffix(2)
         #expect(finals.allSatisfy { $0.body["complete"] as? Bool == true && $0.texts.isEmpty })
@@ -750,7 +750,7 @@ private extension DayHub.Request {
         await sync.syncNow(f.id)
         let before = try await f.part()
         // The watch erased 10–20 s after the phone had the chunk.
-        try f.event { .erase($0, id: UUID(), from: f.at(10), to: f.at(20), seqs: []) }
+        try await f.event { .erase($0, id: UUID(), from: f.at(10), to: f.at(20), seqs: []) }
         #expect(try await f.part().needsRepair)
         #expect(await sync.syncNow(f.id) == .done)
         let repair = try #require(f.hub.calls("PUT").last)
@@ -799,7 +799,7 @@ private extension DayHub.Request {
         // Another device (or a clock far ahead) left the hub at a revision above anything this phone sent.
         let far: Int64 = 9_000_000_000_000
         f.hub.raise(f.id, revision: far)
-        try f.event { .erase($0, id: UUID(), from: f.at(1), to: f.at(1.5), seqs: []) }
+        try await f.event { .erase($0, id: UUID(), from: f.at(1), to: f.at(1.5), seqs: []) }
         f.clock.advance(60)
         #expect(await sync.syncNow(f.id) == .done)
         let puts = f.hub.calls("PUT")
@@ -817,7 +817,7 @@ private extension DayHub.Request {
         await sync.syncNow(f.id)
         f.clock.advance(-3600)
         try await f.chunk(1, at: 10, texts: ["Two."])
-        try f.end(at: 20, closed: 20, seqCount: 2)
+        try await f.end(at: 20, closed: 20, seqCount: 2)
         await sync.syncNow(f.id)
         let revisions = f.hub.requests.map(\.revision)
         #expect(revisions.count >= 3)
@@ -876,7 +876,7 @@ private extension DayHub.Request {
         let f = Fixture()
         defer { f.cleanUp() }
         try await f.chunk(0, at: 0, texts: ["One."])
-        try f.end(at: 10, closed: 10, seqCount: 1)
+        try await f.end(at: 10, closed: 10, seqCount: 1)
         let sync = f.sync()
         await sync.syncNow(f.id)
         #expect(try await f.part().complete)
@@ -980,7 +980,7 @@ private extension DayHub.Request {
         f.hub.fail("POST", refusal(503, "kb_unavailable"))
         #expect(await sync.syncNow(f.id) == .failed)
         #expect(await sync.syncNow(f.id) == .done, "the retry")
-        try f.end(at: 20, closed: 20, seqCount: 2)
+        try await f.end(at: 20, closed: 20, seqCount: 2)
         #expect(await sync.syncNow(f.id) == .done, "an append with no segments: the end")
         let requests = seen.withLock { $0 }
         #expect(f.hub.requests.map(\.method) == ["PUT", "POST", "POST", "POST", "POST"])
@@ -993,7 +993,7 @@ private extension DayHub.Request {
             let f = Fixture()
             defer { f.cleanUp() }
             try await f.chunk(0, at: 0, texts: silent ? [] : ["Un."])
-            try f.end(at: 10, closed: 10, seqCount: 1)
+            try await f.end(at: 10, closed: 10, seqCount: 1)
             let sync = f.sync()
             await sync.syncNow(f.id)
             let before = try await f.part()

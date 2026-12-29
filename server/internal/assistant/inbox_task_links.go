@@ -300,7 +300,7 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 	b.Hold()
 	b.taskLinkCache.Prune(func(id string) bool { return b.Held().Items()[id] != nil })
 	for _, it := range b.Held().Items() {
-		if itemVisExcludedLocked(it) || it.ExternallyRouted() || !inboxTaskLinkEligible(it) {
+		if itemVisExcludedLocked(it) || it.ExternallyRouted() || !it.TaskLinkEligible() {
 			continue
 		}
 		if !it.Open() {
@@ -344,7 +344,7 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 		b.Hold()
 		for _, c := range admitted {
 			it := candItems[c.ItemID()]
-			if b.Held().Items()[c.ItemID()] != it || !it.Open() || itemVisExcludedLocked(it) || it.ExternallyRouted() || !inboxTaskLinkEligible(it) || it.Agent != nil && it.Agent.TodoID != "" {
+			if b.Held().Items()[c.ItemID()] != it || !it.Open() || itemVisExcludedLocked(it) || it.ExternallyRouted() || !it.TaskLinkEligible() || it.Agent != nil && it.Agent.TodoID != "" {
 				continue
 			}
 			w := ledger.BeginWrite(it)
@@ -395,40 +395,6 @@ func (s *Service) waitInboxTaskTerminal() {
 	s.inbox.taskTerm.CloseAndWait()
 }
 
-func followTaskID(it *InboxItem) string {
-	if it != nil && it.Follow != nil && it.Follow.TargetKind == assistantwire.FollowTargetTask {
-		return string(it.Follow.TaskID)
-	}
-	return ""
-}
-
-const maxInboxTaskEventMarks = 32
-
-func taskEventMark(it *InboxItem, taskID string) inboxTaskEventMark {
-	m, _ := taskapp.FindTaskEventMark(it.TaskEventMarks, func(m inboxTaskEventMark) bool { return string(m.TaskID) == taskID })
-	return m
-}
-func taskEventKey(it *InboxItem, taskID string) string { return taskEventMark(it, taskID).Key }
-func setTaskEventKey(it *InboxItem, taskID assistantwire.TaskID, key string) {
-	upsertTaskEventMark(it, taskID, key, nil)
-}
-func stampTaskEventWake(it *InboxItem, taskID assistantwire.TaskID, now time.Time) {
-	t := now.UTC()
-	upsertTaskEventMark(it, taskID, "", &t)
-}
-func upsertTaskEventMark(it *InboxItem, taskID assistantwire.TaskID, key string, wakeAt *time.Time) {
-	it.TaskEventMarks = taskapp.UpsertTaskEventMark(it.TaskEventMarks, maxInboxTaskEventMarks,
-		func(m inboxTaskEventMark) bool { return m.TaskID == taskID },
-		func(prev *inboxTaskEventMark) inboxTaskEventMark {
-			if prev != nil {
-				key, wakeAt = taskapp.MergeTaskEventMark(prev.Key, prev.WakeAt, key, wakeAt)
-			}
-			return inboxTaskEventMark{TaskID: taskID, Key: key, WakeAt: wakeAt}
-		})
-}
-func clearTaskEventKey(it *InboxItem, taskID assistantwire.TaskID) {
-	it.TaskEventMarks = taskapp.DeleteTaskEventMark(it.TaskEventMarks, func(m inboxTaskEventMark) bool { return m.TaskID == taskID })
-}
 func hasDeferredTaskEvent(it *InboxItem, taskID string) bool {
 	return it.Agent != nil && slices.ContainsFunc(it.Agent.Pending, func(n inboxNote) bool {
 		return n.Deferred && n.Name == prompts.NoteTaskEvent && string(n.TaskID) == taskID
@@ -489,41 +455,6 @@ func (s *Service) resolveAndPersistHandoffTask(
 		lookupSession, all, checkLiveShared, src, title, rawURL, prov, now)
 }
 
-// applyHandoffTaskFollowLocked mirrors Agent.TodoID and registers follow(task) for a confirmed task handoff. Under b.mu.
-func (b *inboxBook) applyHandoffTaskFollowLocked(it *InboxItem, todoID, taskTitle string, now time.Time, markDone bool) {
-	if it == nil || todoID == "" {
-		return
-	}
-	if it.Agent == nil {
-		it.Agent = &InboxAgent{State: AgentSkipped}
-	}
-	it.Agent.TodoID, it.Agent.TaskMatchOf, it.Agent.TaskMatchHigh = todoID, "", false
-	b.Relist(it.ID)
-	if !it.Open() || markDone {
-		return
-	}
-	sameFollow, curWho, curNext := followTaskID(it) == todoID, "", ""
-	if sameFollow {
-		curWho, curNext = it.Follow.Who, it.Follow.Next
-	}
-	if rec, err := taskapp.HandoffTaskFollowPlan(todoID, taskTitle, sameFollow, curWho, curNext, now); err == nil {
-		at := rec.CheckAt
-		it.Follow = &InboxFollow{Who: rec.Who, Next: rec.Next, CheckAt: &at, TargetKind: rec.TargetKind, TaskID: rec.TaskID}
-	}
-	inFlight := it.Handling != nil && (it.Handling.State == HandlingLooking || it.Handling.State == HandlingAgent) ||
-		it.Agent != nil && (it.Agent.Wake || it.Handling == nil && (it.Agent.State == AgentRunning || it.Agent.State == AgentQueued))
-	if record.CurrentSuggestion(it) == nil {
-		if inFlight {
-			it.Agent.Back = HandlingWaiting
-		} else {
-			if it.Agent.SessionID == "" {
-				it.Agent.Of = it.Last
-			}
-			it.SetHandling(HandlingWaiting, "", now)
-		}
-	}
-}
-
 func (b *inboxBook) queueTaskEventWakeLocked(it *InboxItem, n inboxNote, now time.Time) bool {
 	if it.Agent == nil {
 		return false
@@ -532,8 +463,8 @@ func (b *inboxBook) queueTaskEventWakeLocked(it *InboxItem, n inboxNote, now tim
 		func(cur inboxNote) bool {
 			return cur.Deferred && cur.Name == prompts.NoteTaskEvent && cur.TaskID == n.TaskID
 		},
-		taskapp.IsTaskProgressToken(n.Text),
-		func(cur inboxNote) bool { return taskapp.IsTaskProgressToken(cur.Text) },
+		record.ProgressToken(n.Text),
+		func(cur inboxNote) bool { return record.ProgressToken(cur.Text) },
 		func(x inboxNote) inboxNote { x.Deferred = true; return x })
 	if rejected {
 		return false
@@ -546,7 +477,7 @@ func (b *inboxBook) queueTaskEventWakeLocked(it *InboxItem, n inboxNote, now tim
 		}
 		return true
 	}
-	b.queueInboxWake(it, n, false, now)
+	it.QueueWake(n, false, now)
 	return true
 }
 func dropDeferredTaskProgressLocked(it *InboxItem, taskID assistantwire.TaskID) {
@@ -554,7 +485,7 @@ func dropDeferredTaskProgressLocked(it *InboxItem, taskID assistantwire.TaskID) 
 		var hasDef bool
 		a.Pending, hasDef = taskapp.DropDeferredTaskProgressNotes(a.Pending,
 			func(n inboxNote) bool {
-				return n.Deferred && n.Name == prompts.NoteTaskEvent && n.TaskID == taskID && taskapp.IsTaskProgressToken(n.Text)
+				return n.Deferred && n.Name == prompts.NoteTaskEvent && n.TaskID == taskID && record.ProgressToken(n.Text)
 			},
 			func(n inboxNote) bool { return n.Deferred })
 		if !hasDef {
@@ -617,7 +548,7 @@ func (s *Service) reconcileInboxTaskProgress(ctx context.Context, ev taskapp.Ter
 	}
 	s.inbox.Hold()
 	extra := taskapp.CollectMapValues(s.inbox.Held().Items(), func(_ string, it *InboxItem) (string, bool) {
-		return it.ID, it != nil && it.Open() && it.Handling != nil && it.Handling.State == HandlingWaiting && followTaskID(it) == t.ID
+		return it.ID, it != nil && it.Open() && it.Handling != nil && it.Handling.State == HandlingWaiting && it.FollowedTask() == t.ID
 	})
 	s.inbox.Release()
 	if len(extra) > 0 {
@@ -646,7 +577,7 @@ func (s *Service) reconcileInboxTaskTerminal(ctx context.Context, ev taskapp.Ter
 	for _, it := range s.inbox.Held().Items() {
 		if it != nil && it.Open() {
 			hasOpen = true
-			if it.Agent != nil && it.Agent.TodoID == t.ID || followTaskID(it) == t.ID {
+			if it.Agent != nil && it.Agent.TodoID == t.ID || it.FollowedTask() == t.ID {
 				extra = append(extra, it.ID)
 			}
 		}
@@ -669,7 +600,7 @@ func (s *Service) fileTaskDone(ctx context.Context, items []*InboxItem) {
 	for _, it := range s.inbox.Held().Items() {
 		if it != nil && it.Open() {
 			openIDs = append(openIDs, it.ID)
-			if tid := followTaskID(it); tid != "" {
+			if tid := it.FollowedTask(); tid != "" {
 				extraPairs = append(extraPairs, [2]string{tid, it.ID})
 			}
 		}
@@ -701,7 +632,7 @@ func (s *Service) applyInboxTaskEvent(ctx context.Context, ev taskapp.TerminalEv
 		return
 	}
 	b, followAcceptedPRs := &s.inbox, !ev.IsProgress() && s.inboxSignalsOn(ctx)
-	visCfg, agentCfg, policy := fullCfg.Visibility, fullCfg.Agent, compileReplyPolicy(fullCfg.ReplyPolicy)
+	visCfg, agentCfg, policy := fullCfg.Visibility, fullCfg.Agent, record.CompileReplyPolicy(fullCfg.ReplyPolicy)
 	providerAllowed := s.inboxVisibilityProviders(visCfg)
 	modelAllowed, modelCheckErr, checkVis := map[string]bool{}, map[string]bool{}, []*InboxItem(nil)
 	if agentCfg.Enabled {
@@ -731,12 +662,12 @@ func (s *Service) applyInboxTaskEvent(ctx context.Context, ev taskapp.TerminalEv
 		inFlight := modelCheckErr[id] || it.Handling != nil && (it.Handling.State == HandlingLooking || it.Handling.State == HandlingAgent) || it.Agent != nil && (it.Agent.Wake || it.Handling == nil && it.Agent.State == AgentRunning)
 		hasSession := it.Agent != nil && it.Agent.SessionID != ""
 		var compiledErr error
-		if policy.appliesToItem(it) {
-			compiledErr = policy.allowsOwnerDraft(it.ReplyPolicy, record.ReplyPolicyContentVersion(it))
+		if policy.AppliesTo(it) {
+			compiledErr = policy.AllowsOwnerDraft(it.ReplyPolicy, record.ReplyPolicyContentVersion(it))
 		}
-		policyPending := replyPolicyQueuePending(it, fullCfg.ReplyPolicy) || errors.Is(compiledErr, errReplyPolicyMissingSnapshot) || errors.Is(compiledErr, errReplyPolicyStaleSnapshot)
-		replyAllowed := !policyPending && !replyPolicyQueueBlocked(it, fullCfg.ReplyPolicy) && compiledErr == nil
-		mark := taskEventMark(it, t.ID)
+		policyPending := record.ReplyPolicyQueuePending(it, fullCfg.ReplyPolicy) || errors.Is(compiledErr, record.ErrReplyPolicyMissingSnapshot) || errors.Is(compiledErr, record.ErrReplyPolicyStaleSnapshot)
+		replyAllowed := !policyPending && !record.ReplyPolicyQueueBlocked(it, fullCfg.ReplyPolicy) && compiledErr == nil
+		mark := it.TaskEventMark(assistantwire.TaskID(t.ID))
 		lastKey, hasDeferred := mark.Key, hasDeferredTaskEvent(it, t.ID)
 		if !agentCfg.Enabled && hasDeferred {
 			lastKey = ""
@@ -783,11 +714,11 @@ func (s *Service) applyInboxTaskEvent(ctx context.Context, ev taskapp.TerminalEv
 			it.Done(now, doneByManager)
 			b.ChainAdd(it, InboxChainEntry{Kind: ChainDone, At: now, By: doneByManager, Text: i18n.T(b.UserLang(), "assistant-inbox_chain.done_task"), Detail: san.ChainDetail, Link: link})
 			it.SettledOf = "todo:" + t.ID
-			setTaskEventKey(it, san.TaskID, san.DedupKey)
+			it.MarkTaskEvent(san.TaskID, san.DedupKey)
 		case chainOnly:
 			dropDeferredTaskProgressLocked(it, san.TaskID)
 			addTaskChainEntry(b, it, ChainCheck, "", now, san, link)
-			setTaskEventKey(it, san.TaskID, san.DedupKey)
+			it.MarkTaskEvent(san.TaskID, san.DedupKey)
 		case wake:
 			nextStep := ""
 			if it.Follow != nil {
@@ -797,13 +728,13 @@ func (s *Service) applyInboxTaskEvent(ctx context.Context, ev taskapp.TerminalEv
 				continue
 			}
 			addTaskChainEntry(b, it, ChainCheck, "", now, san, link)
-			setTaskEventKey(it, san.TaskID, san.DedupKey)
+			it.MarkTaskEvent(san.TaskID, san.DedupKey)
 			freshWakes[it], wakePending = true, append(wakePending, w)
 			continue
 		case surfaceDue, surfaceAsk:
 			if it.Agent != nil {
 				it.Agent.Wake, it.Agent.Back = false, ""
-				b.dropInboxWakes(it)
+				it.DropWakes()
 			}
 			if it.Follow == nil {
 				it.Follow = &InboxFollow{TargetKind: assistantwire.FollowTargetTask, TaskID: san.TaskID, Who: san.Who}
@@ -814,13 +745,13 @@ func (s *Service) applyInboxTaskEvent(ctx context.Context, ev taskapp.TerminalEv
 			}
 			it.SetHandling(HandlingDone, "", now)
 			addTaskChainEntry(b, it, ChainCheck, "", now, san, link)
-			setTaskEventKey(it, san.TaskID, san.DedupKey)
+			it.MarkTaskEvent(san.TaskID, san.DedupKey)
 		}
 		b.Settle(w)
 		writes = append(writes, w)
 	}
 	if len(freshWakes) > 0 {
-		b.admitFreshInboxWakes(agentCfg, now, freshWakes)
+		b.AdmitFreshWakesLocked(agentCfg, now, freshWakes)
 	}
 	for _, w := range wakePending {
 		b.Settle(w)
@@ -843,7 +774,7 @@ func (s *Service) applyInboxTaskEvent(ctx context.Context, ev taskapp.TerminalEv
 func followUpAskCandidatesLocked(b *inboxBook, onlyTaskID string) map[string][]taskapp.RecoveryCandidate {
 	out := map[string][]taskapp.RecoveryCandidate{}
 	for _, it := range b.Held().Items() {
-		tid := followTaskID(it)
+		tid := it.FollowedTask()
 		if tid == "" || onlyTaskID != "" && tid != onlyTaskID || !it.Open() || it.Handling == nil || it.Handling.State != HandlingDone ||
 			it.Follow.Checks < inboxFollowUpAskChecks || it.Follow.CheckAt != nil || hasPendingInboxSuggestion(it) {
 			continue
@@ -956,7 +887,7 @@ func applyInboxTaskRecovery(ctx context.Context, s *Service, taskID string, san 
 			}
 		}
 		it.SetHandling(HandlingWaiting, "", now)
-		clearTaskEventKey(it, assistantwire.TaskID(taskID))
+		it.ForgetTaskEvent(assistantwire.TaskID(taskID))
 		addTaskChainEntry(b, it, ChainWaiting, ViaAssistant, now, san, link)
 		b.Settle(w)
 		writes = append(writes, w)

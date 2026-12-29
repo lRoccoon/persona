@@ -30,7 +30,7 @@ func finalReviewInstallMirror(h *inboxHub, it *InboxItem, text string) *InboxSug
 	it.SuggestSeq++
 	g := &InboxSuggestion{Version: it.SuggestSeq, Kind: SuggestReply, Text: text, At: time.Now().UTC(),
 		SourceOf: record.SuggestionReplyTarget(it), MailTarget: mailTarget(*it)}
-	snapshotReplyPolicy(g, it, h.in.cfg.ReplyPolicy)
+	record.SnapshotReplyPolicy(g, it, h.in.cfg.ReplyPolicy)
 	it.Suggestion = g
 	it.Agent.State, it.Agent.Draft = AgentDrafted, text
 	return g
@@ -212,7 +212,7 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertaintyLegacySchema(t *
 	c.answer(nil)
 	h.in.model = fakeModel(t, text)
 	returned, err := h.Service.draftReply(context.Background(), it.ID, "")
-	if !errors.Is(err, errSuggestionStale) || returned != "" {
+	if !errors.Is(err, record.ErrSuggestionStale) || returned != "" {
 		t.Fatalf("on-demand draft created another authorization for an uncertain physical send: text=%q err=%v", returned, err)
 	}
 	if got := len(c.calls()); got != 1 {
@@ -268,7 +268,7 @@ func TestInboxReplyPolicyCheckedMailMirrorDoesNotDeadlock(t *testing.T) {
 	now := time.Now()
 	it := &InboxItem{ID: "mail:synthetic:1", Source: "mail", Kind: KindMail, Last: "1", BodyOf: "1", Context: "Synthetic coordination request",
 		StartedAt: now.Add(-time.Minute), UpdatedAt: now.Add(-time.Minute), Tier: TierAction, TriagedAt: "1",
-		Mail: &InboxMail{AccountID: "synthetic-account", Mailbox: "INBOX", UIDs: []uint32{9}, Thread: "Synthetic thread"}, ReplyPolicy: &InboxReplyPolicySnapshot{Category: "ordinary_coordination", Route: "owner_draft", PolicyRevision: compileReplyPolicy(cfg).revision}}
+		Mail: &InboxMail{AccountID: "synthetic-account", Mailbox: "INBOX", UIDs: []uint32{9}, Thread: "Synthetic thread"}, ReplyPolicy: &InboxReplyPolicySnapshot{Category: "ordinary_coordination", Route: "owner_draft", PolicyRevision: record.CompileReplyPolicy(cfg).Revision()}}
 	{
 		replyPolicyTestSetContentVersion(it, record.ReplyPolicyContentVersion(it))
 	}
@@ -404,7 +404,7 @@ func TestInboxReplyPolicyOnDemandDraftInheritsHandoffUncertainty(t *testing.T) {
 	c.answer(nil)
 	replyPolicyOrdinaryDraftModel(t, h, text)
 	returned, err := h.Service.draftReply(context.Background(), it.ID, "")
-	if !errors.Is(err, errSuggestionStale) || returned != "" {
+	if !errors.Is(err, record.ErrSuggestionStale) || returned != "" {
 		t.Fatalf("on-demand draft created another authorization for an uncertain physical send: text=%q err=%v", returned, err)
 	}
 	if got := len(c.calls()); got != 1 {

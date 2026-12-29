@@ -51,7 +51,7 @@ func TestCodexWaitingRowRecordsModelAndEffort(t *testing.T) {
 	if st, _ := n.state.get(s.SessionID); st.Model != "gpt-6" || st.ModelEffort != "max" {
 		t.Fatalf("row's state = %+v", st)
 	}
-	w := n.codexWaitByID(s.SessionID)
+	w := n.panes.View().WaitByID(s.SessionID)
 	if w == nil || !n.attachCodexWait(t.Context(), w, startThread, "test") {
 		t.Fatal("the row did not attach")
 	}

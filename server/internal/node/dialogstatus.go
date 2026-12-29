@@ -184,9 +184,7 @@ func (n *Node) waitsOnUser(ctx context.Context, id string) bool {
 	if a.AgentStatus == proto.StatusBlocked {
 		return true
 	}
-	n.mu.Lock()
-	onList := n.panes.OnAgentsList(id)
-	n.mu.Unlock()
+	onList := n.panes.View().OnAgentsList(id)
 	if onList || n.isDriving(id) {
 		return false
 	}

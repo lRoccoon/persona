@@ -2060,8 +2060,25 @@ func (s *Service) retryTaskStart(ctx context.Context, todoID string, with retryW
 	}
 	if cur.DoneAt == nil {
 		if with.answer == "" && with.launcher == "" && with.model == "" && !todoHasActiveAgent(cur) {
-			if p, i, err := s.currentPlanAssignment(ctx, cur); err == nil && p.Tasks[i].reconnectQueued() {
-				return s.retryReconnectStart(ctx, p, i)
+			if p, i, err := s.currentPlanAssignment(ctx, cur); err == nil {
+				pt := p.Tasks[i]
+				if pt.reconnectQueued() {
+					return s.retryReconnectStart(ctx, p, i)
+				}
+				if with.by == "user" && pt.Start != nil && pt.Start.State == remedying && pt.Start.Pane != "" && s.independentFollowup(s.settings(ctx), superviseSignal{Kind: sigFailed, Todo: todoID, Remedying: true}) {
+					if m, ok := s.machineByName(ctx, pt.Machine); pt.Machine == "" || !ok || !s.sameMachine(pt.Start.Machine, m.ID) ||
+						s.todoStages(ctx)[todoID].Readonly && !pt.Readonly && pt.Continues != todoID {
+						return nil, false, permconfirm.ErrExecutionPermissionChanged
+					}
+					if err = s.checkRetryPermissions(ctx, pt); err != nil {
+						return nil, false, err
+					}
+					if _, err = s.retryRemedy(ctx, cur, p, i, with, ""); err != nil {
+						return nil, false, err
+					}
+					view, err := s.todoView(ctx, todoID)
+					return view, true, err
+				}
 			}
 		}
 		if with.answer != "" { // open: started again, or remedied by the assistant

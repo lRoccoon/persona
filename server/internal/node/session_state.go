@@ -608,8 +608,12 @@ type startPlace struct {
 	cleared          *sessionClearLaunch // the conversation Clear Context replaces, nil for none
 }
 
-// startTerminal records v, a start that has its pane, and returns the id the session has by then (current).
+// startTerminal records v, a start that has its pane, under the id its session has now (current), which it returns. The
+// record before, of which at keeps what stays, and the write are of that one id, with no move between them (handOverStart).
 func (s *stateFile) startTerminal(ctx context.Context, id string, current func(string) string, at startPlace, v sessionState) string {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	id = current(id)
 	previous, had := s.get(id)
 	v.Pane, v.OrcaTerminal, v.OrcaBackendWorkspace = at.pane, at.owner, at.backend
 	if ts := at.task; ts != nil {
@@ -624,7 +628,8 @@ func (s *stateFile) startTerminal(ctx context.Context, id string, current func(s
 		v.PersonaTab = !at.adopted || previous.PersonaTab && previous.Pane == v.Pane
 	}
 	v.inheritCleared(at.cleared)
-	return panes.WriteCurrent(id, current, func(id string) { s.put(id, v) })
+	s.putPersistLocked(id, v)
+	return id
 }
 
 // inheritCleared keeps the Agent's identity in Persona without copying conversational state or history.
@@ -1696,13 +1701,30 @@ func (s *stateFile) bindPane(id, pane string, bindings sync.Locker, bind func() 
 	}
 }
 
-// movePane writes what a scan found: pane is id's and not left's any more. A start record st goes over from left to id
-// whatever became of the pane since: what it restricts goes with it. Only the pane follows the bindings, as bound tells them
-// under their lock: who holds pane now, where id is ("" for nowhere) and when it was seen there. Without a record to hand
-// over nothing is written once pane is another's. It keeps bindPane's order.
-func (s *stateFile) movePane(id, pane string, st *sessionState, left []string, bindings sync.Locker, bound func() (holder, at string, seen time.Time)) {
+// movePane writes what a scan found: pane is id's and not left's any more. Only the pane follows the bindings, as bound
+// tells them under their lock: who holds pane now, where id is ("" for nowhere) and when it was seen there. Nothing is
+// written once pane is another's. A record made for id starts from initial (nil: empty). It keeps bindPane's order.
+func (s *stateFile) movePane(id, pane string, initial *sessionState, left []string, bindings sync.Locker, bound func() (holder, at string, seen time.Time)) {
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
+	s.movePanePersistLocked(id, pane, initial, false, left, bindings, bound)
+}
+
+// handOverStart is movePane with the record a start wrote under the placeholder from, as it is now: it goes over to id
+// whatever became of the pane since, and what it restricts with it. A start writes under the id its session has as it
+// writes (startTerminal), and the scan has named the session before this: one written before is found here, and one after goes
+// to id itself, so none stays behind under from with the pane. It returns false, and writes nothing, when there is none.
+func (s *stateFile) handOverStart(id, pane, from string, left []string, bindings sync.Locker, bound func() (holder, at string, seen time.Time)) bool {
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	start, ok := s.get(from)
+	if ok {
+		s.movePanePersistLocked(id, pane, &start, true, left, bindings, bound)
+	}
+	return ok
+}
+
+func (s *stateFile) movePanePersistLocked(id, pane string, st *sessionState, handOver bool, left []string, bindings sync.Locker, bound func() (holder, at string, seen time.Time)) {
 	var writes []func()
 	stage := func(id string, initial *sessionState, change func(v *sessionState) bool) {
 		if v, persist, _ := s.updateRecordLocked(id, initial, change); persist != nil {
@@ -1710,7 +1732,7 @@ func (s *stateFile) movePane(id, pane string, st *sessionState, left []string, b
 		}
 	}
 	bindings.Lock()
-	if holder, at, seen := bound(); holder == id || st != nil && len(left) > 0 {
+	if holder, at, seen := bound(); holder == id || handOver {
 		stage(id, &sessionState{}, func(v *sessionState) bool {
 			if st != nil {
 				next := *st
@@ -1826,6 +1848,10 @@ func (v *sessionState) mergeExisting(old sessionState) {
 func (s *stateFile) put(id string, v sessionState) bool {
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
+	return s.putPersistLocked(id, v)
+}
+
+func (s *stateFile) putPersistLocked(id string, v sessionState) bool {
 	s.mu.Lock()
 	v, ok := s.preserveLocked(id, v)
 	if !ok {

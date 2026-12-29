@@ -11,6 +11,9 @@ const (
 	AgentFailed       = "failed"
 	HandlingFailed    = "failed"     // failed or timed out: back to "Needs you" without a suggestion
 	SuggestConclusion = "conclusion" // done: just read it
+	SuggestAgent      = "agent"      // an instruction for a new Agent
+	SuggestHandoff    = "handoff"    // hand off to an existing conversation (main, leader, or linked task) (#13562)
+	SuggestTodo       = "todo"       // a to-do to add: Text its title, Due when (#6480)
 	LinkSession       = "session"
 
 	ChainSent       = "sent"

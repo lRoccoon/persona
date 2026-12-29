@@ -290,7 +290,8 @@ test('InboxWorkspacePage uses Stack + HitTestMode.None overlays for status choic
   assert.ok(scrimStart > 0, 'inboxBottomScrim builder not found');
   const scrimBlock = src.slice(scrimStart, scrimStart + 320);
   assert.match(scrimBlock, /SmoothstepScrim\(/);
-  assert.match(scrimBlock, /scrimHeight:\s*14/);
+  assert.match(scrimBlock, /scrimHeight:\s*24/);
+  assert.match(scrimBlock, /solidFraction:\s*0\.2\b/);
 });
 
 test('ProjectsPage keeps GridCol direct under GridRow with shrink-safe stretch-pinned spaceFooter, and CraftSpecularTopRim has explicit 1vp height', () => {

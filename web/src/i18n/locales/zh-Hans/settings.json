@@ -250,5 +250,7 @@
   "cursor_default_permission_mode_hint": "新建 Cursor 会话且未单独指定权限模式时生效；已存在的会话恢复时会保留原模式。",
   "cursor_default_permission_mode_saved": "已保存 Cursor 默认权限模式",
   "more_settings": "更多设置",
-  "more_settings_hint_other": "还有 {count} 个分类"
+  "more_settings_hint_other": "还有 {count} 个分类",
+  "launcher_not_found": "未找到名为「{name}」的模型供应商，可能尚未配置或已被移除。",
+  "launcher_claude_not_found": "你的电脑尚未安装或配置 Claude Code。你可以直接新增一个使用 API Key 的模型供应商。"
 }

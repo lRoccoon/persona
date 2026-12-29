@@ -69,7 +69,7 @@ function extractMethods(src, methodNames, bindings = {}) {
   return new Function(...Object.keys(bindings), `return ${cls}`)(...Object.values(bindings));
 }
 
-test('R2-1: Regular phones (>380vp) lock Assistant|Agents pill center across tabs while covers (<=380vp) keep wider threshold & zero overlap', async () => {
+test('R2-1: Phones (>=360vp) lock Assistant|Agents pill center across tabs while ultra-narrow covers (<360vp) keep wider threshold & zero overlap', async () => {
   const phoneSrc = readEts('models/ShellPhoneNavigation.ets');
   const segWidthStart = phoneSrc.indexOf('peerSegmentWidth(): number');
   const segWidthEnd = phoneSrc.indexOf('compactFormHeight():', segWidthStart);
@@ -99,7 +99,10 @@ test('R2-1: Regular phones (>380vp) lock Assistant|Agents pill center across tab
     'compactPeerPinnedBaseline must account for configured non-new-chat pinned header shortcuts via compactPinnedExtraCount');
   const placementsMod = await import('../entry/src/main/ets/core/ConversationPlacements.ts');
   assert.equal(placementsMod.compactPinnedExtraCount({ limit: 1, pinned: [placementsMod.NEW_CHAT_PLACEMENT] }), 0);
-  assert.equal(placementsMod.compactPinnedExtraCount({ limit: 1, pinned: [placementsMod.NEW_CHAT_PLACEMENT, placementsMod.TOPICS_PLACEMENT] }), 1);
+  assert.equal(placementsMod.compactPinnedExtraCount({ limit: 1, pinned: [placementsMod.NEW_CHAT_PLACEMENT, placementsMod.TOPICS_PLACEMENT] }), 0,
+    'pinned Topics renders via Topics badge, never as a second 48vp title button');
+  assert.equal(placementsMod.hasPinnedTopicsAction({ limit: 1, pinned: [placementsMod.NEW_CHAT_PLACEMENT, placementsMod.TOPICS_PLACEMENT] }), true);
+  assert.equal(placementsMod.compactPinnedExtraCount({ limit: 1, pinned: [placementsMod.NEW_CHAT_PLACEMENT, 'core/conversation.share'] }), 1);
 
   for (const assistantPinned of [1, 2]) {
     for (const topics of [false, true]) {
@@ -171,11 +174,11 @@ test('R2-1: Regular phones (>380vp) lock Assistant|Agents pill center across tab
   }
   topicsBadgeShown = false;
 
-  // Narrow cover (<=380vp) must keep Topics Assistant-only so Agents preserves cover room.
+  // Ultra-narrow cover (<360vp) keeps Topics Assistant-only so Agents preserves cover room.
   topicsBadgeShown = true;
   const coverDetail = { selected: { kind: 'conversation', id: 'main', session: 'main' }, profile: { id: 'p1' }, demo: false };
   const coverAgents = Object.assign(new Nav(), {
-    phoneWidth: 360,
+    phoneWidth: 346,
     compactPeerIndex: () => 1,
     host: {
       environment: { isCompactSlab: true, fontScale: 1.0 },
@@ -185,11 +188,11 @@ test('R2-1: Regular phones (>380vp) lock Assistant|Agents pill center across tab
       pinnedCount: () => 0
     }
   });
-  assert.equal(coverAgents.hasCompactTopicsBadge(), false, 'narrow cover Agents tab must not reserve Assistant Topics badge');
+  assert.equal(coverAgents.hasCompactTopicsBadge(), false, 'ultra-narrow cover (<360vp) Agents tab must not reserve Assistant Topics badge');
   topicsBadgeShown = false;
 
-  // Zero-overlap geometry sweep across narrow covers AND regular phones x 3 font scales x pinned 0..2 x topics.
-  for (const [phoneWidth, isCompactSlab] of [[346, true], [360, true], [380, true], [390, false], [400, false], [412, false], [426.67, false], [430, false]]) {
+  // Zero-overlap geometry sweep across narrow covers, Mate 90 Pro (365.7vp), AND regular phones x 3 font scales x pinned 0..2 x topics.
+  for (const [phoneWidth, isCompactSlab] of [[346, true], [360, true], [365.7, true], [380, true], [390, false], [400, false], [412, false], [426.67, false], [430, false]]) {
     for (const fontScale of [1.0, 1.3, 1.45]) {
       for (const pinnedCount of [0, 1, 2]) {
         for (const topics of [false, true]) {
@@ -214,14 +217,16 @@ test('R2-1: Regular phones (>380vp) lock Assistant|Agents pill center across tab
           const pad = resolveCompactPeerSegmentPadding(fitsCentered, action, gap, nav.peerTrailingChromeWidth());
           const pillW = nav.peerSegmentWidth() * 2 + 8;
 
+          const extraShortcuts = Math.max(0, pinnedCount - 1);
           let shortcutsWidth = 0;
-          if (pinnedCount > 0) {
-            shortcutsWidth = pinnedCount * shortcutSize + (pinnedCount - 1) * shortcutGap;
+          if (extraShortcuts > 0) {
+            shortcutsWidth = extraShortcuts * shortcutSize + (extraShortcuts - 1) * shortcutGap;
             if (topics) shortcutsWidth += topicsDiam + shortcutGap;
           } else if (topics) {
             shortcutsWidth = topicsDiam;
           }
-          const renderedTrailing = shortcutsWidth > 0 ? shortcutsWidth + gap + action : action;
+          const moreWidth = pinnedCount > 0 ? action + gap : 0;
+          const renderedTrailing = (shortcutsWidth > 0 ? shortcutsWidth + gap : 0) + action + moreWidth;
           const trailingLeftEdge = inner - renderedTrailing;
           const slotLeft = pad.left;
           const slotWidth = inner - pad.left - pad.right;
@@ -526,22 +531,24 @@ test('R2-6: Live Inspector Dark OLED disabled relay contrast, @Computed fleetCou
   const relay = inspector.slice(relayStart, relayEnd);
 
   assert.doesNotMatch(relay, /this\.fleetCounts\(\)/, 'relayBar must use @Computed cachedFleetCounts/relayHasPending instead of rescanning sessions');
-  assert.equal((relay.match(/\.stateStyles\(\{\s*normal:\s*\{\s*\.opacity\(1\)\s*\},\s*disabled:\s*\{\s*\.opacity\(1\)\s*\}\s*\}\)/g) || []).length, 2);
-  assert.equal((relay.match(/\.border\(\{\s*width:\s*PhoneStyle\.surfaceEdgeWidth\(0\.5\),\s*color:\s*Colors\.divider,\s*radius:\s*Tokens\.radiusCapsule\s*\}\)/g) || []).length, 2);
-  assert.equal((relay.match(/this\.env\.dark \? 0\.78 : 0\.72/g) || []).length, 2);
+  assert.doesNotMatch(relay, /\.enabled\(this\.relayHasPending\)/, 'relay buttons must avoid ArkUI native 0.4x disabled double-dimming');
+  assert.equal((relay.match(/\.stateEffect\(this\.relayHasPending\)/g) || []).length, 2);
+  assert.equal((relay.match(/\.border\(\{\s*width:\s*0\.75,\s*color:\s*Colors\.divider,\s*radius:\s*Tokens\.radiusCapsule\s*\}\)/g) || []).length, 2);
+  assert.equal((relay.match(/if \(!this\.relayHasPending\) return;/g) || []).length, 4, 'both onTouch and onClick guard disabled taps');
 
   const pulseStart = inspector.indexOf('@Builder pulseCounterTile(');
   const pulseEnd = inspector.indexOf('@Builder workbenchSegment(', pulseStart);
   const pulseTile = inspector.slice(pulseStart, pulseEnd);
-  assert.match(pulseTile, /\.alignSelf\(ItemAlign\.Stretch\)/);
+  assert.match(pulseTile, /\.align\(Alignment\.Top\)/);
   assert.match(pulseTile, /\.constraintSize\(this\.env\.fontScale >= 1\.25 \? \{ minHeight: 74 \} : \{ minHeight: 58 \}\)/);
   assert.match(pulseTile, /\.justifyContent\(FlexAlign\.Start\)/);
+  assert.match(pulseTile, /\.padding\(\{\s*left:\s*6,\s*right:\s*6,\s*top:\s*10,\s*bottom:\s*10\s*\}\)/);
 
   const fleetStart = inspector.indexOf('@Builder fleetPulseCard()');
   const fleetEnd = inspector.indexOf('@Builder xiaoYiChip()', fleetStart);
   const fleet = inspector.slice(fleetStart, fleetEnd);
   assert.doesNotMatch(fleet, /this\.fleetCounts\(\)/, 'fleetPulseCard must use @Computed cachedFleetCounts/relayHasPending instead of rescanning sessions');
-  assert.match(fleet, /this\.pulseCounterTile\([\s\S]*?\.width\('100%'\)\.alignItems\(VerticalAlign\.Top\)/);
+  assert.match(fleet, /Flex\(\{\s*direction:\s*FlexDirection\.Row,\s*alignItems:\s*ItemAlign\.Stretch[\s\S]*?this\.pulseCounterTile\(/);
 
   const routesSrc = readEts('models/ShellRoutes.ets');
   const GapHelper = extractMethods(routesSrc, ['deviceTitleGap'], { Tokens: { inset: 12, spaceS: 8 } });

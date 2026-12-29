@@ -343,7 +343,7 @@ func TestHerdrCoreLiveReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &Node{home: home, paths: map[string]string{}, panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil),
+	n := &Node{home: home, paths: map[string]string{}, panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil),
 		panePIDs: map[string]panePID{}, state: newState(), cdirs: newClaudeDirs()}
 	n.hosts = host.NewRegistry(newHerdrCoreHost(c))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -351,12 +351,10 @@ func TestHerdrCoreLiveReadOnly(t *testing.T) {
 	if err := n.refreshHosts(ctx); err != nil {
 		t.Fatal(err)
 	}
-	n.mu.Lock()
 	var lines []string
-	for id, a := range n.panes.Agents() {
+	for id, a := range n.panes.View().Agents() {
 		lines = append(lines, a.PaneID+"  "+a.Agent+"  "+a.AgentStatus+"  "+id)
 	}
-	n.mu.Unlock()
 	sort.Strings(lines)
 	for _, l := range lines {
 		t.Log(l)

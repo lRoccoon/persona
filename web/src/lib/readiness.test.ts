@@ -192,6 +192,30 @@ describe("turn errors", () => {
     }
   });
 
+  it("opens the Add Provider wizard for connect_model on built-in claude or missing launchers (#48913)", () => {
+    history.replaceState(null, "", "/");
+    try {
+      // Built-in `claude` (uninstalled or signed out) has no editable key; connecting a model opens ?add=1.
+      runAction("connect_model", { launcher: "claude", onHelp: () => {} });
+      expect(location.pathname + location.search).toBe("/settings?tab=models&add=1");
+      runAction("connect_model", { launcher: " Claude ", code: "not_logged_in", onHelp: () => {} });
+      expect(location.pathname + location.search).toBe("/settings?tab=models&add=1");
+      runAction("connect_model", { launcher: "claude", code: "claude_missing", onHelp: () => {} });
+      expect(location.pathname + location.search).toBe("/settings?tab=models&add=1");
+      // A removed custom launcher (`launcher_missing`) also opens ?add=1 instead of 404ing on its detail dialog.
+      runAction("connect_model", { launcher: "cc_gone", code: "launcher_missing", onHelp: () => {} });
+      expect(location.pathname + location.search).toBe("/settings?tab=models&add=1");
+      // Existing custom launchers keep scoped repair navigation (#7540).
+      runAction("connect_model", { launcher: "team-relay", code: "not_logged_in", onHelp: () => {} });
+      expect(location.pathname + location.search).toBe("/settings?tab=models&launcher=team-relay");
+      // edit_provider still targets the named provider directly.
+      runAction("edit_provider", { launcher: "team-relay", onHelp: () => {} });
+      expect(location.pathname + location.search).toBe("/settings?tab=models&launcher=team-relay");
+    } finally {
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it("says a signed-out CLI is the one to sign in, not the desktop app, in every language (#9366)", async () => {
     const words = {
       en: ["Claude Code CLI", "Claude desktop app's sign-in doesn't count", "claude auth login", "API key"],

@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orca"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/orcart"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
@@ -446,10 +447,8 @@ func TestOrcaSendsToForegroundAgy(t *testing.T) {
 	if r := n.hookReport(paneID, "PreInvocation", agyTestID); r["ok"] != true {
 		t.Fatalf("hook report refused: %v", r)
 	}
-	n.mu.Lock() // older than agyReportGrace: only a pane listed as running agy keeps it
-	r := n.agyReports[paneID]
-	r.at = time.Now().Add(-time.Minute)
-	n.agyReports[paneID] = r
+	n.mu.Lock() // older than panes.AgyReportGrace: only a pane listed as running agy keeps it
+	seedAgyReport(n, paneID, panes.NewAgyReport(agyTestID, "", "PreInvocation", time.Now().Add(-time.Minute)))
 	n.mu.Unlock()
 
 	paneRow := otherSession(host.Agent{Agent: agyAgent, PaneID: paneID})
@@ -1099,10 +1098,10 @@ func TestOrcaHookPaneBinding(t *testing.T) {
 	receipt := func() bool { st, _ := n.state.get(sidA); return st.OrcaTerminal != nil }
 	n.state.put(sidA, sessionState{Pane: pane, OrcaTerminal: &orcaTerminalOwner{}})
 	token := bindReadonlyReport(t, n, pane, sidA)
-	if hook(sidA); !receipt() || !n.readonlyRegistry().Has(token) {
+	if hook(sidA); !receipt() || !n.readonlyReports.Make().Has(token) {
 		t.Error("a repeated hook ended the pane's grant or its terminal receipt")
 	}
-	if hook(sidB); receipt() || n.readonlyRegistry().Has(token) {
+	if hook(sidB); receipt() || n.readonlyReports.Make().Has(token) {
 		t.Error("another session's hook left the pane's old grant or terminal receipt")
 	}
 }

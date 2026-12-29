@@ -43,10 +43,7 @@ func parkedClaudeSessions(procs []claudeProc) map[string]claude.ParkedJob {
 
 // agentsListRefusal refuses a message to a parked session whose pane is on the agents list, nil for any other.
 func (n *Node) agentsListRefusal(id string) error {
-	n.mu.Lock()
-	listed := n.panes.OnAgentsList(id)
-	n.mu.Unlock()
-	if !listed {
+	if !n.panes.View().OnAgentsList(id) {
 		return nil
 	}
 	return refusal(openElsewhere, claudeAgentsList+"。这次没有发送。", map[string]any{"where": whereAgentsList})
@@ -85,7 +82,7 @@ func (n *Node) claudeInPane(c claudeProc) bool {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if claude.ListedIn(n.hostBook.AllAgents(), panes) {
+	if claude.ListedIn(n.panes.View().HostAgents(), panes) {
 		return true
 	}
 	if n.paneClaudes == nil {
@@ -104,9 +101,8 @@ func (n *Node) unplacedBusyCLI(c claudeProc) bool {
 	if len(panes) == 0 {
 		return false
 	}
-	n.mu.Lock()
-	last, listed := n.panes.LastPane(c.SessionID), claude.ListedIn(n.hostBook.AllAgents(), panes)
-	n.mu.Unlock()
+	v := n.panes.View()
+	last, listed := v.LastPane(c.SessionID), claude.ListedIn(v.HostAgents(), panes)
 	return listed || last != "" && slices.Contains(panes, last) && n.paneHostEnabled(last)
 }
 
@@ -704,10 +700,9 @@ func (n *Node) drivenClaudePane(id string) (string, bool) {
 	if len(panes) == 0 {
 		return "", false
 	}
-	n.mu.Lock()
-	last := n.panes.LastPane(id)
-	current, otherSession, otherRuntime := claude.ListedPanes(n.hostBook.AllAgents(), id)
-	n.mu.Unlock()
+	v := n.panes.View()
+	last := v.LastPane(id)
+	current, otherSession, otherRuntime := claude.ListedPanes(v.HostAgents(), id)
 	panes = slices.DeleteFunc(panes, func(pane string) bool {
 		if others[pane] || otherRuntime[pane] {
 			return true

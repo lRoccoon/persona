@@ -118,9 +118,7 @@ func TestFinishedHerdrTerminalKeepsWhatCameAfterClose(t *testing.T) {
 			return bindReadonlyReport(t, n, "w1:p2", sidA)
 		}, "w1:p2", sidA, "w1:p2"},
 		{"the session listed in another pane, not bound yet", func(t *testing.T, n *Node, _ string) string {
-			n.mu.Lock()
-			seedLiveAgentLocked(n, sidA, host.Agent{PaneID: "w1:p2", Agent: "claude"})
-			n.mu.Unlock()
+			seedLiveAgent(n, sidA, host.Agent{PaneID: "w1:p2", Agent: "claude"})
 			return bindReadonlyReport(t, n, "w1:p1", sidA)
 		}, "w1:p1", sidA, "w1:p1"},
 	} {
@@ -153,10 +151,10 @@ func TestFinishedHerdrTerminalKeepsWhatCameAfterClose(t *testing.T) {
 			}
 			once.Do(func() { t.Fatal("nothing looked for the session after the close") })
 			st, _ := n.state.get(sidA)
-			if boundTo(n, tc.pane) != tc.owner || n.readonlyRegistry().Has(grant) != (tc.owner != "") ||
+			if boundTo(n, tc.pane) != tc.owner || n.readonlyReports.Make().Has(grant) != (tc.owner != "") ||
 				st.Pane != tc.record || st.ReclaimedHerdr != (tc.record == "") {
 				t.Fatalf("%s is bound to %q, grant kept: %v, record in %q, reclaimed: %v", tc.pane, boundTo(n, tc.pane),
-					n.readonlyRegistry().Has(grant), st.Pane, st.ReclaimedHerdr)
+					n.readonlyReports.Make().Has(grant), st.Pane, st.ReclaimedHerdr)
 			}
 		})
 	}
@@ -391,7 +389,7 @@ func TestResumeAfterFinishedTerminalClosedOpensNewTab(t *testing.T) {
 			if got := rounds(t, n, now, 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
 				t.Fatalf("closed %q", got)
 			}
-			if st, _ := n.state.get(sidA); boundTo(n, "w1:p1") != "" || n.readonlyRegistry().Has(token) || st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != tc.cause || st.StopCauseAt != before.StopCauseAt {
+			if st, _ := n.state.get(sidA); boundTo(n, "w1:p1") != "" || n.readonlyReports.Make().Has(token) || st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != tc.cause || st.StopCauseAt != before.StopCauseAt {
 				t.Fatalf("lost stop revision or retained a reclaimed pane: %+v", st)
 			}
 			n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude

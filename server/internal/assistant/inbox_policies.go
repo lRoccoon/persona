@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"net/http"
-	"sort"
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
@@ -151,14 +150,4 @@ func (b *inboxBook) applyRuledPolicies(items []*InboxItem) {
 			b.ApplyPolicyTierLocked(it)
 		}
 	}
-}
-
-// sortQueued orders the events waiting for the twin: what a policy puts first, then the newest. Under b.mu.
-func (b *inboxBook) sortQueued(queued []*InboxItem) {
-	sort.SliceStable(queued, func(i, j int) bool {
-		if fi, fj := b.PolicyTwinLocked(queued[i]) == TwinFirst, b.PolicyTwinLocked(queued[j]) == TwinFirst; fi != fj {
-			return fi
-		}
-		return queued[i].UpdatedAt.After(queued[j].UpdatedAt)
-	})
 }

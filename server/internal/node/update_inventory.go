@@ -27,7 +27,7 @@ func (n *Node) collectUpdateInventory(ctx context.Context, target nodeclient.Upd
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	n.mu.Lock()
-	machine, epoch := n.machineID, n.hostBook.Epoch()
+	machine, epoch := n.machineID, n.panes.View().Epoch()
 	n.mu.Unlock()
 	if target.Manager == "" || target.Manager == "assistant" || !validID(target.Main) ||
 		target.Machine == "" || machine != target.Machine || n.uid == "" || target.MachineUID != n.uid || !doctor.ValidUpdateRevision(target.AuthorityRevision) {
@@ -155,7 +155,7 @@ func (n *Node) collectUpdateInventory(ctx context.Context, target nodeclient.Upd
 	}
 	_, finalStructure := n.updateAssistantSet()
 	n.mu.Lock()
-	unchanged := n.machineID == machine && n.hostBook.Epoch() == epoch
+	unchanged := n.machineID == machine && n.panes.View().Epoch() == epoch
 	n.mu.Unlock()
 	r.mu.Lock()
 	finalConfig := cloneCodexConfig(r.config)
@@ -228,9 +228,7 @@ func (n *Node) updateSourceCoverage(ctx context.Context, processes []*assistantP
 		starting = starting || rec.ended.IsZero()
 	}
 	n.starts.mu.Unlock()
-	n.mu.Lock()
-	_, codexStarting := n.panes.Counts()
-	n.mu.Unlock()
+	_, codexStarting := n.panes.View().Counts()
 	if starting || codexStarting > 0 {
 		return errors.New("session launch is pending or unresolved")
 	}

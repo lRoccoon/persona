@@ -365,15 +365,13 @@ func (n *Node) codexStopProof(ctx context.Context, id string, idleDaemon bool, s
 
 func (n *Node) workspaceTerminalIn(root string) bool {
 	var paths []string
-	n.mu.Lock()
-	for _, layout := range n.hostBook.Layouts() {
+	for _, layout := range n.panes.View().Layouts() {
 		for pane := range layout.Panes() {
 			if pane.PaneID != "" {
 				paths = append(paths, pane.Cwd, pane.ForegroundCwd)
 			}
 		}
 	}
-	n.mu.Unlock()
 	return localws.AnyPathInside(paths, root)
 }
 

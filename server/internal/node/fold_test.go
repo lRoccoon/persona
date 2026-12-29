@@ -39,7 +39,7 @@ func TestSessionItemsFoldWork(t *testing.T) {
 	}
 	const sid = "s1"
 	n := &Node{home: t.TempDir(), paths: map[string]string{}, files: map[string]*transcript.File{sid: transcript.NewFile(path)},
-		panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}}}
+		panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), state: &stateFile{Sessions: map[string]sessionState{}}}
 	call := func(params string) (res struct {
 		Items   []proto.Item `json:"items"`
 		More    bool         `json:"more"`

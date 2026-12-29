@@ -14,12 +14,12 @@ final class ComposerHold {
     /// The finger let go and the hub's last words are on their way (`DictationStarting.finishesOnHub`): the card stays
     /// with "Transcribing…" until they come (at most `HubDictationSession.finalWait`), then they go into the draft.
     private(set) var transcribing = false
-    private(set) var since = Date.now
+    private(set) var since: Date = .distantPast
     /// The mic's frame in the box (`ComposerHold.space`); zero while no mic is on screen.
     var micFrame: CGRect = .zero
     /// The draft when the hold began; what is heard goes after it.
     @ObservationIgnored private var draft = ""
-    @ObservationIgnored private var run = UUID()
+    @ObservationIgnored private var run: UUID?
 
     static let space = "composer-hold"
 
@@ -39,7 +39,8 @@ final class ComposerHold {
         heard = ""
         translation = .zero
         since = .now
-        run = UUID(); let mine = run
+        let mine = UUID()
+        run = mine
         Haptics.tap()
         withAnimation(reduceMotion ? nil : Theme.Motion.holdAppear) { holding = true }
         // A finger let go while the microphone is still asked for has stopped dictation (`finish`), which ends this

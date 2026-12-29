@@ -97,7 +97,7 @@ func staysBound(t *testing.T, n *Node, pane string, grants ...string) {
 	if st, _ := n.state.get(sidA); boundTo(n, pane) != sidA || st.Pane != pane || st.ReclaimedHerdr {
 		t.Fatalf("%s is bound to %q, record in %q, reclaimed: %v", pane, boundTo(n, pane), st.Pane, st.ReclaimedHerdr)
 	}
-	if slices.ContainsFunc(grants, func(grant string) bool { return !n.readonlyRegistry().Has(grant) }) {
+	if slices.ContainsFunc(grants, func(grant string) bool { return !n.readonlyReports.Make().Has(grant) }) {
 		t.Fatalf("%s lost its grant with the close", pane)
 	}
 }

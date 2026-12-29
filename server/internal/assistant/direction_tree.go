@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -426,25 +425,25 @@ func (s *Service) directionTreeCurrent(ctx context.Context, result *directionTre
 
 func (s *Service) buildDirectionTreeResult(ctx context.Context, now time.Time, gen uint64) *directionTreeResult {
 	tree, result := s.directionTreeWake(ctx, now)
-	raw, err := json.Marshal(tree)
-	if err != nil {
+	body, legacy, digest, sessions, machines, complete, ok := sidebar.BuildDirectionTree(
+		tree, tree.legacyProjection(), slices.Concat(tree.Directions, tree.Conversations),
+		func(d treeDirection) (string, bool, []directionSession) { return d.ID, d.Secretary, d.Sessions },
+		func(s directionSession) string { return s.MachineID },
+		func(visit func(map[string]*direction)) bool {
+			return sidebar.WithLocked(&s.directions.mu, func() bool { return s.directionsLocked(ctx) }, func() map[string]*direction { return s.directions.m }, visit)
+		},
+		func(d *direction) *leaderProgress { return d.Progress },
+		tree.SpaceSupervisors,
+		func(sp wire.SpaceSupervisorProjection) string { return sp.SpaceSlug + "/" + string(sp.ID) },
+		func(visit func(map[string]leaderProgress)) bool {
+			return sidebar.WithLocked(&s.lreports.mu, func() bool { return s.leaderReportsLocked(ctx) }, func() map[string]leaderProgress { return s.lreports.told.Progress }, visit)
+		},
+	)
+	if !ok {
 		return nil
 	}
-	legacy, err := json.Marshal(tree.legacyProjection())
-	if err != nil {
-		return nil
-	}
-	result.gen, result.digest, result.body = gen, sidebar.DirectionTreeDigest(raw, legacy), append(raw, '\n')
-	result.legacy = append(legacy, '\n')
-	result.sessions, result.machines = map[string][]directionSession{}, map[string]bool{}
-	for _, direction := range slices.Concat(tree.Directions, tree.Conversations) {
-		if len(direction.Sessions) > 0 {
-			result.sessions[direction.ID] = direction.Sessions
-		}
-		for _, session := range direction.Sessions {
-			result.machines[session.MachineID] = true
-		}
-	}
+	result.gen, result.digest, result.body, result.legacy = gen, digest, body, legacy
+	result.sessions, result.machines, result.partial = sessions, machines, result.partial || !complete
 	return &result
 }
 

@@ -27,6 +27,8 @@ export interface ShellPhoneHost {
   phoneTop: () => string;
   pinnedCount: () => number;
   peerPinnedBaseline?: () => number;
+  topicsPinned?: () => boolean;
+  hasCompactMore?: () => boolean;
   getUIContext: () => UIContext;
   wide: () => boolean;
   phoneAtRoot: () => boolean;
@@ -87,8 +89,9 @@ export class ShellPhoneNavigation {
     if (owner.selected.kind !== 'conversation') return false;
     const convId = owner.selected.session || owner.selected.id;
     if (!convId) return false;
-    const narrowCover = this.host.environment.isCompactSlab || (this.phoneWidth > 0 && this.phoneWidth <= 380);
-    if (!(this.host.phonePeer() && (!narrowCover || this.compactPeerIndex() === 0) || this.host.phoneTop() === 'conversation')) return false;
+    const ultraNarrowCover = this.phoneWidth > 0 && this.phoneWidth < 360;
+    if (!(this.host.phonePeer() && (!ultraNarrowCover || this.compactPeerIndex() === 0) || this.host.phoneTop() === 'conversation')) return false;
+    if (this.host.topicsPinned && this.host.topicsPinned()) return true;
     const groupId = owner.profile.id || (owner.demo ? 'demo' : '');
     return conversationTopicsStore.cell(groupId, convId).badge.shown;
   }
@@ -97,24 +100,50 @@ export class ShellPhoneNavigation {
     const gap = this.compactChromeGap();
     const shortcutGap = Math.max(gap, Tokens.spaceS);
     const shortcutSize = Math.max(action, Tokens.touch);
-    const narrowCover = this.host.environment.isCompactSlab || (this.phoneWidth > 0 && this.phoneWidth <= 380);
-    const topicsReserve = this.hasCompactTopicsBadge() ? (this.host.environment.isCompactSlab ? 38 : Tokens.controlBar) + shortcutGap : 0;
-    const showPinned = this.host.phonePeer() && (!narrowCover || this.compactPeerIndex() === 0) || this.host.phoneTop() === 'conversation';
-    const rawPinned = showPinned ? this.host.pinnedCount() : 0;
+    const ultraNarrowCover = this.phoneWidth > 0 && this.phoneWidth < 360;
+    const topicsShown = this.hasCompactTopicsBadge();
+    const topicsReserve = topicsShown ? (this.host.environment.isCompactSlab ? 38 : Tokens.controlBar) + shortcutGap : 0;
+    const showPinned = this.host.phonePeer() && (!ultraNarrowCover || this.compactPeerIndex() === 0) || this.host.phoneTop() === 'conversation';
+    // ConversationHeaderShortcuts renders TOPICS_PLACEMENT only via the Topics badge (never as a 48vp
+    // title button); subtract it here when topicsShown already budgets topicsReserve so Topics is never double-counted.
+    const topicsPinnedOverlap = topicsShown && this.host.topicsPinned && this.host.topicsPinned() ? 1 : 0;
+    const rawPinned = showPinned ? Math.max(0, this.host.pinnedCount() - topicsPinnedOverlap) : 0;
     const sharedFloor = this.host.peerPinnedBaseline ? Math.max(1, this.host.peerPinnedBaseline()) : 1;
-    // Share the full trailing geometry budget (pinned baseline + visible Topics) across regular-phone
-    // peer tabs (>380vp) so switching between Assistant and Agents never shifts the segmented pill.
-    const pinnedCount = !narrowCover && this.host.phonePeer() ? Math.max(sharedFloor, rawPinned) : rawPinned;
-    const pinnedReserve = pinnedCount * (shortcutSize + shortcutGap);
+    // Share the full trailing geometry budget (pinned baseline + visible Topics) across phone peer tabs
+    // (>=360vp, covering Mate 90 Pro 365.7vp and Mate X7 cover 360vp) so switching Assistant <-> Agents
+    // never shifts the segmented pill. Only ultra-narrow <360vp covers keep Agents asymmetric.
+    const pinnedCount = !ultraNarrowCover && this.host.phonePeer() ? Math.max(sharedFloor, rawPinned) : rawPinned;
+    // On compact Persona main chat, the primary slot is compactPersonaMainMore() (`chat.title.more`),
+    // rendered as a peerActionSize() button separated by compactChromeGap(); additional pinned slots beyond
+    // More (or all pinned slots when More is absent) are ConversationHeaderShortcuts controls.
+    const hasMore = (!ultraNarrowCover && this.host.phonePeer()) || (this.host.hasCompactMore ? this.host.hasCompactMore() : true);
+    const moreSlots = hasMore && pinnedCount > 0 ? 1 : 0;
+    const moreReserve = moreSlots * (action + gap);
+    const extraPinned = Math.max(0, pinnedCount - moreSlots);
+    const pinnedReserve = moreReserve + extraPinned * (shortcutSize + shortcutGap);
     return action + gap + topicsReserve + pinnedReserve;
+  }
+  peerHasRoomForSwarm(extraPinned: number): boolean {
+    if (this.phoneWidth <= 0) return true;
+    const action = this.peerActionSize();
+    const gap = this.compactChromeGap();
+    const shortcutGap = Math.max(gap, Tokens.spaceS);
+    const shortcutSize = Math.max(action, Tokens.touch);
+    const topicsReserve = this.hasCompactTopicsBadge()
+      ? (this.host.environment.isCompactSlab ? 38 : Tokens.controlBar) + shortcutGap
+      : 0;
+    const trailingWithSwarm = action + gap + topicsReserve + (action + gap) +
+      (Math.max(0, extraPinned) + 1) * (shortcutSize + shortcutGap);
+    const room = (this.phoneWidth - this.compactBarHorizontalPadding() * 2 - (action + gap) - trailingWithSwarm - 8) / 2;
+    return room >= 44;
   }
   peerSegmentFitsCentered(): boolean {
     const action = this.peerActionSize();
     const gap = this.compactChromeGap();
     const symmetricHalf = Math.max(action + gap, this.peerTrailingChromeWidth());
     const centeredBudget = this.compactBarHorizontalPadding() * 2 + symmetricHalf * 2 + 8 + gap * 2;
-    const narrowCover = this.host.environment.isCompactSlab || (this.phoneWidth > 0 && this.phoneWidth <= 380);
-    const minCentered = narrowCover
+    const ultraNarrowCover = this.phoneWidth > 0 && this.phoneWidth < 360;
+    const minCentered = ultraNarrowCover
       ? PhoneStyle.formSize(82, 92, this.host.environment.fontScale)
       : PhoneStyle.formSize(74, 84, this.host.environment.fontScale);
     return (this.phoneWidth - centeredBudget) / 2 >= minCentered;

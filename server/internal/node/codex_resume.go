@@ -274,9 +274,7 @@ func (n *Node) codexResumeLauncher(ctx context.Context, launcher string) string 
 
 // paneOf is the pane bound to session id, "" for none.
 func (n *Node) paneOf(id string) string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for pane, sid := range n.panes.All() {
+	for pane, sid := range n.panes.View().All() {
 		if sid == id {
 			return pane
 		}

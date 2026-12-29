@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -174,7 +175,7 @@ func TestDraftReplyInjectsAndOmitsOwnerStyleSamples(t *testing.T) {
 		!strings.Contains(coldCall.System, outwardSentinel) || strings.Contains(withCall.System, "TONE-SENTINEL") {
 		t.Fatalf("cold conversation should omit owner-style-samples and carry the card:\nsys=%s\nuser=%s", coldCall.System, coldCall.User)
 	}
-	if replyModelDrafts(itWithSamples)[0].Card() != (proto.ToneCardRef{}) || replyModelDrafts(itCold)[0].Card() != (proto.ToneCardRef{ID: "tc_00000000000000b2", Version: 1}) {
+	if record.ModelDraftsOf(itWithSamples)[0].Card() != (proto.ToneCardRef{}) || record.ModelDraftsOf(itCold)[0].Card() != (proto.ToneCardRef{ID: "tc_00000000000000b2", Version: 1}) {
 		t.Fatalf("the handed drafts' cards: %+v %+v", itWithSamples.HandedCards, itCold.HandedCards)
 	}
 }

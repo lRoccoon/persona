@@ -12,27 +12,24 @@ import (
 
 // The words of the item's states that only the root still names; the tests below are the root's, moved unchanged.
 const (
-	DoneByMuted            = "muted"
-	NowCheckDue            = "check_due"
-	NowConfirmAgent        = "confirm_agent"
-	NowConfirmReply        = "confirm_reply"
-	NowDecide              = "decide"
-	NowDoneMuted           = "done_muted"
-	NowDoneRead            = "done_read"
-	NowDoneReplied         = "done_replied"
-	NowDoneUser            = "done_user"
-	NowFYI                 = "fyi"
-	NowFailed              = "failed"
-	NowFollowUpAsk         = "follow_up_ask"
-	NowLooking             = "looking"
-	NowNeedsYou            = "needs_you"
-	NowQueued              = "queued"
-	NowWaiting             = "waiting"
-	StatusAction           = "action"
-	StatusFYI              = "fyi"
-	SuggestAgent           = "agent"
-	TierNoise              = "noise"
-	inboxFollowUpAskChecks = 3
+	DoneByMuted     = "muted"
+	NowCheckDue     = "check_due"
+	NowConfirmAgent = "confirm_agent"
+	NowConfirmReply = "confirm_reply"
+	NowDecide       = "decide"
+	NowDoneMuted    = "done_muted"
+	NowDoneRead     = "done_read"
+	NowDoneReplied  = "done_replied"
+	NowDoneUser     = "done_user"
+	NowFYI          = "fyi"
+	NowFailed       = "failed"
+	NowFollowUpAsk  = "follow_up_ask"
+	NowLooking      = "looking"
+	NowNeedsYou     = "needs_you"
+	NowQueued       = "queued"
+	NowWaiting      = "waiting"
+	StatusAction    = "action"
+	StatusFYI       = "fyi"
 )
 
 // The manager and the apps share this table: the manager computes the key and section, the apps put the key in words.
@@ -92,7 +89,7 @@ func TestInboxNowPrecedence(t *testing.T) {
 			name: "follow up ask before check due",
 			item: InboxItem{Tier: TierAction,
 				Handling: &assistantwire.InboxHandling{State: HandlingDone},
-				Follow:   &assistantwire.InboxFollow{Checks: inboxFollowUpAskChecks, Due: true}},
+				Follow:   &assistantwire.InboxFollow{Checks: FollowUpAskChecks, Due: true}},
 			wantNow: NowFollowUpAsk, wantSection: StatusAction,
 		},
 	}
@@ -168,7 +165,7 @@ func TestInboxNowConclusionUsesLaterRules(t *testing.T) {
 			item: InboxItem{Tier: TierAction,
 				Suggestion: &InboxSuggestion{Kind: SuggestConclusion},
 				Handling:   &assistantwire.InboxHandling{State: HandlingLooking},
-				Follow:     &assistantwire.InboxFollow{Checks: inboxFollowUpAskChecks, Due: true}},
+				Follow:     &assistantwire.InboxFollow{Checks: FollowUpAskChecks, Due: true}},
 			wantNow: NowFollowUpAsk, wantSection: StatusAction,
 		},
 	}

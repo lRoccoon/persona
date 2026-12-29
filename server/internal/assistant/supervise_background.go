@@ -67,7 +67,7 @@ func (s *Service) mainSupervisesOwnTasks(ctx context.Context) bool {
 func (s *Service) independentFollowup(cfg Settings, g superviseSignal) bool {
 	if !s.independentSupervision(cfg) || cfg.Main == "" || g.Todo == "" || g.P0 || g.decisionHandback() ||
 		g.Breaker != nil || g.TaskResultID != "" || g.BgJob != nil || g.OriginOnly ||
-		!supervisequeue.IndependentNotice(g.Kind, g.To, g.Recipient, cfg.Main) {
+		!supervisequeue.IndependentNotice(g.Kind, g.To, g.Recipient, cfg.Main, cfg.BackgroundSupervisor) {
 		return false
 	}
 	t, ok := s.todoNow(g.Todo)

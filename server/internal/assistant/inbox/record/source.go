@@ -62,6 +62,9 @@ func (it *InboxItem) CommandFYI() bool {
 	return it.Source == "command" && !it.Urgent && (it.Tier == TierFYI || it.Connector != nil && it.Connector.RuleTier == TierFYI)
 }
 
+// MigratedConnectorID is the connector a migrated item's reply goes through: the plugin's that took Feishu over.
+const MigratedConnectorID = "lark"
+
 // MigratedThread is the thread of a Feishu item by its block: "chat:<feed>" ("chat:<account>:<feed>" for an account
 // other than the primary one), "doc:<notice>" or "doc:<account>:<notice>", "moment:<post>"; "" for anything else.
 func MigratedThread(it *InboxItem) string {

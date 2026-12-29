@@ -51,7 +51,7 @@ func TestCodexPanesAreFoundByTheThreadInTheirTitle(t *testing.T) {
 	}
 	resumed := pane("w:p5", "参考时区替换能力 | repo", proto.StatusWorking)
 	resumed.AgentSession = &host.AgentSession{Kind: "id", Value: staleStart} // a /resume in Codex since
-	n.panes.Bind(n.paneGrantsLocked(), "w:p9", staleStart)
+	n.panes.Bind(n.paneGrants(), "w:p9", staleStart)
 	n.setAgents([]host.Agent{
 		pane("w:p9", "Unrecognised current title | repo", proto.StatusBlocked),
 		pane("w:p1", "repo", proto.StatusIdle), // no thread name or identity yet
@@ -64,13 +64,13 @@ func TestCodexPanesAreFoundByTheThreadInTheirTitle(t *testing.T) {
 		t.Fatal("the unnamed pane needs its own waiting row")
 	}
 	want := map[string]string{"w:p5": oldThread, "w:p2": newThread, "w:p3": longName, "w:p1": wait.ID()}
-	for id, a := range n.panes.Agents() {
+	for id, a := range n.panes.View().Agents() {
 		if want[a.PaneID] != id {
 			t.Errorf("pane %s shows %s, want %s", a.PaneID, id, want[a.PaneID])
 		}
 	}
-	if n.panes.AgentCount() != len(want) {
-		t.Fatalf("%d panes mapped, want %d: %v", n.panes.AgentCount(), len(want), n.panes.AgentsSnapshot())
+	if n.panes.View().AgentCount() != len(want) {
+		t.Fatalf("%d panes mapped, want %d: %v", n.panes.View().AgentCount(), len(want), n.panes.View().AgentsSnapshot())
 	}
 	// A named pane that cannot be identified must not acquire another thread from this directory.
 	if id := n.codexSession(pane("w:p9", "Unknown title | repo", proto.StatusBlocked), nil); id != "" {

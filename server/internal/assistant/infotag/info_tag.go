@@ -73,6 +73,28 @@ func (c *Component) CategoryState(ctx context.Context, sid string) (cats []strin
 	return c.CategoryStateIn(ctx, sid, space, known)
 }
 
+// PendingClear limits reuse to turns still awaiting classification.
+func (c *Component) PendingClear(ctx context.Context, sid string) bool {
+	return c.host.Waiting().Has(sid) && c.ConfirmedClear(ctx, sid)
+}
+
+// ConfirmedClear requires an explicit completed classification in the main
+// space. An empty normalized list alone can also mean no history, a removed
+// category or an unknown category. Recheck after recall in case tagging settled.
+func (c *Component) ConfirmedClear(ctx context.Context, sid string) bool {
+	if _, ok := c.host.Store().(CategoryStore); !ok || sid == "" {
+		return false
+	}
+	if space, known := c.host.ConversationSpace(ctx, sid); !known || space != "" {
+		return false
+	}
+	if floor, ok := c.host.TrackFloor(ctx, ""); !ok || len(floor) > 0 {
+		return false
+	}
+	rows, err := c.rows(ctx, sid)
+	return err == nil && len(rows) == 1 && rows[0].Category == NoneTagged && rows[0].By == ByModel && !rows[0].RemovedByUser
+}
+
 // CategoryStateIn is CategoryState of conversation sid of track space, known telling whether its track is.
 func (c *Component) CategoryStateIn(ctx context.Context, sid, space string, known bool) (cats []string, tagged, ok bool) {
 	floor, registered := c.host.TrackFloor(ctx, space)

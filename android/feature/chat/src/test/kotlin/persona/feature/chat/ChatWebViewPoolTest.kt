@@ -448,6 +448,16 @@ class ChatWebViewPoolTest {
         assertEquals(1, fresh.resumeCalls)
     }
 
+    @Test fun nothingLoadsAheadWhileThePoolIsPaused() {
+        pool.pause()
+        pool.preload(link)
+        assertNull(pool.existing(link))
+
+        pool.resume()
+        pool.preload(link)
+        assertNotNull(pool.existing(link))
+    }
+
     private fun openPage(): RecordingWebView = (pool.acquire(link) as RecordingWebView).also(pool::activate)
     private fun WebView.isDestroyed(): Boolean {
         shadowOf(Looper.getMainLooper()).idle()

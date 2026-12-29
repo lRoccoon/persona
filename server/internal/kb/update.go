@@ -832,9 +832,10 @@ func (e *Engine) applyUserFields(kind, id string, uu UserUpdate) (string, error)
 		err = e.writeTree(out, tree)
 	}
 	if err == nil && profile != nil && uu.OpID == "" {
-		_, err = e.putProfile(out, UserWriter, profile)
-	} else if err == nil && kind == KindPerson {
-		err = e.writePersonSummary(out)
+		_, err = e.Store.putProfile(out, UserWriter, profile, time.Now())
+	}
+	if err == nil && kind == KindPerson {
+		err = e.savePersonSummary(out, uu.retainSummary)
 	}
 	return out, err
 }
@@ -846,7 +847,7 @@ func (e *Engine) putProfile(pid, writer string, p *PersonProfile) (*PersonProfil
 	if err != nil {
 		return before, err
 	}
-	return before, e.writePersonSummary(pid)
+	return before, e.savePersonSummary(pid, false)
 }
 
 func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer string) (string, error) {
@@ -1366,7 +1367,7 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			if err != nil {
 				return "", err
 			}
-			if err := e.Store.writeTopicSummary(t, f.Points); err != nil {
+			if err := e.Store.saveTopicSummary(t, f.Points); err != nil {
 				return "", err
 			}
 		}

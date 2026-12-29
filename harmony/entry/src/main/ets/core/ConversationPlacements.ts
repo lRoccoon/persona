@@ -65,12 +65,29 @@ export interface ConversationHeaderLayout {
   limit: number;
 }
 
+export function hasPinnedTopicsAction(header: ConversationHeaderLayout): boolean {
+  if (header.limit <= 0) return false;
+  let seen = 0;
+  for (const id of header.pinned) {
+    if (id === NEW_CHAT_PLACEMENT) continue;
+    seen += 1;
+    if (id === TOPICS_PLACEMENT) return true;
+    if (seen >= header.limit) return false;
+  }
+  return false;
+}
+
 export function compactPinnedExtraCount(header: ConversationHeaderLayout): number {
+  if (header.limit <= 0) return 0;
+  let seen = 0;
   let extras = 0;
   for (const id of header.pinned) {
-    if (id !== NEW_CHAT_PLACEMENT) extras += 1;
+    if (id === NEW_CHAT_PLACEMENT) continue;
+    seen += 1;
+    if (id !== TOPICS_PLACEMENT) extras += 1;
+    if (seen >= header.limit) break;
   }
-  return Math.min(Math.max(0, header.limit), extras);
+  return extras;
 }
 
 export function conversationHeaderLayout(read: UIPlacementRead | undefined,

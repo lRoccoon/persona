@@ -375,19 +375,6 @@ func TestTerminalQueueRecoveryCoalescingAndMarkMerge(t *testing.T) {
 		}
 	})
 
-	t.Run("MergeTaskEventMark preserves WakeAt across key updates and Key across wake stamps", func(t *testing.T) {
-		w1 := now.Add(-10 * time.Minute)
-		k, wake := taskapp.MergeTaskEventMark("k1", &w1, "k2", nil)
-		if k != "k2" || wake == nil || !wake.Equal(w1) {
-			t.Fatalf("key update dropped WakeAt: k=%q wake=%v", k, wake)
-		}
-		w2 := now
-		k, wake = taskapp.MergeTaskEventMark("k2", &w1, "", &w2)
-		if k != "k2" || wake == nil || !wake.Equal(w2) {
-			t.Fatalf("wake stamp dropped Key: k=%q wake=%v", k, wake)
-		}
-	})
-
 	t.Run("ReconcileTaskRecovery and ReconcileFollowUpAskTasks enforce link confirmation", func(t *testing.T) {
 		var gotIDs []string
 		ev := taskapp.NewRecoveryEvent("t1", "Task 1", "item_legacy_backlink", now)

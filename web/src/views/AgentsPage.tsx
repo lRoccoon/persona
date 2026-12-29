@@ -9,7 +9,7 @@ import { ShellHeaderSlots } from "./ShellSwitch";
 import { t } from "../i18n";
 import { navigate } from "../lib/router";
 import type { Route } from "../lib/router";
-import { openPalette } from "../lib/palette";
+import { openPalette } from "../lib/palette-state";
 import { useScrollMemory } from "../lib/scroll-memory";
 import { useFullAgentSessions } from "../lib/sessions";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";

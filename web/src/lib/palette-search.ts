@@ -1,5 +1,5 @@
 // The palette's search (views/shell/overlays/Palette.tsx): the terminal panes, pages and inbox items ⌘K finds and the
-// order of its groups. Only the palette reads it, so it loads with the palette (lib/palette.ts keeps what App reads).
+// order of its groups. Only the palette reads it, so it loads with the palette (lib/palette-state.ts keeps what App reads).
 import type { Route } from "./router";
 import type { PaneState, TermSpace } from "./terminals";
 import type { AgentSurface } from "./agent-kind";

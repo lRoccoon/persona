@@ -35,7 +35,7 @@ func TestHerdrTraexPromptDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, f, _ := herdrNode(t)
-			seedLiveAgentLocked(n, threadMain, host.Agent{Agent: traexAgent, PaneID: cxPane, AgentStatus: proto.StatusIdle})
+			seedLiveAgent(n, threadMain, host.Agent{Agent: traexAgent, PaneID: cxPane, AgentStatus: proto.StatusIdle})
 			f.setScreen(cxPane, box)
 			f.reply("agent.prompt", herdrFail{Code: "agent_not_ready", Message: tc.message})
 			f.reply("agent.get", map[string]any{"agent": map[string]any{"agent": tc.label, "launch_pending": tc.pending, "pane_id": cxPane}})

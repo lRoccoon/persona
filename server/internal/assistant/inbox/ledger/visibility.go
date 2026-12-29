@@ -36,9 +36,9 @@ func (b *Book) VisibilityWithMembersExcludedLocked(it *record.InboxItem, cfg *as
 		func(m, parent *record.InboxItem) bool { return m.MergedInto == parent.ID })
 }
 
-// VisibilityAllowedLocked reports whether it is visible to the owner or an allowed extension. providerAllowed, when set,
+// visibilityAllowedLocked reports whether it is visible to the owner or an allowed extension. providerAllowed, when set,
 // also gates the item's source by provider support. The caller holds mu.
-func (b *Book) VisibilityAllowedLocked(it *record.InboxItem, cfg *assistantwire.InboxVisibilityConfig, providerAllowed map[string]bool) bool {
+func (b *Book) visibilityAllowedLocked(it *record.InboxItem, cfg *assistantwire.InboxVisibilityConfig, providerAllowed map[string]bool) bool {
 	if it == nil {
 		return false
 	}
@@ -51,9 +51,9 @@ func (b *Book) VisibilityAllowedLocked(it *record.InboxItem, cfg *assistantwire.
 	return !b.VisibilityWithMembersExcludedLocked(it, cfg)
 }
 
-// VisibilityWithMembersAllowedLocked additionally requires every merged member to be allowed. The caller holds mu.
-func (b *Book) VisibilityWithMembersAllowedLocked(it *record.InboxItem, cfg *assistantwire.InboxVisibilityConfig, providerAllowed map[string]bool) bool {
-	if !b.VisibilityAllowedLocked(it, cfg, providerAllowed) {
+// visibilityWithMembersAllowedLocked additionally requires every merged member to be allowed. The caller holds mu.
+func (b *Book) visibilityWithMembersAllowedLocked(it *record.InboxItem, cfg *assistantwire.InboxVisibilityConfig, providerAllowed map[string]bool) bool {
+	if !b.visibilityAllowedLocked(it, cfg, providerAllowed) {
 		return false
 	}
 	if stored := b.items[it.ID]; stored != nil {
@@ -63,7 +63,7 @@ func (b *Book) VisibilityWithMembersAllowedLocked(it *record.InboxItem, cfg *ass
 		func(ref assistantwire.InboxMergeRef) (string, string) { return ref.ID, ref.Source },
 		func(id string) bool {
 			m := b.items[id]
-			return m == nil || b.VisibilityAllowedLocked(m, cfg, providerAllowed)
+			return m == nil || b.visibilityAllowedLocked(m, cfg, providerAllowed)
 		})
 }
 
@@ -71,7 +71,7 @@ func (b *Book) VisibilityWithMembersAllowedLocked(it *record.InboxItem, cfg *ass
 // caller holds mu.
 func (b *Book) visibleIDSet(ctx context.Context) map[string]bool {
 	return inboxcontext.VisibleIDSet(ctx, b.items, func(it *record.InboxItem, cfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) bool {
-		return b.VisibilityAllowedLocked(it, cfg, allowed)
+		return b.visibilityAllowedLocked(it, cfg, allowed)
 	})
 }
 
@@ -95,7 +95,7 @@ func (b *Book) visibleGroupChatsLocked(cfg *assistantwire.InboxVisibilityConfig)
 // extRuleAllowsLocked reports whether the extension rule snapshot allows it. The caller holds mu.
 func (b *Book) extRuleAllowsLocked(it *record.InboxItem) bool {
 	return b.extRuleVis.Allows(func(cfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) bool {
-		return b.VisibilityWithMembersAllowedLocked(it, cfg, allowed)
+		return b.visibilityWithMembersAllowedLocked(it, cfg, allowed)
 	})
 }
 
@@ -111,7 +111,7 @@ func (b *Book) ItemMembersAllowed(id string, cfg *assistantwire.InboxVisibilityC
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	it := b.items[id]
-	return it == nil || b.VisibilityWithMembersAllowedLocked(it, cfg, providerAllowed)
+	return it == nil || b.visibilityWithMembersAllowedLocked(it, cfg, providerAllowed)
 }
 
 // GateItemVisible answers the extension item gate for one id: a merged-away raw item the boundary hides fails
@@ -121,13 +121,13 @@ func (b *Book) ItemMembersAllowed(id string, cfg *assistantwire.InboxVisibilityC
 func (b *Book) GateItemVisible(ctx context.Context, id string, cfg *assistantwire.InboxVisibilityConfig, providerAllowed map[string]bool) (bool, error) {
 	b.mu.Lock()
 	raw := b.items[id]
-	if raw != nil && raw.MergedInto != "" && !b.VisibilityAllowedLocked(raw, cfg, providerAllowed) {
+	if raw != nil && raw.MergedInto != "" && !b.visibilityAllowedLocked(raw, cfg, providerAllowed) {
 		b.mu.Unlock()
 		return false, nil
 	}
 	c, ok := b.snapshotShownLocked(id)
 	if ok {
-		vis := b.VisibilityAllowedLocked(&c, cfg, providerAllowed)
+		vis := b.visibilityAllowedLocked(&c, cfg, providerAllowed)
 		b.mu.Unlock()
 		return vis, nil
 	}
@@ -150,5 +150,5 @@ func (b *Book) GateItemVisible(ctx context.Context, id string, cfg *assistantwir
 	c = b.StoredShown(&it)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.VisibilityAllowedLocked(&c, cfg, providerAllowed), nil
+	return b.visibilityAllowedLocked(&c, cfg, providerAllowed), nil
 }

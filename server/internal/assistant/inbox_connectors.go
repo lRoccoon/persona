@@ -369,7 +369,7 @@ func (b *inboxBook) applyConnectorTerminalEntityLocked(rc entityReconCtx, id str
 	markID := entityMarkID(ref)
 	if open == nil && done != nil {
 		if done.Connector != nil && strings.EqualFold(done.Connector.ThreadState, string(state)) ||
-			done.Connector == nil && taskEventKey(done, string(markID)) == string(state) {
+			done.Connector == nil && done.TaskEventMark(markID).Key == string(state) {
 			return changed
 		}
 	}
@@ -396,9 +396,9 @@ func (b *inboxBook) applyConnectorTerminalEntityLocked(rc entityReconCtx, id str
 				changed = append(changed, src)
 			}
 		}
-		if src.Connector == nil && taskEventKey(src, string(markID)) != string(state) {
+		if src.Connector == nil && src.TaskEventMark(markID).Key != string(state) {
 			b.RoundWrite(src)
-			setTaskEventKey(src, markID, string(state))
+			src.MarkTaskEvent(markID, string(state))
 			if !containsItem(changed, src) {
 				changed = append(changed, src)
 			}
@@ -448,11 +448,11 @@ func (b *inboxBook) settleThing(open *InboxItem, t connector.InboxThing, now tim
 		b.noteOwnerChatActive(open, replyAt, now)
 		b.noteSelfReplied(open, now)
 		open.Done(now, t.Done)
-		if replaceableReplyDraft(open, record.CurrentSuggestion(open)) {
+		if record.ReplaceableReplyDraft(open, record.CurrentSuggestion(open)) {
 			b.clearSupersededReplyDraft(open, "self_replied", true, now)
 		} else {
 			if open.Suggestion != nil && open.Suggestion.OnDemand && open.Agent != nil && open.Handling != nil {
-				rememberRejectedReplyDraft(open, open.Suggestion.Text)
+				open.RememberRejectedDraft(open.Suggestion.Text)
 			}
 			b.CloseHandling(open, "self_replied", now) // told on the AI twin's next pass (deliverPending)
 		}
@@ -503,15 +503,11 @@ func containsItem(list []*InboxItem, it *InboxItem) bool { return slices.Contain
 // the same text on an item already replied to went out already.
 func (s *Service) replyConnectorItem(ctx context.Context, r inboxReplyReq) (already bool, err error) {
 	c := r.item
-	b := &s.inbox
-	b.Hold()
-	sent := !suggestionSendOnly(ctx) && r.once.Repeated(r.text, r.live.DoneBy == "replied", r.live.Open())
-	b.Release()
-	if sent {
+	if s.repeatedReply(ctx, r, r.text) {
 		return true, nil
 	}
 	if !c.Connector.CanReply {
-		return false, errCannotReply
+		return false, record.ErrCannotReply
 	}
 	if kind := strings.TrimSpace(c.Kind); kind != "" {
 		inThread := strings.Contains(c.Connector.Thread, ":thread:") || strings.Contains(c.Connector.Thread, ":handoff:")
@@ -650,24 +646,17 @@ var errNoDocRow = i18n.ErrEnglish("inbox-errors.no_doc_row")
 // setDocStatus moves one row's status of a document item (the user's tap): the item's connector does it
 // (inbox.reply's changes, through the hub) and reads the document again.
 func (s *Service) setDocStatus(ctx context.Context, id string, ch DocChange) (InboxItem, error) {
-	b := &s.inbox
-	b.Hold()
-	it, ok := b.Held().Items()[id]
-	var d InboxDoc
-	if ok && it.Doc != nil {
-		d = *it.Doc
-	}
-	b.Release()
-	if !ok || d.NoticeID == "" {
+	it, ok := s.inbox.ItemCopy(id)
+	if !ok || it.Doc == nil || it.Doc.NoticeID == "" {
 		return InboxItem{}, ledger.ErrNoItem
 	}
-	if it.Connector != nil || record.MigratedThread(it) == "" {
-		return InboxItem{}, errCannotReply
+	if it.Connector != nil || record.MigratedThread(&it) == "" {
+		return InboxItem{}, record.ErrCannotReply
 	}
-	if !docOffers(d, ch) {
+	if !docOffers(*it.Doc, ch) {
 		return InboxItem{}, errNoDocRow
 	}
-	return s.migratedDocStatus(ctx, it, ch)
+	return s.migratedDocStatus(ctx, &it, ch)
 }
 
 func inboxSourceFilter(q url.Values) (db.InboxSourceFilter, error) {

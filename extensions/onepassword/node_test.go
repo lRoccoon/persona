@@ -14,6 +14,7 @@ import (
 
 	op "github.com/1password/onepassword-sdk-go"
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -845,5 +846,43 @@ esac
 	}
 	if n.keepaliveBlocked || !n.authValid(now) || n.connectionState() != authStateAuthorized {
 		t.Fatalf("in-flight cancel poisoned lease: blocked=%t valid=%t state=%q", n.keepaliveBlocked, n.authValid(now), n.connectionState())
+	}
+}
+
+func TestHubNodeCallerViaTypedNodesCall(t *testing.T) {
+	hubCh := make(chan *ext.Hub, 1)
+	host := exttest.Start(t, manifest, exttest.Serve(t, ext.Program{
+		ID:       "onepassword",
+		Version:  "0.5.0",
+		Manifest: manifest,
+		Init: func(_ context.Context, _ *ext.Init, hub *ext.Hub) (map[string]any, error) {
+			hubCh <- hub
+			return nil, nil
+		},
+	}))
+	hub := <-hubCh
+	api := nodeAPI{call: hubNodeCaller(hub), machine: "m1"}
+
+	// Without Host.Answer, exttest defaults nodes.call to offline and opWords maps it via IsNodeOffline.
+	en := textsFor("en")
+	if _, err := api.opStatus(context.Background()); !ext.IsNodeOffline(err) {
+		t.Fatalf("default opStatus err = %v, want offline", err)
+	} else if title, _, ok := opWords(en, err); !ok || title != en.opOffline {
+		t.Fatalf("opWords(offline) = (%q, %v), want (%q, true)", title, ok, en.opOffline)
+	}
+
+	host.Answer("nodes.call", func(raw json.RawMessage) (any, error) {
+		var req wire.NodesCallParams
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		if req.Machine != "m1" || req.Method != "op.status" {
+			t.Errorf("unexpected nodes.call request: %+v", req)
+		}
+		return nodeStatus{Installed: true, Version: "2.30.3"}, nil
+	})
+	st, err := api.opStatus(context.Background())
+	if err != nil || !st.Installed || st.Version != "2.30.3" {
+		t.Fatalf("opStatus = (%+v, %v), want installed 2.30.3", st, err)
 	}
 }

@@ -386,17 +386,46 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 			if strings.HasPrefix(a, "~") || strings.ContainsRune(a, '\\') || strings.ContainsRune(a, '\x00') {
 				return false
 			}
-			for _, seg := range strings.Split(normalizeReadonlySlash(a), "/") {
-				if readonlyCredentialSegment(seg) {
-					return false
+			cleaned := cleanGoListPattern(a)
+			for _, p := range []string{a, cleaned} {
+				for _, seg := range strings.Split(normalizeReadonlySlash(p), "/") {
+					if readonlyCredentialSegment(seg) {
+						return false
+					}
 				}
 			}
-			if strings.HasPrefix(a, "/") || strings.HasPrefix(a, ".") {
-				target := strings.TrimSuffix(a, "/...")
-				if target == "" || target == "." {
-					target = "."
+			if !policy.local() && (hasParentSegment(a) || hasParentSegment(cleaned)) {
+				return false
+			}
+			if (strings.Contains(a, "...") || strings.Contains(cleaned, "...")) &&
+				(hasParentSegment(a) || hasParentSegment(cleaned)) {
+				return false
+			}
+			isLocalPath := hasWindowsDrivePrefix(a) || hasWindowsDrivePrefix(cleaned) ||
+				strings.HasPrefix(a, "/") || strings.HasPrefix(a, ".") ||
+				strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, ".")
+			isGoFile := strings.HasSuffix(a, ".go") || strings.HasSuffix(cleaned, ".go")
+			checkedRaw := false
+			if isLocalPath {
+				target, recursive, ok := goListPathTarget(a)
+				if !ok || !policy.checkGoListTarget(target, cwd, recursive) {
+					return false
 				}
-				if !policy.readPath(target, cwd, false) {
+				// Also validate the raw uncleaned operand so symlink/.. traversals
+				// (such as `./link/../secret.go`, which Go stats before cleaning)
+				// cannot collapse to a nonexistent workspace path and bypass resolve.
+				if !recursive {
+					if a != target && !policy.checkGoListTarget(a, cwd, false) {
+						return false
+					}
+					checkedRaw = true
+				}
+			}
+			if isGoFile {
+				if !checkedRaw && !policy.checkGoListTarget(a, cwd, false) {
+					return false
+				}
+				if !isLocalPath && cleaned != a && !strings.Contains(cleaned, "...") && !policy.checkGoListTarget(cleaned, cwd, false) {
 					return false
 				}
 			}
@@ -405,6 +434,73 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 	default:
 		return false
 	}
+}
+
+func (policy scope) checkGoListTarget(target, cwd string, recursive bool) bool {
+	if !policy.readPath(target, cwd, recursive) {
+		return false
+	}
+	if !recursive && policy.local() {
+		resolved, ok := policy.resolve(target, cwd)
+		if !ok || policy.protectedAncestor(resolved) {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanGoListPattern mirrors Go's cmd/go/internal/search.CleanPattern so
+// path-target extraction and policy checks inspect the same normalized pattern
+// that `go list` evaluates.
+func cleanGoListPattern(pattern string) string {
+	if pattern == "" {
+		return ""
+	}
+	p := normalizeReadonlySlash(pattern)
+	hadDotSlash := strings.HasPrefix(p, "./")
+	cleaned := path.Clean(p)
+	if hadDotSlash && cleaned != "." && !strings.HasPrefix(cleaned, "./") && !strings.HasPrefix(cleaned, "/") {
+		cleaned = "./" + cleaned
+	}
+	return cleaned
+}
+
+func hasParentSegment(p string) bool {
+	for _, seg := range strings.Split(normalizeReadonlySlash(p), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func goListPathTarget(pattern string) (target string, recursive bool, ok bool) {
+	cleaned := cleanGoListPattern(pattern)
+	if cleaned == "" {
+		return "", false, false
+	}
+	// Reject any `..` segment in ellipsis patterns (before or after cleaning) so
+	// crafted wildcards like `./.../../..` or `./.../../../outside/...` cannot
+	// collapse or redirect a recursive pattern across directory boundaries.
+	if (strings.Contains(pattern, "...") || strings.Contains(cleaned, "...")) &&
+		(hasParentSegment(pattern) || hasParentSegment(cleaned)) {
+		return "", false, false
+	}
+	if strings.Contains(cleaned, "...") {
+		idx := strings.Index(cleaned, "...")
+		if idx == 0 {
+			return "", false, false
+		}
+		slash := strings.LastIndexByte(cleaned[:idx], '/')
+		if slash < 0 {
+			return "", false, false
+		}
+		if slash == 0 {
+			return "/", true, true
+		}
+		return cleaned[:slash], true, true
+	}
+	return cleaned, false, true
 }
 
 func isGoListJSONValue(val string) bool {

@@ -125,23 +125,23 @@ private final class GatedEngine: Sendable {
     private var events = 0
 
     /// Chunk `seq` as the watch sent it: `offset` seconds after `anchor`, 10 s, at `level` dBFS.
-    func chunk(_ seq: Int, at offset: Double, level: Double = -30) throws {
+    func chunk(_ seq: Int, at offset: Double, level: Double = -30) async throws {
         let header = RecordingDayHeader(recording: id, recordingStartedAt: anchor, tz: "Asia/Shanghai", day: "2027-01-15", seq: seq,
                                         startedAt: anchor.addingTimeInterval(offset), duration: 10, level: level)
-        #expect(try store.store(header: header, audio: Data([UInt8(seq % 256), 1, 2])) == .stored)
+        #expect(try await store.storeAsync(header: header, audio: Data([UInt8(seq % 256), 1, 2])) == .stored)
     }
 
     /// The watch's next control event (numbered in the order the test sends them).
-    func event(_ make: (Int) -> RecordingDayEvent) throws {
+    func event(_ make: (Int) -> RecordingDayEvent) async throws {
         let envelope = RecordingDayEventEnvelope(recording: id, recordingStartedAt: anchor, tz: "Asia/Shanghai", day: "2027-01-15",
                                                  event: make(events))
         events += 1
-        #expect(try store.store(event: envelope) == .applied)
+        #expect(try await store.storeAsync(event: envelope) == .applied)
     }
 
     /// The day recording closed at `offset`: no chunk at or after `seqCount` comes.
-    func close(_ seqCount: Int, at offset: Double) throws {
-        try event { .closed($0, at: anchor.addingTimeInterval(offset), seqCount: seqCount) }
+    func close(_ seqCount: Int, at offset: Double) async throws {
+        try await event { .closed($0, at: anchor.addingTimeInterval(offset), seqCount: seqCount) }
     }
 
     func record() async throws -> RecordingDayRecord { try #require(await store.record(id)) }
@@ -158,9 +158,9 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func silentChunksAreSkippedWithoutTheEngine() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0, level: -62)
-        try f.chunk(1, at: 10, level: RecordingDayContract.silenceDBFS - 0.1)
-        try f.close(2, at: 20)
+        try await f.chunk(0, at: 0, level: -62)
+        try await f.chunk(1, at: 10, level: RecordingDayContract.silenceDBFS - 0.1)
+        try await f.close(2, at: 20)
         await f.lane.drain()
         #expect(f.engine.calls.isEmpty)
         for seq in [0, 1] {
@@ -172,8 +172,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func contiguousChunksAreOneRunEachSentenceOnTheChunkItStartsIn() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        for seq in 0..<3 { try f.chunk(seq, at: Double(seq) * 10) }
-        try f.close(3, at: 30)
+        for seq in 0..<3 { try await f.chunk(seq, at: Double(seq) * 10) }
+        try await f.close(3, at: 30)
         await f.lane.drain()
         #expect(f.engine.calls == [files([0, 1, 2])], "one analyzer session for the three files")
         for seq in 0..<3 {
@@ -195,13 +195,13 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         let f = Fixture()
         defer { f.cleanUp() }
         // Chunk 1 starts 0.5 s after chunk 0 ended, close enough to join, but the user paused in between.
-        try f.chunk(0, at: 0)
-        try f.event { .paused($0, at: anchor.addingTimeInterval(10), reason: RecordingDayContract.Reason.paused) }
-        try f.event { .started($0, at: anchor.addingTimeInterval(10.5)) }
-        try f.chunk(1, at: 10.5)
-        try f.chunk(2, at: 20.5)
+        try await f.chunk(0, at: 0)
+        try await f.event { .paused($0, at: anchor.addingTimeInterval(10), reason: RecordingDayContract.Reason.paused) }
+        try await f.event { .started($0, at: anchor.addingTimeInterval(10.5)) }
+        try await f.chunk(1, at: 10.5)
+        try await f.chunk(2, at: 20.5)
         // The microphone is closed after chunk 2: its run is over at once, without waiting for a chunk to join.
-        try f.event { .paused($0, at: anchor.addingTimeInterval(30.5), reason: RecordingDayContract.Reason.interrupted) }
+        try await f.event { .paused($0, at: anchor.addingTimeInterval(30.5), reason: RecordingDayContract.Reason.interrupted) }
         await f.lane.drain()
         #expect(f.engine.calls == [files([0]), files([1, 2])])
     }
@@ -209,13 +209,13 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func runsBreakAtGapsSilenceAndRunSeconds() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 10)
-        try f.chunk(2, at: 20, level: -70)      // silence
-        try f.chunk(3, at: 30)
-        try f.chunk(4, at: 45)                  // 5 s after chunk 3 ended
-        for seq in 5...12 { try f.chunk(seq, at: 55 + Double(seq - 5) * 10) }
-        try f.close(13, at: 135)
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 10)
+        try await f.chunk(2, at: 20, level: -70)      // silence
+        try await f.chunk(3, at: 30)
+        try await f.chunk(4, at: 45)                  // 5 s after chunk 3 ended
+        for seq in 5...12 { try await f.chunk(seq, at: 55 + Double(seq - 5) * 10) }
+        try await f.close(13, at: 135)
         await f.lane.drain()
         #expect(f.engine.calls == [files([0, 1]), files([3]), files([4, 5, 6, 7, 8, 9]), files([10, 11, 12])],
                 "at most runSeconds (60 s) per run")
@@ -226,8 +226,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func anOpenRunWaitsForMoreChunksThenGoesAsItIs() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 10)
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 10)
         await f.lane.drain()
         #expect(f.engine.calls.isEmpty, "the newest chunk just came: the next may join the run")
         f.clock.advance(RecordingDayRuns.settleSeconds)
@@ -242,9 +242,9 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func aFailedRunCountsItsTriesThenTheChunksAreUntranscribed() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 10)
-        try f.chunk(2, at: 30)
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 10)
+        try await f.chunk(2, at: 30)
         // Chunk 2 is the newest: its run waits for a chunk to join it unless none came for a while.
         f.clock.advance(RecordingDayRuns.settleSeconds)
         f.engine.fail(with: Unreadable())
@@ -261,8 +261,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         #expect(RecordingDayGap.gaps(in: record, since: anchor, now: f.clock.now)
                     .contains(RecordingDayGap(from: 0, to: 20, reason: RecordingDayGap.Reason.untranscribed)))
         f.engine.fail(with: nil)
-        try f.chunk(3, at: 60)
-        try f.close(4, at: 70)
+        try await f.chunk(3, at: 60)
+        try await f.close(4, at: 70)
         await f.lane.drain()
         #expect(try await f.chunk(3).state == .transcribed)
         // The tries are on disk, not only in memory.
@@ -274,10 +274,10 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func aFailureOfTheDeviceStopsTheLaneWithoutCounting() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 30)
-        try f.chunk(2, at: 60)
-        try f.close(3, at: 70)
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 30)
+        try await f.chunk(2, at: 60)
+        try await f.close(3, at: 70)
         f.engine.fail(with: RecordingSpeechError.noSpeechPermission)
         await f.lane.drain()
         #expect(f.engine.calls.count == 1, "one try shows speech recognition is off; the day's other runs aren't spent on it")
@@ -309,8 +309,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         // An older day in Japanese, today's in English.
         f.library.adoptDay(id: f.id, day: "2027-01-15", timeZone: "Asia/Shanghai", createdAt: anchor)
         f.library.change(f.id) { $0.locale = "ja-JP" }
-        try f.chunk(0, at: 0)
-        try f.close(1, at: 10)
+        try await f.chunk(0, at: 0)
+        try await f.close(1, at: 10)
         let today = UUID()
         let start = anchor.addingTimeInterval(86_400)
         f.library.adoptDay(id: today, day: "2027-01-16", timeZone: "Asia/Shanghai", createdAt: start)
@@ -318,11 +318,11 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         for seq in 0..<2 {
             let header = RecordingDayHeader(recording: today, recordingStartedAt: start, tz: "Asia/Shanghai", day: "2027-01-16",
                                             seq: seq, startedAt: start.addingTimeInterval(Double(seq) * 10), duration: 10, level: -30)
-            #expect(try f.store.store(header: header, audio: Data([1, 2, 3])) == .stored)
+            #expect(try await f.store.storeAsync(header: header, audio: Data([1, 2, 3])) == .stored)
         }
         let closed = RecordingDayEventEnvelope(recording: today, recordingStartedAt: start, tz: "Asia/Shanghai", day: "2027-01-16",
                                                event: .closed(0, at: start.addingTimeInterval(20), seqCount: 2))
-        #expect(try f.store.store(event: closed) == .applied)
+        #expect(try await f.store.storeAsync(event: closed) == .applied)
 
         await lane.drain()
         #expect(lane.blocked == nil, "the lane goes on")
@@ -346,9 +346,9 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func transcriptionWaitsForAMissingSeqBeforeGoingPastIt() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 10)
-        for seq in 3...8 { try f.chunk(seq, at: Double(seq) * 10) }
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 10)
+        for seq in 3...8 { try await f.chunk(seq, at: Double(seq) * 10) }
         f.clock.advance(RecordingDayRuns.settleSeconds)
         await f.lane.drain()
         #expect(f.engine.calls == [files([0, 1])], "up to the gap; 3…8 wait for 2 though they fill a run")
@@ -357,16 +357,16 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         #expect(RecordingDayRuns.next(record, now: f.clock.now) == .wait(opened.addingTimeInterval(RecordingDayContract.gapWaitSeconds)))
 
         // Seq 2 comes: read with the chunks after it.
-        try f.chunk(2, at: 20)
-        try f.close(9, at: 90)
+        try await f.chunk(2, at: 20)
+        try await f.close(9, at: 90)
         await f.lane.drain()
         #expect(f.engine.calls == [files([0, 1]), files([2, 3, 4, 5, 6, 7]), files([8])])
 
         // Never coming: past the gap once it has been open two minutes.
         let g = Fixture()
         defer { g.cleanUp() }
-        try g.chunk(0, at: 0)
-        for seq in 2...7 { try g.chunk(seq, at: Double(seq) * 10) }
+        try await g.chunk(0, at: 0)
+        for seq in 2...7 { try await g.chunk(seq, at: Double(seq) * 10) }
         await g.lane.drain()
         #expect(g.engine.calls == [files([0])], "up to the gap at once")
         g.clock.advance(RecordingDayContract.gapWaitSeconds)
@@ -377,8 +377,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func aChunkWhoseAudioWentIsUntranscribedNotSilent() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.close(1, at: 10)
+        try await f.chunk(0, at: 0)
+        try await f.close(1, at: 10)
         await f.store.removeAudio(f.id, seqs: [0])
         await f.lane.drain()
         #expect(f.engine.calls.isEmpty)
@@ -389,10 +389,10 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         let f = Fixture()
         defer { f.cleanUp() }
         // The writer paused 0.6 s between chunks 0 and 1, and their run joined across it.
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 10.6)
-        try f.chunk(2, at: 20.6)
-        try f.close(3, at: 30.6)
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 10.6)
+        try await f.chunk(2, at: 20.6)
+        try await f.close(3, at: 30.6)
         // Chunk 0's last sentence went on 0.3 s into chunk 1's audio, which on the wall clock is still before chunk 1
         // began; chunk 2's stays inside it. All of them are on the hub.
         let spanning = [RecordingSentence(start: 1, end: 3, text: "Inside."), RecordingSentence(start: 8, end: 10.3, text: "Into chunk 1.")]
@@ -408,7 +408,7 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         }
         #expect(RecordingDayRuns.bleeding(try await f.record()).isEmpty)
         // The watch erased chunk 1's time: the wall clock alone misses chunk 0's last sentence.
-        try f.event { .erase($0, id: UUID(), from: anchor.addingTimeInterval(10.6), to: anchor.addingTimeInterval(20.6), seqs: []) }
+        try await f.event { .erase($0, id: UUID(), from: anchor.addingTimeInterval(10.6), to: anchor.addingTimeInterval(20.6), seqs: []) }
         let after = try await f.record()
         #expect(after.chunks[0]?.sentences == spanning && after.chunks[1]?.erased == true)
         #expect(RecordingDayRuns.bleeding(after) == [0])
@@ -510,8 +510,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func leavingTheFrontWithoutAGrantStopsARunWithoutCountingAndNothingStartsUntilItIsBack() async throws {
         let f = Fixture(gated: true)
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.close(1, at: 10)
+        try await f.chunk(0, at: 0)
+        try await f.close(1, at: 10)
         f.lane.changed(f.id)
         await until { f.gate.calls.count == 1 }
         // The system gives no background time: the run stops now.
@@ -539,8 +539,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
     @Test func aRunThatMayDownloadAModelIsCutShortInTheBackgroundAndGoesAgainWithout() async throws {
         let f = Fixture(gated: true)
         defer { f.cleanUp() }
-        try f.chunk(0, at: 0)
-        try f.close(1, at: 10)
+        try await f.chunk(0, at: 0)
+        try await f.close(1, at: 10)
         f.lane.changed(f.id)
         await until { f.gate.calls.count == 1 }
         f.app.inForeground = false
@@ -558,9 +558,9 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         defer { f.cleanUp() }
         f.app.inForeground = false
         f.app.givesGrants = false
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 30)
-        try f.close(2, at: 40)
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 30)
+        try await f.close(2, at: 40)
         let catchUp = Task { await f.lane.drain() }
         await until { f.gate.calls.count == 1 }
         #expect(f.gate.calls[0].downloads == false, "never a download inside the catch-up")
@@ -601,8 +601,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
                                            clipsIdle: { await clips.whenIdle() }, now: { f.clock.now }, appState: f.app,
                                            defaults: UserDefaults(suiteName: "day-lane-\(UUID().uuidString)")!,
                                            languageChanged: { _ in })
-        try f.chunk(0, at: 0)
-        try f.close(1, at: 10)
+        try await f.chunk(0, at: 0)
+        try await f.close(1, at: 10)
 
         let catchUp = Task { await lane.drain() }
         for _ in 0..<50 { await Task.yield() }
@@ -619,8 +619,8 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         let f = Fixture(gated: true)
         defer { f.cleanUp() }
         f.app.inForeground = false
-        try f.chunk(0, at: 0)
-        try f.close(1, at: 10)
+        try await f.chunk(0, at: 0)
+        try await f.close(1, at: 10)
         // A chunk arriving in the background (a WatchConnectivity wake) gets a grant of its own.
         f.lane.changed(f.id)
         await until { f.gate.calls.count == 1 }
@@ -637,9 +637,9 @@ private func files(_ seqs: [Int]) -> [String] { seqs.map(RecordingSegment.fileNa
         let f = Fixture()
         defer { f.cleanUp() }
         f.library.adoptDay(id: f.id, day: "2027-01-15", timeZone: "Asia/Shanghai", createdAt: anchor)
-        try f.chunk(0, at: 0)
-        try f.chunk(1, at: 10)
-        try f.close(2, at: 20)
+        try await f.chunk(0, at: 0)
+        try await f.chunk(1, at: 10)
+        try await f.close(2, at: 20)
         await f.lane.drain()
         #expect(f.engine.calls == [files([0, 1])])
         let kept = try await f.chunk(1).sentences

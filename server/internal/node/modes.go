@@ -338,9 +338,7 @@ func (n *Node) modesOf(id string) (mode, effort string) {
 			m = n.meta(p, st)
 		}
 	}
-	n.mu.Lock()
-	a := n.panes.Agent(id)
-	n.mu.Unlock()
+	a := n.panes.View().Agent(id)
 	if a.Agent == "claude" && a.PaneID != "" {
 		confirmed, at := n.switches().EffortSnapshot(id, a.PaneID)
 		if !at.IsZero() {
@@ -1160,9 +1158,7 @@ func (n *Node) terminalAwaitingInput(id string) bool {
 }
 
 func (d modesPaneDriver) AwaitingInput(pane string) bool {
-	d.n.mu.Lock()
-	id := d.n.panes.Session(pane)
-	d.n.mu.Unlock()
+	id := d.n.panes.View().Session(pane)
 	return id != "" && d.n.terminalAwaitingInput(id)
 }
 

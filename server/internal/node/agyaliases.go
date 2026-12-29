@@ -10,7 +10,7 @@ import (
 
 // An agy conversation is listed under one of two ids, and which one changes over its life (#14395). Pane remembrance,
 // eviction, and alias attachment live in server/internal/node/agentexec/agy/panebind/aliases.go; this file adapts
-// Node's locked agyShown and agyCleared maps.
+// Node's locked agyShown map and the pane book.
 
 // agyShown aliases panebind.ShownPane so Node.agyShown stays unchanged in node.go.
 type agyShown = panebind.ShownPane
@@ -29,8 +29,8 @@ func (n *Node) rememberAgyPanes(panes map[string]string, now time.Time) map[stri
 	defer n.mu.Unlock()
 	var earlier map[string][]string
 	n.agyShown, earlier = panebind.RememberPanes(n.agyShown, panes, now, panebind.DefaultShownLimit, func(id, conversation string) bool {
-		for pane, set := range n.agyCleared {
-			if set[conversation] && otherSession(host.Agent{Agent: agyAgent, PaneID: pane}) == id {
+		for pane := range n.panes.View().AgyClearedIn(conversation) {
+			if otherSession(host.Agent{Agent: agyAgent, PaneID: pane}) == id {
 				return true
 			}
 		}

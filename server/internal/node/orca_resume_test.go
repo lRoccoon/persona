@@ -50,9 +50,7 @@ func orcaCodexNode(t *testing.T, launcher string) (*Node, *orcarttest.Fake, *fak
 	// (notRunningRefusal); the node has no record of opening it, so the resume opens a new terminal (keptPane).
 	o.SetTerminals(orcarttest.Terminal("term_old", "tabOld", "leafOld", "wt-proj", cwd, "refs/heads/main", "zsh", ""))
 	n.state.put(startThread, sessionState{Launcher: launcher, Cwd: cwd, Pane: "orca:tabOld:leafOld", StartedAt: time.Now().Add(-time.Hour)})
-	n.mu.Lock()
-	seedLastPanesLocked(n, map[string]string{startThread: "orca:tabOld:leafOld"})
-	n.mu.Unlock()
+	seedLastPanes(n, map[string]string{startThread: "orca:tabOld:leafOld"})
 	return n, o, procs, cwd
 }
 

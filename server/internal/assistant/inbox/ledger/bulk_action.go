@@ -146,7 +146,7 @@ func (b *Book) BulkApply(ctx context.Context, p BulkParams) BulkResult {
 	if p.filter != nil {
 		targets = nil
 		for _, it := range b.items {
-			if p.extVis && !b.VisibilityAllowedLocked(it, p.visCfg, p.allowed) {
+			if p.extVis && !b.visibilityAllowedLocked(it, p.visCfg, p.allowed) {
 				continue
 			}
 			if b.matchesBulkFilterLocked(it, p.filter) {

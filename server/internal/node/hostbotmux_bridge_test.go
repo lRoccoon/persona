@@ -411,18 +411,16 @@ func TestHostRemovalDuringAListBuild(t *testing.T) {
 				held = map[string]bool{sidA: true}
 				n.hosts.Set(stub)
 				n.eng.botmux = nil
-				n.mu.Lock()
-				seedLiveAgentsLocked(n, map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)})
-				setAgentsListMarkerLocked(n, sidA, true)
-				n.mu.Unlock()
+				seedLiveAgents(n, map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)})
+				setAgentsListMarker(n, sidA, true)
 				started, done := make(chan struct{}), make(chan struct{})
 				go func() { close(started); n.sessionList(t.Context(), false); close(done) }()
 				<-started
 				remove(n)
 				<-done
 			}
-			if !held[sidA] || n.panes.OnAgentsList(sidA) {
-				t.Fatalf("the map a build held was edited (%v), or the row stayed listed (%v)", held, n.panes.OnAgentsList(sidA))
+			if !held[sidA] || n.panes.View().OnAgentsList(sidA) {
+				t.Fatalf("the map a build held was edited (%v), or the row stayed listed (%v)", held, n.panes.View().OnAgentsList(sidA))
 			}
 		})
 	}

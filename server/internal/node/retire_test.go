@@ -97,7 +97,7 @@ func TestHerdrRetireAgy(t *testing.T) {
 	idOf := func(pane string) string {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		for id, a := range n.panes.Agents() {
+		for id, a := range n.panes.View().Agents() {
 			if a.PaneID == pane {
 				return id
 			}
@@ -233,11 +233,11 @@ func TestRetireUsesSessionHostWithRuntimeDefault(t *testing.T) {
 					n.eng.name, n.eng.set = proto.LegacyEngine(choice), &choice
 					cwd := mkdir(t, filepath.Join(home, "proj"))
 					writeTranscript(t, home, cwd, sidA, time.Now(), `{"type":"assistant","message":{"role":"assistant","content":"done"},"uuid":"a1"}`)
-					seedLiveAgentLocked(n, sidA, host.Agent{Agent: "claude", PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", AgentStatus: proto.StatusDone})
+					seedLiveAgent(n, sidA, host.Agent{Agent: "claude", PaneID: "w1:p1", TabID: "w1:t1", WorkspaceID: "w1", AgentStatus: proto.StatusDone})
 					n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "cc", Cwd: cwd})
 					n.runtimes = newRuntimeRegistry()
 					n.runtimes.known[sidB] = knownSession{runtime: proto.EnginePaseo, label: "Paseo", at: time.Now()}
-					seedLiveAgentLocked(n, sidB, host.Agent{Agent: "claude", PaneID: "w1:p9", AgentStatus: proto.StatusDone})
+					seedLiveAgent(n, sidB, host.Agent{Agent: "claude", PaneID: "w1:p9", AgentStatus: proto.StatusDone})
 					n.state.put(sidB, sessionState{Pane: "w1:p9"}) // stale terminal state cannot override runtime ownership
 					if !closeTerminal {
 						quitsOn(f, "w1:p1", sidA, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, sidA))

@@ -81,10 +81,9 @@ func (e Entry) Inferred() bool    { return e.record.Observation }
 func (e Entry) IsStanding() bool  { return e.record.Standing }
 
 // AtSource attaches the authenticated source and the page-level trust decision.
+// Internal source coordinates stay in SourceRef/SourceRefs: they are provenance
+// for the UI and authorization, never text shown to the model or the user.
 func (e Entry) AtSource(source string, tagged, sceneMatched bool) Entry {
-	if e.record.Observation {
-		e.record.Text = inferencePrefix(e.record.SourceRefs) + e.record.Text
-	}
 	e.source, e.sceneMatched = source, sceneMatched && tagged
 	if !tagged {
 		e.record.OriginSpace = UnknownTrack

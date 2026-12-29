@@ -173,7 +173,7 @@ func (b *Book) SettleRound() {
 // roundHolds is holds for a write of the running round, whose new plugin items wait in its batch. Under b.mu.
 func (b *Book) roundHolds(w *Write) bool {
 	if r := b.batch; r != nil && r.items[w.it.ID] == w.it {
-		return b.MarkOf(w.it.ID) == w.gen && bytes.Equal(record.StateOf(w.it), w.applied)
+		return b.markOf(w.it.ID) == w.gen && bytes.Equal(record.StateOf(w.it), w.applied)
 	}
 	return b.Holds(w)
 }

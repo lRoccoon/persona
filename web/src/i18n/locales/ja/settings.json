@@ -250,5 +250,7 @@
   "cursor_default_permission_mode_hint": "権限モードを明示せずに新しい Cursor セッションを開始するときに適用されます。既存セッションは再開時に元のモードを維持します。",
   "cursor_default_permission_mode_saved": "Cursor のデフォルト権限モードを保存しました",
   "more_settings": "その他の設定",
-  "more_settings_hint_other": "ほかに {count} 個のカテゴリ"
+  "more_settings_hint_other": "ほかに {count} 個のカテゴリ",
+  "launcher_not_found": "「{name}」というプロバイダーが見つかりません。まだ設定されていないか、削除された可能性があります。",
+  "launcher_claude_not_found": "お使いのコンピューターに Claude Code がまだインストール・設定されていません。代わりに API キーでモデルプロバイダーを追加できます。"
 }

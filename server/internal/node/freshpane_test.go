@@ -43,7 +43,7 @@ func TestAJustStartedClaudeIsNotTakenForAnOlderSession(t *testing.T) {
 		}
 	}
 	paneOf := func(id string) string {
-		if a, ok := n.panes.AgentOK(id); ok {
+		if a, ok := n.panes.View().AgentOK(id); ok {
 			return a.PaneID
 		}
 		return ""
@@ -54,8 +54,8 @@ func TestAJustStartedClaudeIsNotTakenForAnOlderSession(t *testing.T) {
 	if p := paneOf(older); p != "" {
 		t.Fatalf("the just started claude in %s was taken for the older session", p)
 	}
-	if n.panes.AgentCount() != 0 {
-		t.Fatalf("listed %v before its claude said what it runs", n.panes.AgentsSnapshot())
+	if n.panes.View().AgentCount() != 0 {
+		t.Fatalf("listed %v before its claude said what it runs", n.panes.View().AgentsSnapshot())
 	}
 
 	// Its claude writes the file: the next refresh sees it (not panePIDRetry later).
@@ -103,8 +103,8 @@ func TestPanesThereWhenNodeStartsAreGuessedAtOnce(t *testing.T) {
 	n.hosts, n.panePIDs = herdrHosts(h), map[string]panePID{}
 	writeTranscript(t, home, cwd, older, time.Now().Add(-time.Minute), `{"type":"user","sessionId":"`+older+`"}`)
 	n.setAgents([]host.Agent{{Agent: "claude", PaneID: "w:p1", Cwd: cwd}})
-	if a, ok := n.panes.AgentOK(older); !ok || a.PaneID != "w:p1" {
-		t.Fatalf("a pane there at start was not guessed: %v", n.panes.AgentsSnapshot())
+	if a, ok := n.panes.View().AgentOK(older); !ok || a.PaneID != "w:p1" {
+		t.Fatalf("a pane there at start was not guessed: %v", n.panes.View().AgentsSnapshot())
 	}
 	if n.freshPane("w:p1") {
 		t.Fatal("a pane there at start counts as fresh")

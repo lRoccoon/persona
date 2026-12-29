@@ -4,13 +4,13 @@ package assistant
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/kbtools/kbtoolstest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -58,15 +58,9 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 	write := platformtest.ArchiveWriter(archive)
 
 	const query = "synthesis"
-	const project = "projects/other-project/agent-notes.md"
-	const topic = "topics/release-practices/agent-notes.md"
 	find := func(t *testing.T, args map[string]string) proto.ToolResult {
 		return call(t, "mac", "worker", assistantwire.KBAgentSearch, args)
 	}
-	read := func(t *testing.T, path string) proto.ToolResult {
-		return call(t, "mac", "worker", assistantwire.KBAgentRead, map[string]string{"path": path})
-	}
-
 	kbtoolstest.AssertWorkerTools(t, platformtest.ToolNames(t, ctx, s.NodeRequest, "mac", "worker", false), agentKnowledgeToolNames)
 
 	t.Run("disabled memory preserves tool discovery and arguments", func(t *testing.T) {
@@ -82,39 +76,12 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 		platformtest.AssertToolText(t, find(t, map[string]string{"query": query, "extra": "ignored"}), `{"paths":[],"truncated":false}`)
 	})
 	t.Run("publish, search, read and revoke", func(t *testing.T) {
-		write(t, project, "# Project synthesis\n- Timeline: shipped a bounded rollout.")
-		write(t, topic, "# Topic synthesis\n- Use a dry run before a rollout.")
-		platformtest.AssertToolText(t, find(t, map[string]string{"query": "SYNTHESIS"}), `{"paths":["`+project+`","`+topic+`"],"truncated":false}`)
-		platformtest.AssertToolText(t, find(t, map[string]string{"query": query, "scope": "topics"}), `{"paths":["`+topic+`"],"truncated":false}`)
-		platformtest.AssertToolText(t, read(t, project), "# Project synthesis\n- Timeline: shipped a bounded rollout.")
-		platformtest.AssertToolText(t, read(t, topic), "# Topic synthesis\n- Use a dry run before a rollout.")
-
-		for _, caller := range [][2]string{{"mac", ""}, {"mac", "unlinked"}, {"mac", "worker-guest"}} {
-			machine, session := caller[0], caller[1]
-			for _, tool := range platformtest.ToolNames(t, ctx, s.NodeRequest, machine, session, false) {
-				if slices.Contains(agentKnowledgeToolNames, tool) {
-					t.Errorf("%v discovered %s", caller, tool)
-				}
-			}
-			if !call(t, machine, session, assistantwire.KBAgentRead, map[string]string{"path": project}).IsError ||
-				!call(t, machine, session, assistantwire.KBAgentSearch, map[string]string{"query": query}).IsError {
-				t.Errorf("%v used a private knowledge tool", caller)
-			}
-		}
-		setSettings(t, s, func(v *Settings) { v.AgentBackgroundSearch = new(true) })
 		defer setSettings(t, s, func(v *Settings) { v.AgentBackgroundSearch = nil })
-		if !call(t, "mac", "unlinked", assistantwire.KBAgentSearch, map[string]string{"query": query}).IsError {
-			t.Fatal("background search accepted an unlinked agent")
-		}
-		// A computer carrying legacy work metadata gets the same agent knowledge tools as a personal computer.
-		for _, name := range agentKnowledgeToolNames {
-			if !slices.Contains(platformtest.ToolNames(t, ctx, s.NodeRequest, "work", "worker", false), name) {
-				t.Errorf("legacy work computer did not discover %s", name)
-			}
-		}
-		platformtest.AssertToolText(t, call(t, "work", "worker", assistantwire.KBAgentRead, map[string]string{"path": project}), "# Project synthesis\n- Timeline: shipped a bounded rollout.")
-		platformtest.AssertToolText(t, call(t, "work", "worker", assistantwire.KBAgentSearch, map[string]string{"query": query, "scope": "topics"}), `{"paths":["`+topic+`"],"truncated":false}`)
-
+		kbtoolstest.CheckPublishedNotes(t, archive, agentKnowledgeToolNames, func() {
+			setSettings(t, s, func(v *Settings) { v.AgentBackgroundSearch = new(true) })
+		}, func(machine, session string) []string {
+			return platformtest.ToolNames(t, ctx, s.NodeRequest, machine, session, false)
+		}, call)
 	})
 	t.Run("worker ownership", func(t *testing.T) {
 		old := s.ext
@@ -125,38 +92,68 @@ func TestDispatchedAgentKnowledge(t *testing.T) {
 		if got := resultText(find(t, map[string]string{"query": query, "scope": "memory"})); strings.Contains(got, "synthesis") {
 			t.Fatal(got)
 		}
-		setSettings(t, s, func(v *Settings) { v.MachineID = "mac"; v.AgentMemorySearch = new(true) })
+		setSettings(t, s, func(v *Settings) { v.MachineID = "mac"; v.AgentMemorySearch = new(true); v.Main = "main" })
 		write(t, "projects/example/meta.json", `{"slug":"example"}`)
-		s.noteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: "mac", SessionID: task.Origin}})
-		for _, tc := range []struct {
-			origin, space, project        string
-			visitor, guest, closed, allow bool
-		}{
-			{}, {origin: OriginInbox}, {origin: OriginMeeting}, {origin: OriginLarkAgent}, {origin: OriginExtension},
-			{origin: OriginUser, visitor: true}, {origin: OriginUser, guest: true}, {origin: OriginUser, space: "other"}, {origin: OriginUser, project: "example", allow: true}, {origin: OriginUser, allow: true}, {origin: OriginUser, closed: true},
-		} {
+		env := todoEventEnv{todoEnv: &todoEnv{t: t, s: s, f: hub}}
+		env.leaders(task.Origin, "scoped", "worker-guest")
+		reader.CheckBoundOpenings(t, archive, s.knowledge, func(tc kbtoolstest.OpeningCase) *memoryapp.Dispatch {
 			s.origins.mu.Lock()
-			s.origins.m["worker"] = &convOrigin{Visitor: tc.guest, MachineID: "mac", Origin: OriginUser}
-			s.origins.m[task.Origin] = &convOrigin{Origin: tc.origin, MachineID: "mac", Visitor: tc.visitor}
+			s.origins.m[tc.Source] = &convOrigin{Origin: tc.Kind, MachineID: "mac", Visitor: tc.Visitor}
 			s.origins.mu.Unlock()
-			devs.setSessions("mac", []proto.Session{{SessionID: "worker", Space: tc.space, Cwd: "/code"}, {SessionID: task.Origin, Assistant: true, Cwd: "/assistant"}})
+			s.noteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: "mac", SessionID: tc.Source, Space: tc.Space}})
+			if space, known := s.conversationSpace(ctx, tc.Source); !known || space != tc.Space {
+				t.Fatalf("unexpected source space %q known=%t", space, known)
+			}
 			s.todos.mu.Lock()
-			s.todos.todos[task.ID].Project = tc.project
-			if tc.closed {
+			td := s.todos.todos[task.ID]
+			td.Origin, td.Project, td.InboxItem = tc.Source, tc.Project, tc.Inbox
+			s.todos.mu.Unlock()
+			c := ctx
+			if tc.Outward {
+				c = withOutwardReader(c)
+			}
+			bind := func(slug string) {
+				s.directions.mu.Lock()
+				defer s.directions.mu.Unlock()
+				if !s.directionsLocked(ctx) {
+					t.Fatal("directions unreadable")
+				}
+				s.directions.m[tc.Source] = &direction{Project: slug, By: directionByUser, MachineID: "mac"}
+			}
+			if tc.Bound != "" {
+				bind(tc.Bound)
+			}
+			setSettings(t, s, func(v *Settings) {
+				v.MemoryApplicability, v.MemoryHandoffStanding = new(tc.Bound != ""), new(tc.Bound != "")
+			})
+			plan := PlanTask{Cwd: "/unmatched", Title: query, Prompt: "Never disclose API keys or passwords.", TodoID: task.ID, Project: tc.TaskProject, Origin: tc.Explicit}
+			d := s.handOffMemory(c, plan, "mac").dispatch
+			if tc.Change == "direction" {
+				bind("other")
+			}
+			s.todos.mu.Lock()
+			td.Origin, td.Project = tc.AfterPreparation()
+			s.todos.mu.Unlock()
+			return d
+		})
+		kbtoolstest.CheckWorkerAccess(t, func(tc kbtoolstest.WorkerAccess) (string, string) {
+			s.origins.mu.Lock()
+			s.origins.m["worker"] = &convOrigin{Visitor: tc.Guest, MachineID: "mac", Origin: OriginUser}
+			s.origins.m[task.Origin] = &convOrigin{Origin: tc.Origin, MachineID: "mac", Visitor: tc.Visitor}
+			s.origins.mu.Unlock()
+			devs.setSessions("mac", []proto.Session{{SessionID: "worker", Space: tc.Space, Cwd: "/code"}, {SessionID: task.Origin, Assistant: true, Cwd: "/assistant"}})
+			s.todos.mu.Lock()
+			s.todos.todos[task.ID].Project = tc.Project
+			if tc.Closed {
 				s.todos.todos[task.ID].DoneAt = new(time.Now())
 			}
 			s.todos.mu.Unlock()
-			if tc.allow {
-				opening := s.renderMemoryEntries(ctx, s.handOffMemory(ctx, PlanTask{OwnerStarted: true, Title: query, Origin: task.Origin, TodoID: task.ID, Project: tc.project}, "mac"))
-				if !strings.Contains(opening, "Shared synthesis") || strings.Contains(opening, "Private synthesis") {
-					t.Fatal("unexpected opening", opening)
-				}
+			var opening string
+			if tc.Allow {
+				opening = memoryapp.RenderEntries(s.handOffMemory(ctx, PlanTask{OwnerStarted: true, Title: query, Origin: task.Origin, TodoID: task.ID, Project: tc.Project}, "mac").Entries, answerLanguage(s.hello(ctx).Locale))
 			}
-			got := resultText(call(t, "mac", "worker", assistantwire.KBAgentSearch, map[string]string{"scope": "memory", "query": query}))
-			if strings.Contains(got, "memory_status") != tc.allow || strings.Contains(got, "Shared synthesis") != tc.allow || strings.Contains(got, "Private synthesis") {
-				t.Fatalf("source %+v: %s", tc, got)
-			}
-		}
+			return opening, resultText(find(t, map[string]string{"scope": "memory", "query": query}))
+		})
 	})
 }
 

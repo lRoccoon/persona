@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/node/localext/pluginlease"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -37,7 +38,8 @@ func (r *pluginRun) stopProgram() {
 	})
 }
 
-// reapExpired starts first-owner process shutdown off the caller's goroutine.
+// reapExpired starts first-owner process shutdown off the caller's goroutine; the notice is bound to r and
+// serialized with replacement by the lifecycle lock.
 func (ph *pluginHost) reapExpired(due []*pluginRun) {
 	for _, r := range due {
 		if ph.logf != nil {
@@ -45,7 +47,11 @@ func (ph *pluginHost) reapExpired(due []*pluginRun) {
 		}
 		go func(r *pluginRun) {
 			r.stopProgram()
-			ph.send("plugin.node.state", proto.PluginNodeState{ID: r.spec.ID, Version: r.spec.Version, Revision: r.spec.Revision, State: pluginLeaseExpired})
+			pluginlease.Notice(&ph.lifecycle, func() (func(string, any), bool) {
+				ph.mu.Lock()
+				defer ph.mu.Unlock()
+				return ph.notify, pluginlease.Current(ph.running[r.spec.ID.String()], r, r.expired)
+			}, "plugin.node.state", proto.PluginNodeState{ID: r.spec.ID, Version: r.spec.Version, Revision: r.spec.Revision, State: pluginLeaseExpired})
 		}(r)
 	}
 }
@@ -232,15 +238,6 @@ func (ph *pluginHost) hubCall(ctx context.Context, r *pluginRun, p proto.PluginN
 		return nil, err
 	}
 	return out, nil
-}
-
-func (ph *pluginHost) send(event string, params any) {
-	ph.mu.Lock()
-	notify := ph.notify
-	ph.mu.Unlock()
-	if notify != nil {
-		notify(event, params)
-	}
 }
 
 func (ph *pluginHost) stop(id string) {

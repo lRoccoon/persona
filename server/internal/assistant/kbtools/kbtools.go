@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
 	memorypurge "github.com/nwverse/persona/server/internal/assistant/memorycontrols/purge"
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -31,6 +32,15 @@ import (
 var kbSearchBudget = kb.ForegroundSearchBudget
 
 // ---- kb_* (prompts/mcp/kb) ----
+
+// CanReadProjectWorkspaces limits shared publications to verified owner calls in the main space.
+func CanReadProjectWorkspaces(ctx context.Context) bool {
+	personal, _ := ctx.Value(memoryPersonalKey{}).(bool)
+	caller := kbrel.CallerFromContext(ctx)
+	_, scoped := ScopeOf(ctx)
+	return personal && !scoped && !requestrole.NotOwner(ctx) && !requestrole.Outward(ctx) && !meetingtools.IsRoomScope(ctx) &&
+		caller != nil && caller.Known && !caller.Guest && (caller.Space == "" || caller.Space == "main")
+}
 
 // Tool runs the kb tool name (kb_search, kb_list, kb_get or kb_update) with args, and is what the model reads of it.
 func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage) (string, error) {
@@ -77,7 +87,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			if reader, ok := c.memorySource.(memorySearchReader); ok && reader.PrimaryMemoryConfigured() {
 				var hits []assistantwire.KBSemanticMatch
 				if match == nil {
-					hits = c.searchRecall(ctx, e, a.Query, a.Kind, messages, limit)
+					hits = c.searchRecall(ctx, e, a.Query, a.Kind, messages)
 				}
 				return c.formatSearchToolOutput(ctx, evidence, a.Query, "", 0, 0, nil, false, false, false, false, kbwire.SearchStopComplete, kbwire.SearchCauseNone, hits...)
 			}
@@ -143,7 +153,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		var semantic []assistantwire.KBSemanticMatch
 		// Semantic results have no authoritative entry metadata to filter.
 		if match == nil && (skipPath == nil || scoped && guestPartition(ctx) != "" && !meetingtools.IsRoomScope(ctx)) {
-			semantic = c.searchRecall(ctx, e, a.Query, a.Kind, messages, limit)
+			semantic = c.searchRecall(ctx, e, a.Query, a.Kind, messages)
 		}
 		return c.formatSearchToolOutput(ctx, evidence, a.Query, out, total, hitCount, ids, truncated, aliasExpanded, partial,
 			kb.SearchIndexed && e.Store.SearchIndexReadyCached(), stopReason, stopCause, semantic...)
@@ -300,9 +310,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		allowEntity := meetingtools.KBEntityAllow(ctx, e, a.Kind, outward, knowledge.DocSensitive)
 		keyPeople, selfPeople := relationGetPeople(ctx, e, a.Kind, a.ID, outward, allowEntity)
 		var workspaces knowledge.WorkspaceProvider
-		personal, _ := ctx.Value(memoryPersonalKey{}).(bool)
-		if caller := kbrel.CallerFromContext(ctx); personal && !outward && !requestrole.NotOwner(ctx) &&
-			caller != nil && caller.Known && !caller.Guest && (caller.Space == "" || caller.Space == "main") {
+		if !outward && CanReadProjectWorkspaces(ctx) {
 			workspaces, _ = c.memorySource.(knowledge.WorkspaceProvider)
 		}
 		return knowledge.RenderKBGetTool(
@@ -374,6 +382,38 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 				retireReport += "\nMarked sensitive categories: " + strings.Join(a.SensitiveCategories, ", ") + "."
 			}
 			return retireReport, nil
+		}
+		if a.RepublishSummary {
+			if a.NotOwner || !canRetainSummary(ctx) {
+				return "", kb.ErrNotOwner
+			}
+			if err := validateRepublishOnly(args); err != nil {
+				return "", err
+			}
+			slug := a.ID
+			if p := e.FindProject(a.ID); p != nil {
+				slug = p.Slug
+			}
+			text := e.Store.Summary(kb.KindProject, slug)
+			if text != "" && (kb.PrivateProfileLine(text) || outboundtext.PrivacySignal(text)) {
+				return "", errors.New("summary not shared: privacy scan blocked the current summary")
+			}
+			id, err := e.ApplyUserWithRetain(a.Kind, a.ID, a.UserUpdate)
+			if err != nil {
+				return "", err
+			}
+			switch {
+			case strings.HasSuffix(id, ":"+string(kb.SummaryRepublished)):
+				return "Published the current summary receipt for " + slug + ".", nil
+			case strings.HasSuffix(id, ":"+string(kb.SummaryRepublishExisting)):
+				return "The current summary receipt for " + slug + " was already published.", nil
+			case strings.HasSuffix(id, ":"+string(kb.SummaryRepublishEmpty)):
+				return "No summary text to publish for " + slug + ".", nil
+			case strings.HasSuffix(id, ":"+string(kb.SummaryRepublishDisabled)):
+				return "Source event recording is disabled; nothing was published for " + slug + ".", nil
+			default:
+				return "Summary receipt request for " + slug + " returned no publish status: " + id, nil
+			}
 		}
 		ignored := kb.UserUnsupported(a.Kind, a.UserUpdate)
 		var undo *kb.UserUpdate
@@ -496,6 +536,23 @@ func (c *Component) formatSearchToolOutput(ctx context.Context, evidence *kbwire
 
 // kbUpdateHasOtherFields reports whether the kb_update payload carries any field besides kind, id and
 // retire_memory, so a retire-only call does not also run the empty entity update.
+// validateRepublishOnly keeps republish_summary a receipt-only action: it must not be combined with an edit, a
+// rewrite request or any other update field, which would lock or rewrite the summary.
+func validateRepublishOnly(args json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return nil // the strict decoder reports the malformed payload
+	}
+	for key := range fields {
+		switch key {
+		case "kind", "id", "republish_summary":
+		default:
+			return errors.New("republish_summary cannot be combined with other fields")
+		}
+	}
+	return nil
+}
+
 func kbUpdateHasOtherFields(args json.RawMessage) bool {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(args, &fields) != nil {

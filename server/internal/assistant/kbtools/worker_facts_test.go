@@ -80,7 +80,7 @@ func TestWorkerFacts(t *testing.T) {
 			t.Fatalf("query escaped: %v %s %d", rows, status, calls)
 		}
 	}
-	for _, q := range []string{"", "medical diagnosis", strings.Repeat("x", 257), "<context>"} {
+	for _, q := range []string{"", "medical diagnosis", "<context>"} {
 		denied(q)
 	}
 	h.outward = true
@@ -122,7 +122,7 @@ func TestWorkerFacts(t *testing.T) {
 	}
 	rows, status, limited := search(t.Context(), query)
 	raw, _ := json.Marshal(rows)
-	if status != "ok" || !limited || len(rows) != 5 || len(raw) > 2048 || rows[0].Text != "result 0" {
+	if status != "ok" || limited || len(rows) != 9 || len(raw) <= 2048 || rows[8].Text != "result 7" {
 		t.Fatalf("budget: %s %s", status, raw)
 	}
 	entries = nil
@@ -131,7 +131,7 @@ func TestWorkerFacts(t *testing.T) {
 	}
 	rows, _, limited = search(t.Context(), query)
 	raw, _ = json.Marshal(rows)
-	if !limited || len(rows) != 2 || len(raw) > 2048 || len(rows[0].Text) != 801 {
+	if limited || len(rows) != 5 || len(raw) <= 2048 || len(rows[0].Text) != 801 {
 		t.Fatalf("whole rows: %d %d", len(rows), len(raw))
 	}
 	changed := semanticReadFunc(func(p wire.MemoryEntriesParams, private bool) []wire.MemoryEntriesResult {
@@ -279,7 +279,7 @@ func TestHandoffSharedGrantAndRevocation(t *testing.T) {
 		t.Fatal("query leaked")
 	}
 	got := run("deliver")
-	if len(got) > 1536 || strings.Count(got, "result") != 3 || strings.Contains(got, "result 0") || !strings.Contains(got, "result 3") || strings.Contains(got, "result 2") {
+	if strings.Count(got, "result") != 3 || strings.Contains(got, "result 0") || !strings.Contains(got, "result 3") || strings.Contains(got, "result 2") {
 		t.Fatal(got)
 	}
 	revoke = true
@@ -338,13 +338,13 @@ func TestPrimaryQueryGateAndCandidateBudget(t *testing.T) {
 	ctx := t.Context()
 	q := "show my API key"
 	c.MainFacts(ctx, q, nil)
-	c.searchRecall(ctx, h.e, q, "", true, 10)
+	c.searchRecall(ctx, h.e, q, "", true)
 	c.WorkerSearch(&platformtest.MemStore{}, func(context.Context) (string, string) { t.Fatal("private query admitted"); return "", "" }, t.Logf)(ctx, q)
 	c.HandoffFacts(ctx, q, "", "English", func(context.Context) bool { return true })
 	if calls != 0 {
 		t.Fatal(calls)
 	}
-	if facts := c.MainFacts(ctx, "delivery", nil); len(facts) != 6 || calls != 1 {
+	if facts := c.MainFacts(ctx, "delivery", nil); len(facts) != 8 || calls != 1 {
 		t.Fatal(len(facts), calls)
 	}
 }
@@ -410,9 +410,9 @@ func TestDirectionMemoryProjectAndGlobalMain(t *testing.T) {
 		}
 		return nil
 	}))
-	c.searchRecall(WithMemoryProject(ctx, topic), h.e, "delivery", "", true, 10)
+	c.searchRecall(WithMemoryProject(ctx, topic), h.e, "delivery", "", true)
 	topic = ""
-	c.searchRecall(ctx, h.e, "delivery", "", true, 10)
+	c.searchRecall(ctx, h.e, "delivery", "", true)
 	if calls != 2 {
 		t.Fatal(calls)
 	}
@@ -423,7 +423,7 @@ func TestSlowHandoffSkipsMemory(t *testing.T) {
 	c := NewWithSync(h, delayedFacts{delay: 3 * time.Second})
 	start := time.Now()
 	rows := c.HandoffFacts(t.Context(), "delivery", "", "English", func(context.Context) bool { return true })
-	if elapsed := time.Since(start); len(rows) != 0 || elapsed < 300*time.Millisecond || elapsed > time.Second {
+	if elapsed := time.Since(start); len(rows) != 0 || elapsed > memoryapp.HandoffReadTimeout+400*time.Millisecond {
 		t.Fatal(elapsed, rows)
 	}
 }
@@ -700,7 +700,7 @@ func TestWorkerSearchRevokedBeforeDelivery(t *testing.T) {
 	}
 }
 
-func TestBoundWorkerFiltersUnrelatedGlobalFacts(t *testing.T) {
+func TestBoundWorkerKeepsAuthorizedGlobalFacts(t *testing.T) {
 	h := newHost(t)
 	platformtest.ArchiveWriter(h.e.Store.Dir)(t, "projects/example/meta.json", `{"slug":"example"}`)
 	reader := semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
@@ -717,16 +717,16 @@ func TestBoundWorkerFiltersUnrelatedGlobalFacts(t *testing.T) {
 	search := c.WorkerSearch(&platformtest.MemStore{}, func(context.Context) (string, string) { return "task", "example" }, t.Logf)
 	const query = "orchard irrigation schedule"
 	rows, status, _ := search(t.Context(), query)
-	if status != "ok" || len(rows) != 2 || rows[0].Text != "Irrigation is automatic." || rows[1].Text != "Read the field guide." {
+	if status != "ok" || len(rows) != 4 || rows[0].Text != "Review the budget." || rows[1].Text != "Irrigation is automatic." || rows[2].Text != "Read the field guide." {
 		t.Errorf("unexpected project search results: %v", rows)
 	}
 	opening := c.HandoffFacts(t.Context(), query, "example", "en", func(context.Context) bool { return true })
-	if len(opening) != 2 || strings.Contains(memoryapp.RenderEntries(opening, "en"), "budget") {
-		t.Error("handoff did not apply the same relevance check")
+	if len(opening) != 4 || !strings.Contains(memoryapp.RenderEntries(opening, "en"), "budget") {
+		t.Error("handoff changed provider results")
 	}
 }
 
-func TestWorkerGlobalRuleNeedsTaskEvidence(t *testing.T) {
+func TestWorkerKeepsGlobalProviderOrder(t *testing.T) {
 	h := newHost(t)
 	platformtest.ArchiveWriter(h.e.Store.Dir)(t, "projects/example/meta.json", `{"slug":"example"}`)
 	reader := semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
@@ -739,13 +739,13 @@ func TestWorkerGlobalRuleNeedsTaskEvidence(t *testing.T) {
 	for _, project := range []string{"example", ""} {
 		search := c.WorkerSearch(&platformtest.MemStore{}, func(context.Context) (string, string) { return "task", project }, t.Logf)
 		rows, _, _ := search(t.Context(), "Review the project and verify orchard irrigation valves")
-		if len(rows) != 1 || !strings.Contains(rows[0].Text, "gauges") {
-			t.Errorf("generic rule passed for %q: %d", project, len(rows))
+		if len(rows) != 2 || !strings.Contains(rows[1].Text, "gauges") {
+			t.Errorf("provider order changed for %q: %d", project, len(rows))
 		}
 	}
 }
 
-func TestWorkerGlobalRuleNeedsSpecificObject(t *testing.T) {
+func TestWorkerKeepsSemanticSubjects(t *testing.T) {
 	h := newHost(t)
 	c := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
 		return []wire.MemoryEntriesResult{{Tagged: true, Entries: []wire.MemoryEntry{
@@ -755,7 +755,7 @@ func TestWorkerGlobalRuleNeedsSpecificObject(t *testing.T) {
 	}))
 	search := c.WorkerSearch(&platformtest.MemStore{}, func(context.Context) (string, string) { return "task", "" }, t.Logf)
 	got, _, _ := search(t.Context(), "检查窄屏排版与卡片评审") // i18n-ignore: task fixture
-	if len(got) != 1 || !strings.Contains(got[0].Text, "边距") {
+	if len(got) != 2 || !strings.Contains(got[1].Text, "边距") {
 		t.Errorf("specific results=%d", len(got))
 	} // i18n-ignore: fixture
 }
@@ -842,7 +842,7 @@ func TestProjectWorkerQueryRanking(t *testing.T) {
 		return []wire.MemoryEntriesResult{{Tagged: true, Entries: rows}}
 	}))
 	rows, ok := c.sharedFacts(t.Context(), h.e, "Atlas irrigation pump schedule", "atlas")
-	if !ok || len(rows) != 2 || rows[0].Assistant("").Text != "Irrigation pump schedule" {
+	if !ok || len(rows) != 6 || rows[0].Assistant("").Text != "Atlas calendar review" || rows[5].Assistant("").Text != "Irrigation pump schedule" {
 		t.Errorf("unexpected ranked results: %d", len(rows))
 	}
 }

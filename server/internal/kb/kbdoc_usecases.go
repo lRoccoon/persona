@@ -209,6 +209,9 @@ func (k *KBDoc) commitDomain(ctx context.Context, in commitInput) (receipt kbdoc
 			if storedDigest != digest {
 				return kbdoc.CommitReceipt{}, kbdocConflict("idempotency_key", "idempotency key was already used with a different commit")
 			}
+			if exists && kbdocToken(existing) == stored.Revision {
+				return stored, st.publishPrivateSummary(KindRecording, rid)
+			}
 			return stored, nil
 		}
 	}
@@ -349,7 +352,7 @@ func (k *KBDoc) commitDomain(ctx context.Context, in commitInput) (receipt kbdoc
 		} else {
 			numberKBDocCommit(core, existing, haveSegments && core == existing)
 		}
-		if err := st.commitRecording(core, segs); err != nil {
+		if err := st.saveRecording(core, segs); err != nil {
 			return kbdoc.CommitReceipt{}, mapKBDocCommitError(err)
 		}
 	}
@@ -550,7 +553,7 @@ func (k *KBDoc) commitDomain(ctx context.Context, in commitInput) (receipt kbdoc
 		k.e.meetingChanged(rid, []string{PartSpeakers})
 		st.notify(KindRecording, rid, "summary")
 	}
-	return receipt, nil
+	return receipt, st.publishPrivateSummary(KindRecording, rid)
 }
 
 // writeRecapText writes recap.md, the words of a recap that search finds, from recap.json's content; none for one

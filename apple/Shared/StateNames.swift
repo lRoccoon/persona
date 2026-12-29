@@ -25,18 +25,18 @@ nonisolated enum StateName: String, CaseIterable, Sendable {
 
     private func resolve() -> String {
         switch self {
-        case .needsYou: interfaceText("Needs You [State Names]")
-        case .working: interfaceText("Working [State Names]")
-        case .unread: interfaceText("Unread [State Names]")
+        case .needsYou: interfaceText("Needs You [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .working: interfaceText("Working [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .unread: interfaceText("Unread [State Names]") // perf-ok: StateName.text caches this lookup per locale
         case .justFinished: interfaceText("Just finished [State Names]") // perf-ok: StateName.text caches this lookup per locale
-        case .seen: interfaceText("Seen [State Names]")
-        case .notRunning: interfaceText("Not Running [State Names]")
-        case .unknown: interfaceText("Unknown [State Names]")
-        case .waiting: interfaceText("Waiting [State Names]")
-        case .awaitsReply: interfaceText("Awaiting Reply [State Names]")
-        case .done: interfaceText("Done [State Names]")
-        case .followUp: interfaceText("Follow-Up [State Names]")
-        case .taskWaiting: interfaceText("Task Waiting [State Names]")
+        case .seen: interfaceText("Seen [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .notRunning: interfaceText("Not Running [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .unknown: interfaceText("Unknown [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .waiting: interfaceText("Waiting [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .awaitsReply: interfaceText("Awaiting Reply [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .done: interfaceText("Done [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .followUp: interfaceText("Follow-Up [State Names]") // perf-ok: StateName.text caches this lookup per locale
+        case .taskWaiting: interfaceText("Task Waiting [State Names]") // perf-ok: StateName.text caches this lookup per locale
         }
     }
 
@@ -52,10 +52,12 @@ nonisolated enum StateName: String, CaseIterable, Sendable {
     enum Counted: Sendable { case needsYou, working, unread }
 
     static func count(_ s: Counted, _ n: Int) -> String {
-        switch s {
-        case .needsYou: interfaceText("\(n) need you [State Names]")
-        case .working: interfaceText("\(n) working [State Names]")
-        case .unread: interfaceText("\(n) unread [State Names]")
+        keptCount("count.\(s).\(n)") {
+            switch s {
+            case .needsYou: interfaceText("\(n) need you [State Names]") // perf-ok: cached per locale and count
+            case .working: interfaceText("\(n) working [State Names]") // perf-ok: cached per locale and count
+            case .unread: interfaceText("\(n) unread [State Names]") // perf-ok: cached per locale and count
+            }
         }
     }
 
@@ -109,6 +111,9 @@ nonisolated enum StateName: String, CaseIterable, Sendable {
 
     /// Words resolved once per interface locale (docs/apple/performance.md P4): a dictionary read after the first.
     private static let resolved = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    /// Bounded cache for parameterized count strings per locale (P4 + P11).
+    private static let resolvedCounts = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    private static let maxCachedCounts = 256
 
     private static func kept(_ name: String, _ resolve: () -> String) -> String {
         let key = interfaceTextLocale.identifier + "|" + name
@@ -118,9 +123,30 @@ nonisolated enum StateName: String, CaseIterable, Sendable {
         return text
     }
 
+    private static func keptCount(_ name: String, _ resolve: () -> String) -> String {
+        let key = interfaceTextLocale.identifier + "|" + name
+        if let known = resolvedCounts.withLock({ $0[key] }) { return known }
+        let text = resolve()
+        resolvedCounts.withLock { cache in
+            if cache.count >= maxCachedCounts { cache.removeAll(keepingCapacity: true) }
+            cache[key] = text
+        }
+        return text
+    }
+
     /// The button that marks every finished, unseen agent as seen, with how many when given.
     static func markAllSeen(_ n: Int? = nil) -> String {
-        guard let n else { return interfaceText("Mark All as Seen [State Names]") }
-        return interfaceText("Mark All as Seen (\(n)) [State Names]")
+        guard let n else {
+            return kept("markAllSeen.none") { interfaceText("Mark All as Seen [State Names]") } // perf-ok: resolved once per locale
+        }
+        return keptCount("markAllSeen.\(n)") { interfaceText("Mark All as Seen (\(n)) [State Names]") } // perf-ok: cached per locale and count
     }
+
+    #if DEBUG
+    static var cachedCountEntriesForTests: Int { resolvedCounts.withLock(\.count) }
+    static func clearCachesForTests() {
+        resolved.withLock { $0.removeAll() }
+        resolvedCounts.withLock { $0.removeAll() }
+    }
+    #endif
 }

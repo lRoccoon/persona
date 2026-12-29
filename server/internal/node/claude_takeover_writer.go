@@ -110,7 +110,7 @@ func (n *Node) closeOutsideClaudeCLI(ctx context.Context, id string) (bool, erro
 			return pids
 		})
 	if handled && err == nil {
-		n.readonlyRegistry().RevokeSession(id)
+		n.readonlyReports.Make().RevokeSession(id)
 	}
 	return handled, mapClaudeStopErr(ctx, err)
 }

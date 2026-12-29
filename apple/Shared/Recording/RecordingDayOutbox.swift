@@ -100,8 +100,10 @@ nonisolated struct RecordingDayOutbox {
     }
 
     private var sends: [Key: Send] = [:]
-    private var failures: [Key: Int] = [:]
-    private var retryAt: [Key: Date] = [:]
+    private var backoffTracker = OutboxQueueEngine.BackoffTracker<Key>(
+        base: RecordingDayContract.backoffFirst,
+        cap: RecordingDayContract.backoffMax
+    )
     /// Low Power Mode: chunks that ended by then are released from the hold.
     private var lowPowerReleased: Date?
     /// The last plan held something until then (the Low Power hold, a chunk turning overdue for the live path).
@@ -129,7 +131,8 @@ nonisolated struct RecordingDayOutbox {
     mutating func plan(_ items: [Item], now: Date, reachable: Bool, lowPower: Bool, suspending: Bool,
                        inFlight: Set<Key>, withSystem: Set<Key>) -> [Action] {
         let offered = Set(items.map(\.key))
-        for key in Set(sends.keys).union(failures.keys).union(retryAt.keys) where !offered.contains(key) { forget(key) }
+        for key in sends.keys where !offered.contains(key) { sends[key] = nil }
+        backoffTracker.prune(keeping: offered)
         cancelled.formIntersection(offered)
         heldUntil = nil
         let ordered = items.sorted(by: Self.oldestFirst)
@@ -221,7 +224,7 @@ nonisolated struct RecordingDayOutbox {
     /// overdue holds the plan until then, so the transport wakes at that deadline even while a retry awaits its reply.
     /// Never for an event, a chunk too big for a message (a file anyway) or one whose messages haven't failed.
     private mutating func isOverdue(_ item: Item, now: Date) -> Bool {
-        guard !item.key.isEvent, Self.fits(item), (failures[item.key] ?? 0) > 0 else { return false }
+        guard !item.key.isEvent, Self.fits(item), backoffTracker.hasFailed(item.key) else { return false }
         let deadline = item.startedAt.addingTimeInterval(Self.liveDelaySeconds)
         guard now < deadline else { return true }
         hold(until: deadline)
@@ -232,7 +235,7 @@ nonisolated struct RecordingDayOutbox {
     /// a file or user info without the live path, so a chunk the live path failed goes as a file at once.
     private func isDue(_ key: Key, by route: Route, now: Date) -> Bool {
         if route == .queued, sends[key]?.route == .message { return true }
-        return (retryAt[key] ?? .distantPast) <= now
+        return backoffTracker.isDue(key, at: now)
     }
 
     /// Whether an envelope of this size may go as a message: the whole envelope stays under `maxMessageBytes`, so one
@@ -283,7 +286,7 @@ nonisolated struct RecordingDayOutbox {
         case .cancel: return
         }
         sends[action.key] = Send(route: route, at: time, progress: .awaiting)
-        retryAt[action.key] = nil
+        backoffTracker.clearRetry(for: action.key)
         // A new file for the chunk: the next report is taken as this transfer's.
         if case .file = action { cancelled.remove(action.key) }
     }
@@ -361,8 +364,7 @@ nonisolated struct RecordingDayOutbox {
         liveDownAt = nil
         reclaiming = reachable
         guard reachable else { return }
-        retryAt.removeAll()
-        failures.removeAll()
+        backoffTracker.resetAll()
         for (key, send) in sends where send.route == .message && send.progress == .awaiting {
             sends[key]?.progress = .failed
         }
@@ -375,7 +377,7 @@ nonisolated struct RecordingDayOutbox {
     /// `transferFinished`. An event's user info wakes a pass every `userInfoCheckSeconds`, since nothing reports its end
     /// yet.
     func nextWake(after now: Date) -> Date? {
-        var times = Array(retryAt.values)
+        var times = Array(backoffTracker.retryDates)
         if let heldUntil { times.append(heldUntil) }
         // The pass then tells the capture the live path is worth a try (`liveUp`).
         if messageFailuresInARow >= Self.maxMessageFailures, let liveDownAt {
@@ -399,15 +401,17 @@ nonisolated struct RecordingDayOutbox {
 
     /// The wait after the `failures`th failure in a row: `backoffFirst`, doubling up to `backoffMax`.
     static func backoff(_ failures: Int) -> Double {
-        ExponentialBackoff(base: RecordingDayContract.backoffFirst, cap: RecordingDayContract.backoffMax)
-            .delay(forAttempt: max(failures - 1, 0))
+        OutboxQueueEngine.BackoffTracker<Key>(
+            base: RecordingDayContract.backoffFirst,
+            cap: RecordingDayContract.backoffMax
+        ).delay(forFailureCount: failures)
     }
 
     /// Something the system holds counts as one queued send, last seen there now: a message the session turned into
     /// user info (it does for an event whose message failed) included, so it is not sent again while it waits.
     private mutating func heldBySystem(_ key: Key, at now: Date) {
         sends[key] = Send(route: .queued, at: now, progress: .awaiting)
-        retryAt[key] = nil
+        backoffTracker.clearRetry(for: key)
     }
 
     /// Transfers the last plan saw with the system and this one doesn't: the system is done with them, delivered as
@@ -440,16 +444,13 @@ nonisolated struct RecordingDayOutbox {
     }
 
     private mutating func fail(_ key: Key, at time: Date) {
-        let count = (failures[key] ?? 0) + 1
-        failures[key] = count
-        retryAt[key] = time.addingTimeInterval(Self.backoff(count))
+        backoffTracker.recordFailure(for: key, at: time)
         sends[key]?.progress = .failed
     }
 
     private mutating func forget(_ key: Key) {
         sends[key] = nil
-        failures[key] = nil
-        retryAt[key] = nil
+        backoffTracker.forget(key)
     }
 }
 

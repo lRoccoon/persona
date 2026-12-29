@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PersonaWire
 
 /// The "Fleet" Live Activity's content (hub/liveactivity.go FleetState, field for field): every agent that needs you,
@@ -297,44 +298,100 @@ nonisolated struct FleetState: Codable, Hashable, Sendable {
 }
 
 /// The activity's wording, in one place so tests pin it and the widget and the app say the same thing.
+/// Explicit-locale lookups are cached per `interfaceTextLocale` so redraws never re-read localization tables (P4, #48751).
 nonisolated enum FleetText {
+    private static let slotA = "\u{FFFC}"
+    private static let slotB = "\u{FFFD}"
+    private static let resolved = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    private static let resolvedCounts = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+    private static let maxCachedCounts = 256
+
+    fileprivate static func kept(_ name: String, _ resolve: () -> String) -> String {
+        let key = interfaceTextLocale.identifier + "|" + name
+        if let known = resolved.withLock({ $0[key] }) { return known }
+        let text = resolve()
+        resolved.withLock { $0[key] = text }
+        return text
+    }
+
+    private static func keptCount(_ name: String, _ resolve: () -> String) -> String {
+        let key = interfaceTextLocale.identifier + "|" + name
+        if let known = resolvedCounts.withLock({ $0[key] }) { return known }
+        let text = resolve()
+        resolvedCounts.withLock { cache in
+            if cache.count >= maxCachedCounts { cache.removeAll(keepingCapacity: true) }
+            cache[key] = text
+        }
+        return text
+    }
+
+    private static func formatted(_ key: String, _ value: String, template: () -> String) -> String {
+        kept(key, template).replacingOccurrences(of: slotA, with: value)
+    }
+
+    private static func formatted(_ key: String, _ first: String, _ second: String, template: () -> String) -> String {
+        kept(key, template)
+            .replacingOccurrences(of: slotA, with: first)
+            .replacingOccurrences(of: slotB, with: second)
+    }
+
+    #if DEBUG
+    static var cachedTemplateCountForTests: Int { resolved.withLock(\.count) }
+    static func clearCachesForTests() {
+        resolved.withLock { $0.removeAll() }
+        resolvedCounts.withLock { $0.removeAll() }
+    }
+    #endif
+
     static func headline(_ s: FleetState) -> String {
         switch s.phase {
         case .needsYou: StateName.count(.needsYou, s.needsYou)
         case .working: StateName.count(.working, s.working)
         case .done: StateName.count(.unread, s.unread)
-        case .none: interfaceText("All Caught Up")
+        case .none: kept("headline.none") { interfaceText("All Caught Up") } // perf-ok: resolved once per locale
         }
     }
 
     /// "Permission: Bash: go test" / "Plan needs approval" / "Claude has a question" … for one item.
     static func line(_ item: FleetState.Item) -> String {
         switch item.kind {
-        case .permission: item.detail.isEmpty ? interfaceText("Needs permission") : interfaceText("Permission: \(item.detail)")
-        case .plan: item.detail.isEmpty ? interfaceText("Plan needs approval") : interfaceText("Plan: \(item.detail)")
-        case .question: item.detail.isEmpty ? interfaceText("Has a question") : item.detail
-        case .screen: item.detail.isEmpty ? interfaceText("Terminal Needs You") : item.detail
-        case .working: item.runsInBackground ? item.detail : StateName.working.text
-        case .unread: item.detail.isEmpty ? StateName.unread.text : item.detail
+        case .permission:
+            if item.detail.isEmpty {
+                return kept("line.permission.empty") { interfaceText("Needs permission") } // perf-ok: resolved once per locale
+            }
+            return formatted("line.permission.detail", item.detail) { interfaceText("Permission: \(slotA)") } // perf-ok: template resolved once per locale
+        case .plan:
+            if item.detail.isEmpty {
+                return kept("line.plan.empty") { interfaceText("Plan needs approval") } // perf-ok: resolved once per locale
+            }
+            return formatted("line.plan.detail", item.detail) { interfaceText("Plan: \(slotA)") } // perf-ok: template resolved once per locale
+        case .question:
+            return item.detail.isEmpty ? kept("line.question.empty") { interfaceText("Has a question") } : item.detail // perf-ok: resolved once per locale
+        case .screen:
+            return item.detail.isEmpty ? kept("line.screen.empty") { interfaceText("Terminal Needs You") } : item.detail // perf-ok: resolved once per locale
+        case .working: return item.runsInBackground ? item.detail : StateName.working.text
+        case .unread: return item.detail.isEmpty ? StateName.unread.text : item.detail
         }
     }
 
     /// Where a background item's place goes (#3437): its turn is over, the work runs on in the background.
-    static var background: String { interfaceText("Background [Live Activity]") }
+    static var background: String { kept("background") { interfaceText("Background [Live Activity]") } } // perf-ok: resolved once per locale
 
     /// What a hidden (lock screen without details) request says instead of its title.
     static func anonymous(_ item: FleetState.Item) -> String {
         switch item.kind {
-        case .permission: interfaceText("A permission request is waiting")
-        case .plan: interfaceText("A plan needs your approval")
-        case .question: interfaceText("A question needs your answer")
-        case .screen: interfaceText("A terminal needs you")
+        case .permission: kept("anon.permission") { interfaceText("A permission request is waiting") } // perf-ok: resolved once per locale
+        case .plan: kept("anon.plan") { interfaceText("A plan needs your approval") } // perf-ok: resolved once per locale
+        case .question: kept("anon.question") { interfaceText("A question needs your answer") } // perf-ok: resolved once per locale
+        case .screen: kept("anon.screen") { interfaceText("A terminal needs you") } // perf-ok: resolved once per locale
         case .working: StateName.working.text
         case .unread: StateName.unread.text
         }
     }
 
-    static func more(_ n: Int) -> String { interfaceText("+\(n) [Fleet State 9ec1cc]") }
+    static func more(_ n: Int) -> String {
+        keptCount("more.\(n)") { interfaceText("+\(n) [Fleet State 9ec1cc]") } // perf-ok: cached per locale and count
+    }
 
     /// 980 / 1.2k / 12k / 4.2M / 42M: request counts that fit beside the camera (token counts are `TokenFormat.count`).
     static func short(_ n: Int) -> String {
@@ -356,12 +413,25 @@ nonisolated enum FleetText {
     /// The words for a number on the expanded island / lock screen.
     static func stat(_ cell: IslandCell) -> String? {
         switch cell {
-        case let .tpm(n): interfaceText(LocalizedStringResource("\(TokenFormat.count(n))/min", comment: "Tokens per minute"))
-        case let .tokens(n): interfaceText(LocalizedStringResource("\(TokenFormat.count(n)) today", comment: "Tokens today"))
-        case let .requests(n): interfaceText(LocalizedStringResource("\(short(n)) reqs today", comment: "Requests today"))
-        case let .assistant(on): on ? interfaceText("Assistant replying") : interfaceText("Assistant idle")
+        case let .tpm(n):
+            formatted("stat.tpm", TokenFormat.count(n)) { interfaceText(LocalizedStringResource("\(slotA)/min", comment: "Tokens per minute")) } // perf-ok: template resolved once per locale
+        case let .tokens(n):
+            formatted("stat.tokens", TokenFormat.count(n)) { interfaceText(LocalizedStringResource("\(slotA) today", comment: "Tokens today")) } // perf-ok: template resolved once per locale
+        case let .requests(n):
+            formatted("stat.requests", short(n)) { interfaceText(LocalizedStringResource("\(slotA) reqs today", comment: "Requests today")) } // perf-ok: template resolved once per locale
+        case let .assistant(on):
+            if on {
+                kept("stat.assistant.on") { interfaceText("Assistant replying") } // perf-ok: resolved once per locale
+            } else {
+                kept("stat.assistant.off") { interfaceText("Assistant idle") } // perf-ok: resolved once per locale
+            }
         // Load per core, as Machines writes it ("Load 1.4 per core"); a chosen machine's name stands for "Load".
-        case let .load(name, p): interfaceText(name.isEmpty ? "Load \(perCore(percent: p)) per core" : "\(name) \(perCore(percent: p)) per core")
+        case let .load(name, p):
+            if name.isEmpty {
+                formatted("stat.load.default", perCore(percent: p)) { interfaceText("Load \(slotA) per core") } // perf-ok: template resolved once per locale
+            } else {
+                formatted("stat.load.named", name, perCore(percent: p)) { interfaceText("\(slotA) \(slotB) per core") } // perf-ok: template resolved once per locale
+            }
         default: nil
         }
     }
@@ -385,15 +455,17 @@ nonisolated enum IslandSlot: String, Codable, Hashable, Sendable, CaseIterable {
     }
 
     var title: String {
-        switch self {
-        case .status: interfaceText("Status Counts")
-        case .tpm: interfaceText("Tokens per Minute")
-        case .tokens: interfaceText("Tokens Today")
-        case .requests: interfaceText("Requests Today")
-        case .assistant: interfaceText("Persona Assistant")
-        case .load: interfaceText("Machine Load")
-        case .timer: interfaceText("Longest Turn Timer")
-        case .none: interfaceText("None [Agent Setting Options fc3ffd]")
+        FleetText.kept("slot." + rawValue) {
+            switch self {
+            case .status: interfaceText("Status Counts") // perf-ok: resolved once per locale via FleetText.kept
+            case .tpm: interfaceText("Tokens per Minute") // perf-ok: resolved once per locale via FleetText.kept
+            case .tokens: interfaceText("Tokens Today") // perf-ok: resolved once per locale via FleetText.kept
+            case .requests: interfaceText("Requests Today") // perf-ok: resolved once per locale via FleetText.kept
+            case .assistant: interfaceText("Persona Assistant") // perf-ok: resolved once per locale via FleetText.kept
+            case .load: interfaceText("Machine Load") // perf-ok: resolved once per locale via FleetText.kept
+            case .timer: interfaceText("Longest Turn Timer") // perf-ok: resolved once per locale via FleetText.kept
+            case .none: interfaceText("None [Agent Setting Options fc3ffd]") // perf-ok: resolved once per locale via FleetText.kept
+            }
         }
     }
 }
@@ -408,11 +480,13 @@ nonisolated struct IslandPrefs: Codable, Hashable, Sendable {
         }
 
         var title: String {
-            switch self {
-            case .a: interfaceText("Status")
-            case .b: interfaceText("Status + Speed")
-            case .c: interfaceText("Status + Tokens Today")
-            case .custom: interfaceText("Custom")
+            FleetText.kept("preset." + rawValue) {
+                switch self {
+                case .a: interfaceText("Status") // perf-ok: resolved once per locale via FleetText.kept
+                case .b: interfaceText("Status + Speed") // perf-ok: resolved once per locale via FleetText.kept
+                case .c: interfaceText("Status + Tokens Today") // perf-ok: resolved once per locale via FleetText.kept
+                case .custom: interfaceText("Custom") // perf-ok: resolved once per locale via FleetText.kept
+                }
             }
         }
     }

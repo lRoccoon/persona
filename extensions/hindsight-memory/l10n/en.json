@@ -9,6 +9,7 @@
     "owner_id": {"title": "Owner namespace", "description": "Choose a distinct, stable opaque identifier for this installation without personal information."},
     "dataset_id": {"title": "Legacy read dataset", "description": "Authorized dataset for legacy project recall."},
     "bank_prefix": {"title": "Bank prefix", "description": "At most 24 lowercase letters, digits, or hyphens."},
+    "document_only_observations": {"title": "Limit observations to one document", "description": "Group new observations by document and hide observations spanning multiple documents. Existing records and access permissions stay unchanged."},
     "recall_rerank_prune": {"title": "Filter irrelevant memories", "description": "On by default. When a decision model is available, it removes memories that do not help answer the query."},
     "recall_min_score": {"title": "Minimum recall score (optional)", "description": "Keep memories at or above this final score. Scores vary by model. Leave blank for no minimum."},
     "timeout_seconds": {"title": "Operation timeout (seconds)", "description": "Maximum wait for one asynchronous attempt. A timeout preserves a pending receipt."}

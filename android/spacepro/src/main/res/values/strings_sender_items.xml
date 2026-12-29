@@ -58,6 +58,7 @@
     <string name="spacepro_receipt_denied_reason">Denied: %1$s</string>
     <string name="spacepro_receipt_with_sender">%1$s · %2$s</string>
     <string name="spacepro_preview_to">To</string>
+    <string name="spacepro_preview_subject">Subject</string>
     <string name="spacepro_preview_mentions">Mentions</string>
     <string name="spacepro_preview_sender">Sender</string>
     <string name="spacepro_preview_attachments">Attachments</string>

@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const (
@@ -128,6 +129,11 @@ func (it *InboxItem) RetryableFailure() bool {
 	return it.Open() && failed && CurrentSuggestion(it) == nil && (it.Agent == nil || !it.Agent.SavingRetry())
 }
 
+// Retryable reports whether the item's processing failed and may be asked for again.
+func (it *InboxItem) Retryable() bool {
+	return it.RetryableFailure() && !it.ExternallyRouted() && (it.Agent == nil || it.Agent.State != AgentRunning && it.Agent.State != AgentQueued)
+}
+
 func (it *InboxItem) PrepareRetry(now time.Time) string {
 	a := &InboxAgent{Task: it.Summary, Reason: it.Reason}
 	if it.Agent != nil {
@@ -242,4 +248,64 @@ func (it *InboxItem) RetireTurn(reopening bool) {
 	if h := it.Handling; h != nil && (h.State == HandlingLooking || h.State == HandlingAgent) {
 		h.State = HandlingDone
 	}
+}
+
+// ForgetStoppedStart drops the notice of an Agent that stopped before it could start on its own: the user answered.
+func (it *InboxItem) ForgetStoppedStart() {
+	if it.Agent != nil && it.Agent.AutoAgentNotify != nil && it.Agent.AutoAgentNotify.AgentStopped {
+		it.Agent.AutoAgentNotify = nil
+	}
+}
+
+// ReleaseAgent clears what its processing conversation still was to be told or to do. off lets a later switch on resume it.
+func (it *InboxItem) ReleaseAgent(off bool) {
+	a := it.Agent
+	if a == nil {
+		return
+	}
+	for _, n := range a.Pending {
+		if n.Name == prompts.NoteTaskEvent && n.TaskID != "" {
+			it.ForgetTaskEvent(n.TaskID)
+		}
+	}
+	a.InterruptedByDisable = off
+	a.Pending, a.Wake, a.Back, a.RetryAfter, a.DebounceUntil = nil, false, "", nil, time.Time{}
+	a.DeferredAt, a.WakeSlot = nil, false
+	a.AutoAgentNotify = nil
+	a.RecoveryAttempts, a.TurnRetries = 0, 0
+	a.ClearDeliveryBackoff()
+}
+
+// LatestInstruction is what the user last told the draft to say; nil for nothing.
+func (it *InboxItem) LatestInstruction() *InboxChainEntry {
+	if it.ReplyInstruction != nil {
+		return it.ReplyInstruction
+	}
+	return ChainReplyInstruction(it.Chain)
+}
+
+// ClipTitle is a title as a conversation is told it.
+func ClipTitle(title string) string { return textfmt.Clip(textfmt.OneLine(title), 80) }
+
+// AgentSession is the conversation of the Agent the entry says was started; "" for another entry.
+func (e InboxChainEntry) AgentSession() string {
+	if e.Kind == ChainAgent && e.Link != nil {
+		return e.Link.SessionID
+	}
+	return ""
+}
+
+// LinkedTodos are the to-dos the item is linked to in any way; some may be "".
+func (it *InboxItem) LinkedTodos() []string {
+	var out []string
+	if it.Agent != nil {
+		out = append(append(out, it.Agent.TodoID), it.Agent.SpawnedTodoIDs...)
+	}
+	if it.TodoForward != nil {
+		out = append(out, it.TodoForward.TodoID)
+	}
+	if it.Follow != nil {
+		out = append(out, string(it.Follow.TaskID))
+	}
+	return out
 }

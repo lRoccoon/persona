@@ -26,10 +26,12 @@ type DurableSourceRef struct {
 	SourceID       SourceID       `json:"source_id"`
 	SourceRevision SourceRevision `json:"source_revision"`
 	SourceEpoch    SourceEpoch    `json:"source_epoch"`
-	ChatID         ArchiveChatID  `json:"chat_id"`
-	Day            string         `json:"day,omitempty"`
-	Digest         string         `json:"digest"`
-	ObservedAt     time.Time      `json:"observed_at"`
+	// EpochStart identifies a complete chat snapshot, as opposed to a delta.
+	EpochStart bool          `json:"epoch_start,omitempty"`
+	ChatID     ArchiveChatID `json:"chat_id"`
+	Day        string        `json:"day,omitempty"`
+	Digest     string        `json:"digest"`
+	ObservedAt time.Time     `json:"observed_at"`
 	// Kind distinguishes chat archive segments, owner remembers, and user-edited summaries. Empty means chat.
 	Kind string `json:"kind,omitempty"`
 	// DocID and Revision locate a memory_remember document. Chat refs leave them empty.
@@ -38,7 +40,7 @@ type DurableSourceRef struct {
 }
 
 func (r DurableSourceRef) Equal(other DurableSourceRef) bool {
-	return r.SourceID == other.SourceID && r.SourceRevision == other.SourceRevision && r.SourceEpoch == other.SourceEpoch &&
+	return r.SourceID == other.SourceID && r.SourceRevision == other.SourceRevision && r.SourceEpoch == other.SourceEpoch && r.EpochStart == other.EpochStart &&
 		r.ChatID == other.ChatID && r.Day == other.Day && r.Digest == other.Digest && r.ObservedAt.Equal(other.ObservedAt) &&
 		r.Kind == other.Kind && r.DocID == other.DocID && r.Revision == other.Revision
 }
@@ -48,7 +50,7 @@ const (
 	DurableSourceChat = "chat"
 	// SourceRemember is an explicit owner memory document. Its revision increases with each user-visible edit.
 	SourceRemember = "memory_remember"
-	// SourceSummary is a user-edited summary of a project or chat.
+	// SourceSummary is a retained project, chat or person summary.
 	SourceSummary = "kb_summary"
 )
 

@@ -1,17 +1,22 @@
 package panes
 
-import "time"
+import (
+	"sync/atomic"
+	"time"
+)
 
 // Wait is the waiting row of a Codex whose thread is not known yet: who it is, and what a scan heard of its thread. It
 // is told apart by the object, never by its id alone: clearing a session that fails, and a restart, make a new row with
 // the id of the one before, and what was begun for the old row must not act on the new one.
 type Wait struct {
-	id, pane, cwd    string
-	began            time.Time
-	manual           bool
-	excluded         string
-	reported, titled string
+	id, pane, cwd string
+	began         time.Time
+	manual        bool
+	excluded      string
+	heard         atomic.Pointer[heard]
 }
+
+type heard struct{ reported, titled string }
 
 // NewWait is the waiting row id of the Codex run in pane at began, in the directory cwd. manual: the user opened it, not
 // Persona. excluded is the thread the pane ran before it was cleared, "" for none. The row waits once a PaneBook has it.
@@ -40,10 +45,12 @@ func (w *Wait) Manual() bool { return w.manual }
 func (w *Wait) Excluded() string { return w.excluded }
 
 // Threads are the thread the terminal's Codex integration names for the pane and the one its title names, "" for none.
-// The caller holds the book's lock.
-func (w *Wait) Threads() (reported, titled string) { return w.reported, w.titled }
+func (w *Wait) Threads() (reported, titled string) {
+	if h := w.heard.Load(); h != nil {
+		return h.reported, h.titled
+	}
+	return "", ""
+}
 
-// NoteThreads keeps what a scan heard. It is evidence for the promotion written ahead of it: the scan notes it before
-// its own commit is checked, and it stays when that commit is refused. It is all that changes in a row. The caller
-// holds the book's lock.
-func (w *Wait) NoteThreads(reported, titled string) { w.reported, w.titled = reported, titled }
+// NoteThreads keeps what a scan that committed heard (WithHeard). It is all that changes in a row.
+func (w *Wait) NoteThreads(reported, titled string) { w.heard.Store(&heard{reported, titled}) }

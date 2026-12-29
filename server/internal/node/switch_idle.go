@@ -29,9 +29,7 @@ func (n *Node) switchSourcesQuiet() bool {
 		}
 	}
 	n.starts.mu.Unlock()
-	n.mu.Lock()
-	_, starting := n.panes.Counts()
-	n.mu.Unlock()
+	_, starting := n.panes.View().Counts()
 	return starting == 0 && n.runtimes.switchPeers() != nil
 }
 

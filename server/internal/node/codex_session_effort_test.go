@@ -28,9 +28,7 @@ func TestCodexSessionEffortDoesNotFollowComputerDefault(t *testing.T) {
 			rollout := filepath.Join(n.home, ".codex", "sessions", now.Format("2006/01/02"), "rollout-"+now.Format("2006-01-02T15-04-05")+"-"+id+".jsonl")
 			n.registerCodex(filepath.Join(n.home, ".codex"), id, rollout)
 			if terminal {
-				n.mu.Lock()
-				seedLiveAgentLocked(n, id, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
-				n.mu.Unlock()
+				seedLiveAgent(n, id, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
 			}
 			s := paneRow(t, n, id)
 			if s.Effort != "max" || len(s.Efforts) != 0 {

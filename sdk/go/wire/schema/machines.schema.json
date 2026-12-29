@@ -1,14 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "machines.schema.json",
-  "title": "Machine pairing, status, local usage and confirmed execution",
-  "description": "Requesting a one-time active-mode computer pairing link and checking computer connection status from an extension (#12798): machines.pair_link requires machines.pair in permissions.hub (always creates or re-issues for a pending link computer, which still requires the owner's confirmation), machines.status requires machines.read or machines.pair, and machines.exec requires machines.exec (granted by name only; every call requires an explicit owner confirmation card before it reaches the computer, #16741). Params are strict: an unknown field is invalid_params. Plugin-side: only the hub and the program speak it.",
+  "title": "Machine pairing, status, local usage, confirmed execution and node calls",
+  "description": "Requesting a one-time active-mode computer pairing link, checking computer connection status, reading local usage, running confirmed commands, and calling an extension's program on an enabled computer from the hub (#12798, #1830): machines.pair_link requires machines.pair in permissions.hub (always creates or re-issues for a pending link computer, which still requires the owner's confirmation), machines.status requires machines.read or machines.pair, machines.exec requires machines.exec (granted by name only; every call requires an explicit owner confirmation card before it reaches the computer, #16741), and nodes.call requires a node section in the manifest with no extra permissions.hub scope. Params are strict: an unknown field is invalid_params (nodes.call returns unsupported for missing machine or method). Plugin-side: only the hub and the program speak it.",
   "x-side": "plugin",
   "x-methods": {
     "machines.pair_link": {"from": "program", "params": "MachinesPairLinkParams", "result": "MachinesPairLinkResult"},
     "machines.status": {"from": "program", "params": "MachinesStatusParams", "result": "MachinesStatusResult"},
     "machines.usage_snapshot": {"from": "program", "params": "MachineUsageParams", "result": "MachineUsageSnapshot"},
-    "machines.exec": {"from": "program", "params": "MachinesExecParams", "result": "MachinesExecResult"}
+    "machines.exec": {"from": "program", "params": "MachinesExecParams", "result": "MachinesExecResult"},
+    "nodes.call": {"from": "program", "params": "NodesCallParams"}
   },
   "$defs": {
     "UsageMachineID": {"type": "string", "x-id": "UsageMachineID", "maxLength": 128, "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$", "description": "The exact local computer ID selected by the owner for usage reads."},
@@ -134,6 +135,26 @@
         "cancelled": {"type": "boolean"}
       },
       "required": ["machine_id", "exit_code", "output", "truncated", "duration_ms"]
+    },
+    "NodesErrorCode": {
+      "description": "error.code the hub or computer node answers for nodes.call besides the base ErrorCode (permission_denied, unsupported): offline (the target computer is not connected) and not_running (the extension's program is not running on that computer).",
+      "type": "string",
+      "enum": ["offline", "not_running"]
+    },
+    "NodesCallPayload": {
+      "description": "Opaque JSON parameters forwarded verbatim by the hub to the extension's program on the target computer.",
+      "x-opaque": "Node program call parameters are defined by each extension's own node protocol and forwarded verbatim by the hub."
+    },
+    "NodesCallParams": {
+      "description": "nodes.call (requires a node section in the manifest, no extra permissions.hub scope): call one extension-protocol method on this extension's program running on an enabled computer.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "machine": {"$ref": "#/$defs/HubMachineID"},
+        "method": {"type": "string", "minLength": 1, "description": "The extension-protocol method answered by the computer's program."},
+        "params": {"$ref": "#/$defs/NodesCallPayload"}
+      },
+      "required": ["machine", "method"]
     }
   }
 }

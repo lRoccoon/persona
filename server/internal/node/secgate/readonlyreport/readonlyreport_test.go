@@ -365,7 +365,7 @@ func TestGrantWaitingPendingAndPrune(t *testing.T) {
 	if view, status := reg.Check(token, presence); status != StatusLive || view.Ready() == nil {
 		t.Fatalf("waiting grant = %+v status=%s", view, status)
 	}
-	reg.RebindPane(testPane, testSess1, testSess2)
+	reg.RebindPane(testPane, testSess1, testSess2, nil)
 	if view, ok := reg.Grant(token); !ok || view.Session() != testSess2 || view.Ready() != nil {
 		t.Fatalf("rebound waiting grant = %+v ok=%v", view, ok)
 	}
@@ -375,13 +375,13 @@ func TestGrantWaitingPendingAndPrune(t *testing.T) {
 	if _, status := reg.Check(token, pending); status != StatusPending || !reg.Has(token) {
 		t.Fatalf("pending status kept=%v", reg.Has(token))
 	}
-	reg.Prune(pending)
+	reg.Prune(pending, nil)
 	if !reg.Has(token) {
 		t.Fatal("Prune dropped a grant before the host snapshot was ready")
 	}
 	// Once ready and the session is gone (empty committed snapshot), Prune drops it.
 	dead := BuildPresence(map[string]string{}, nil, map[string]host.Agent{}, nil, true)
-	reg.Prune(dead)
+	reg.Prune(dead, nil)
 	if reg.Has(token) {
 		t.Fatal("Prune kept a grant whose session exited")
 	}
@@ -391,7 +391,7 @@ func TestGrantWaitingPendingAndPrune(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg.Prune(readyPresence(nil, nil))
+	reg.Prune(readyPresence(nil, nil), nil)
 	if !reg.Has(unbound) {
 		t.Fatal("Prune dropped an unbound grant")
 	}
@@ -634,7 +634,7 @@ func TestGrantStartupWindowSurvivesCheckAndPrune(t *testing.T) {
 	if _, status := reg.Check(token, presence); status != StatusLive || !reg.Has(token) {
 		t.Fatalf("startup grant status = %s has=%v", status, reg.Has(token))
 	}
-	reg.Prune(presence)
+	reg.Prune(presence, nil)
 	if !reg.Has(token) {
 		t.Fatal("Prune revoked a grant while its resumed Codex was still starting")
 	}

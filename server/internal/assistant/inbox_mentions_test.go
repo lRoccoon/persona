@@ -82,7 +82,7 @@ func TestInboxSuggestionConfirmForwardsAndPrunesMentions(t *testing.T) {
 		it := openItem(t, h)
 		h.Service.inbox.Hold()
 		it.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: "s1"}
-		h.Service.inbox.noteHandling(it, "server", "s1")
+		h.Service.inbox.NoteHandlingLocked(it, "server", "s1")
 		it.SetHandling(HandlingLooking, "", time.Now())
 		h.Service.inbox.Release()
 
@@ -145,7 +145,7 @@ func TestInboxSuggestionConfirmForwardsAndPrunesMentions(t *testing.T) {
 			MentionsSet: true,
 			Proposal:    &InboxSuggestion{Kind: SuggestReply, Text: "@Alice", Mentions: []InboxMention{{ID: "101", Name: "Alice"}}},
 		}
-		if got := actualReply(explicitEmpty); got == nil || len(got.Mentions) != 0 {
+		if got := explicitEmpty.Actual(); got == nil || len(got.Mentions) != 0 {
 			t.Fatalf("actualReply with MentionsSet=true fell back to proposal: %+v", got)
 		}
 		// Legacy attempts without MentionsSet keep fallback behavior.
@@ -155,7 +155,7 @@ func TestInboxSuggestionConfirmForwardsAndPrunesMentions(t *testing.T) {
 			Proposal: &InboxSuggestion{Kind: SuggestReply, Text: "@Alice", Mentions: []InboxMention{{ID: "101", Name: "Alice"}}},
 		}
 		wantLegacy := []InboxMention{{ID: "101", Name: "Alice"}}
-		if got := actualReply(legacy); got == nil || !slices.Equal(got.Mentions, wantLegacy) {
+		if got := legacy.Actual(); got == nil || !slices.Equal(got.Mentions, wantLegacy) {
 			t.Fatalf("legacy actualReply mentions = %+v, want %+v", got, wantLegacy)
 		}
 	})

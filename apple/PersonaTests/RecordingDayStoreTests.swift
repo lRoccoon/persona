@@ -1043,8 +1043,8 @@ struct RecordingDayStoreTests {
         defer { f.cleanUp() }
         let store = f.store()
         let newYork = f.id, utc = UUID()
-        _ = try store.store(header: f.header(0, day: "2026-11-01", tz: "America/New_York", start: morning), audio: f.audio(0))
-        _ = try store.store(header: f.header(0, id: utc, day: "2026-11-01", tz: "UTC", start: morning), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0, day: "2026-11-01", tz: "America/New_York", start: morning), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0, id: utc, day: "2026-11-01", tz: "UTC", start: morning), audio: f.audio(0))
 
         let summaries = RecordingDaySummaries(store: store, hubOffered: { true }, now: { now })
         await summaries.refresh([newYork, utc])
@@ -1070,7 +1070,7 @@ struct RecordingDayStoreTests {
         let f = Fixture()
         defer { f.cleanUp() }
         let store = f.store()
-        _ = try store.store(header: f.header(0, day: "2026-03-08", tz: "America/New_York", start: morning), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0, day: "2026-03-08", tz: "America/New_York", start: morning), audio: f.audio(0))
 
         let evening = RecordingDaySummaries(store: store, hubOffered: { false }, now: { lateEvening })
         await evening.refresh([f.id])
@@ -1087,14 +1087,14 @@ struct RecordingDayStoreTests {
         defer { f.cleanUp() }
         let before = f.store()
         let tomorrow = UUID(), earlier = UUID()
-        _ = try before.store(header: f.header(0, at: 8 * 3600 - 600), audio: f.audio(0))
-        _ = try before.store(event: f.envelope(.closed(0, at: shanghaiMidnight, seqCount: 1)))
-        _ = try before.store(header: f.header(0, id: earlier, day: "2027-01-14", start: anchor.addingTimeInterval(-day)), audio: f.audio(0))
+        _ = try await before.storeAsync(header: f.header(0, at: 8 * 3600 - 600), audio: f.audio(0))
+        _ = try await before.storeAsync(event: f.envelope(.closed(0, at: shanghaiMidnight, seqCount: 1)))
+        _ = try await before.storeAsync(header: f.header(0, id: earlier, day: "2027-01-14", start: anchor.addingTimeInterval(-day)), audio: f.audio(0))
         await before.flushAll()
         // After a relaunch the days before are only on disk; the new day's first chunk came a moment ago, and no day has
         // been summarized yet.
         let store = f.store()
-        _ = try store.store(header: f.header(0, id: tomorrow, day: "2027-01-16", start: shanghaiMidnight), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0, id: tomorrow, day: "2027-01-16", start: shanghaiMidnight), audio: f.audio(0))
         let summaries = RecordingDaySummaries(store: store, hubOffered: { true }, now: { shanghaiMidnight })
         #expect(summaries.byID.isEmpty)
 
@@ -1114,14 +1114,14 @@ struct RecordingDayStoreTests {
         defer { f.cleanUp() }
         let store = f.store()
         let earlier = UUID()
-        _ = try store.store(header: f.header(0, id: earlier), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0, id: earlier), audio: f.audio(0))
         let offered = OSAllocatedUnfairLock(initialState: false)
         let summaries = RecordingDaySummaries(store: store, hubOffered: { offered.withLock { $0 } }, now: { anchor },
                                               coalesce: .milliseconds(10))
 
         // Launched in the background for a chunk: that day is summarized, and no other day is read for it (P9).
         summaries.start()
-        _ = try store.store(header: f.header(0), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0), audio: f.audio(0))
         #expect(await eventually { summaries.byID[f.id] != nil })
         #expect(Set(summaries.byID.keys) == [f.id])
 
@@ -1175,7 +1175,7 @@ struct RecordingDayStoreTests {
 
         // The store's audio deadline counts the same retention: a day after a one-day retention ran out, a chunk is lost.
         capabilities.audioDaysChanged(1)
-        #expect(try store.store(header: f.header(0), audio: f.audio(0)) == .settled)
+        #expect(try await store.storeAsync(header: f.header(0), audio: f.audio(0)) == .settled)
 
         // An agreement a newer build stored counts; one to an older sheet would ask again.
         defaults.set(RecordingDayConsent.version + 1, forKey: RecordingDayConsent.versionKey)
@@ -1278,7 +1278,7 @@ struct RecordingDayIntakeTests {
         func settle(_ want: Int) async throws {
             for _ in 0..<200 where passes != want { try await Task.sleep(for: .milliseconds(10)) }
         }
-        _ = try store.store(header: f.header(0), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0), audio: f.audio(0))
         receiver.arrived(f.id)
         try await settle(1)
         #expect(passes == 1)
@@ -1337,7 +1337,7 @@ struct RecordingDayIntakeTests {
         RecordingDayReceiver.requestCatchUp = { requests += 1 }
         defer { RecordingDayReceiver.requestCatchUp = original }
 
-        _ = try store.store(header: f.header(0), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0), audio: f.audio(0))
         receiver.arrived(f.id)
         await receiver.rowsAdopted()
         let row = try #require(library.entry(f.id))
@@ -1347,11 +1347,11 @@ struct RecordingDayIntakeTests {
 
         // A chunk every ten seconds asks once per quarter hour.
         clock = anchor.addingTimeInterval(14 * 60)
-        _ = try store.store(header: f.header(1, at: 10), audio: f.audio(1))
+        _ = try await store.storeAsync(header: f.header(1, at: 10), audio: f.audio(1))
         receiver.arrived(f.id)
         #expect(requests == 1)
         clock = anchor.addingTimeInterval(15 * 60)
-        _ = try store.store(event: f.envelope(.closed(0, at: f.at(20), seqCount: 2)))
+        _ = try await store.storeAsync(event: f.envelope(.closed(0, at: f.at(20), seqCount: 2)))
         receiver.arrived(f.id)
         await receiver.rowsAdopted()
         #expect(requests == 2)
@@ -1375,7 +1375,7 @@ struct RecordingDayIntakeTests {
         let original = RecordingDayReceiver.requestCatchUp
         RecordingDayReceiver.requestCatchUp = {}
         defer { RecordingDayReceiver.requestCatchUp = original }
-        _ = try store.store(header: f.header(0), audio: f.audio(0))
+        _ = try await store.storeAsync(header: f.header(0), audio: f.audio(0))
         let eraseID = UUID()
         #expect(await store.requestErase(f.id, from: f.at(0), to: f.at(5), requestID: eraseID))
         let request = RecordingDayEraseRequest(recording: f.id, id: eraseID, from: f.at(0), to: f.at(5))
@@ -1409,5 +1409,46 @@ struct RecordingDayIntakeTests {
         receiver.resendRequests()
         await receiver.requestsSent()
         #expect(deletes.count == 1)
+    }
+
+    /// `storeAsync` executes on the store's serial queue off the main actor (safe from `@MainActor`), while concurrent
+    /// background-queue `store(...)` calls pass the `.notOnQueue(.main)` precondition and serialize cleanly.
+    @Test func mainActorStoreAsyncAndConcurrentBackgroundSyncWritesSerializeSafely() async throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let store = f.store()
+
+        // Main-actor async chunk + movingFile + event writes must succeed off the main queue without blocking.
+        #expect(try await store.storeAsync(header: f.header(0), audio: f.audio(0)) == .stored)
+        let incoming = f.root.appendingPathComponent("async-incoming.m4a")
+        try FileManager.default.createDirectory(at: f.root, withIntermediateDirectories: true)
+        try f.audio(1).write(to: incoming)
+        #expect(try await store.storeAsync(header: f.header(1, at: 10), movingFile: incoming) == .stored)
+        #expect(!FileManager.default.fileExists(atPath: incoming.path))
+        #expect(try await store.storeAsync(event: f.envelope(.started(0, at: f.at(0)))) == .applied)
+
+        // Concurrent mix of background-queue sync `store(...)` and main-actor `storeAsync(...)` writes.
+        let backgroundTasks: [Task<RecordingDayStore.StoreResult, Error>] = [2, 4, 6, 8].map { seq in
+            let header = f.header(seq, at: Double(seq) * 10)
+            let audio = f.audio(seq)
+            return Task.detached(priority: .userInitiated) {
+                try store.store(header: header, audio: audio)
+            }
+        }
+        let mainActorTasks: [Task<RecordingDayStore.StoreResult, Error>] = [3, 5, 7, 9].map { seq in
+            let header = f.header(seq, at: Double(seq) * 10)
+            let audio = f.audio(seq)
+            return Task { @MainActor in
+                try await store.storeAsync(header: header, audio: audio)
+            }
+        }
+        for task in backgroundTasks + mainActorTasks {
+            #expect(try await task.value == .stored)
+        }
+
+        let record = try #require(await store.record(f.id))
+        #expect(record.chunks.count == 10)
+        #expect(Set(record.chunks.keys) == Set(0..<10))
+        #expect(record.appliedEvents == 1)
     }
 }

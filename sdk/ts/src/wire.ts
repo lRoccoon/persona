@@ -12636,6 +12636,32 @@ export interface MachinesExecResult {
 }
 
 /**
+ * error.code the hub or computer node answers for nodes.call besides the base ErrorCode (permission_denied,
+ * unsupported): offline (the target computer is not connected) and not_running (the extension's program is not
+ * running on that computer).
+ */
+export type NodesErrorCode = "offline" | "not_running" | (string & {});
+export const NODES_ERROR_CODES = ["offline", "not_running"] as const;
+
+/**
+ * Opaque JSON parameters forwarded verbatim by the hub to the extension's program on the target computer. Opaque
+ * JSON: Node program call parameters are defined by each extension's own node protocol and forwarded verbatim by the
+ * hub.
+ */
+export type NodesCallPayload = unknown;
+
+/**
+ * nodes.call (requires a node section in the manifest, no extra permissions.hub scope): call one extension-protocol
+ * method on this extension's program running on an enabled computer.
+ */
+export interface NodesCallParams {
+  machine: HubMachineID;
+  /** The extension-protocol method answered by the computer's program. */
+  method: string;
+  params?: NodesCallPayload;
+}
+
+/**
  * browser.machines (browser.run): list computers that have a browser backend enabled.
  */
 export interface BrowserMachinesParams {
@@ -17241,6 +17267,7 @@ export const CALLS: Record<string, Call> = {
   "machines.status": { from: "program", params: "MachinesStatusParams", result: "MachinesStatusResult" },
   "machines.usage_snapshot": { from: "program", params: "MachineUsageParams", result: "MachineUsageSnapshot" },
   "machines.exec": { from: "program", params: "MachinesExecParams", result: "MachinesExecResult" },
+  "nodes.call": { from: "program", params: "NodesCallParams" },
   "browser.machines": { from: "program", params: "BrowserMachinesParams", result: "BrowserMachinesResult" },
   "browser.run": { from: "program", params: "BrowserRunParams", result: "BrowserRunResult" },
   "device.relay.devices": { from: "program", params: "DeviceRelayDevicesParams", result: "DeviceRelayDevicesResult" },

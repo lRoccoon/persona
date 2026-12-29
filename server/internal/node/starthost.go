@@ -119,9 +119,7 @@ func (n *Node) recordedTerminalHost(id string) string {
 	st, _ := n.state.get(id)
 	pane := st.Pane
 	if pane == "" {
-		n.mu.Lock()
-		pane = n.panes.LastPane(id)
-		n.mu.Unlock()
+		pane = n.panes.View().LastPane(id)
 	}
 	if pane != "" {
 		return host.ParsePane(pane).Kind

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
@@ -34,10 +35,13 @@ func (b *inboxBook) larkRequestAccount(it *InboxItem) {
 		return
 	}
 	it.Lark.OLAccount = 0
-	if a := larkItemAccount(it); a != max(b.larkAccount, 1) {
+	if a := larkItemAccount(it); a != b.larkDefault() {
 		it.Lark.OLAccount = a
 	}
 }
+
+// larkDefault is the lark.account the hub runs with now.
+func (b *inboxBook) larkDefault() int { return max(int(b.larkAccount.Load()), 1) }
 
 // larkItemAccount is the gateway account a Feishu item came from; zero in rows from before accounts were recorded
 // is account 1.
@@ -87,7 +91,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	captureExternal := s.externalInboxDB() != nil
 	b.Hold()
 	b.externalCapture = captureExternal
-	b.larkAccount = cfg.LarkAccount
+	b.larkAccount.Store(int64(cfg.LarkAccount))
 	batch := b.BeginRound(r.Replay)
 	b.recon = recon
 	if !r.Replay {
@@ -328,7 +332,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, inboxAgentStartWait)
 		defer cancel()
-		policy := compileReplyPolicy(inboxCfg.ReplyPolicy)
+		policy := record.CompileReplyPolicy(inboxCfg.ReplyPolicy)
 		s.gateReplyPolicyQueue(ctx, policy, time.Time{}, ready...)
 		s.saveWrites(ctx, b.escalateWithPolicy(time.Time{}, time.Now(), policy, ready...), "the recovered items' escalation")
 		if !b.handing.TryLock() {

@@ -65,7 +65,7 @@ func TestInboxConfirmedAgentIsSupervisedByMainAndKeepsRecap(t *testing.T) {
 		t.Fatalf("Agent stop bookkeeping = handling %+v, stops %d; want HandlingLooking and one stop",
 			snapshot.Handling, inboxAgentStoppedCount(&snapshot))
 	}
-	if !inboxItemLinksAgent(&snapshot, "server", "agent1000001") {
+	if !snapshot.LinksAgent("server", "agent1000001") {
 		t.Fatal("the Inbox item lost its Agent chain link")
 	}
 }

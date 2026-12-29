@@ -116,14 +116,14 @@ func TestAnUndoRunsBeforeTheNextSave(t *testing.T) {
 				b.saving.Unlock()
 				t.Errorf("%v: another save could start before the undo", down)
 			}
-			if b.TryHold() {
+			if b.mu.TryLock() {
 				b.Release()
 				t.Errorf("%v: the undo ran without the items", down)
 			}
 		}
 		b.SaveUndo(t.Context(), []*item{it}, undo)
 		b.HoldSaves()
-		b.SaveMerged(t.Context(), []*item{it}, map[string]item{"item": *it}, undo)
+		b.saveMerged(t.Context(), []*item{it}, map[string]item{"item": *it}, undo)
 		if ran != 2 {
 			t.Errorf("%v: the undo ran %d times, want once a save", down, ran)
 		}

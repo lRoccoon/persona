@@ -240,7 +240,7 @@ func TestSteerClaudeAgent(t *testing.T) {
 			n := remoteTestNode(t)
 			n.claudeTiming.Grace = 0
 			n.hosts = host.NewRegistry(h)
-			seedLiveAgentsLocked(n, map[string]host.Agent{"s1": {Agent: "claude", AgentStatus: proto.StatusWorking, PaneID: "w1:p1"}})
+			seedLiveAgents(n, map[string]host.Agent{"s1": {Agent: "claude", AgentStatus: proto.StatusWorking, PaneID: "w1:p1"}})
 			if tc.name != "unknown" {
 				h.path = writeRefusalTranscript(t, n, "s1", userLine("u", time.Now(), "start"), tc.output)
 			}

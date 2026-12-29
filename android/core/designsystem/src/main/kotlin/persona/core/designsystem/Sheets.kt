@@ -12,9 +12,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,9 +31,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
-import kotlinx.coroutines.launch
 
 /** A [JMenu]'s group title ([JAction.section]): lined up with the items' labels. */
 object MenuTokens {
@@ -150,9 +154,18 @@ fun JSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = skipPartiallyExpanded, confirmValueChange = {
         (it != SheetValue.Hidden || canDismiss).also { ok -> if (!ok) blocked?.invoke() }
     })
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val shortcutHelpOwner = androidx.compose.runtime.remember { Any() }
     val settle = androidx.compose.runtime.remember { SheetSettle() }
+    var settleRequest by remember { mutableIntStateOf(0) }
+    LaunchedEffect(settleRequest) {
+        settleExpandedSheet(
+            request = settleRequest,
+            awaitFrame = { withFrameNanos { } },
+            isAnimationRunning = snapshotFlow { sheetState.isAnimationRunning },
+            shouldExpand = { skipPartiallyExpanded && sheetState.targetValue == SheetValue.Expanded },
+            expand = { sheetState.expand() },
+        )
+    }
     val densities = currentTextDensities()
     val toastHosts = LocalSheetToastHosts.current
     val toast = if (toastHosts != null) rememberToastState() else null
@@ -162,13 +175,18 @@ fun JSheet(
             onDispose { toastHosts.detach(toast) }
         }
     }
+    // Deduct top status-bar space outside ModalBottomSheet's draggableAnchors and offset-based consumeWindowInsets,
+    // and pass only bottom safe-drawing insets to contentWindowInsets: otherwise a near-full-screen sheet whose spring
+    // overshoots 0 <-> +1 px toggles top status-bar padding by 1 px, mutates anchors, and restarts the upward spring.
     ModalBottomSheet(
-        onDismissRequest = { if (canDismiss) onDismiss() }, modifier = modifier,
+        onDismissRequest = { if (canDismiss) onDismiss() },
+        modifier = if (clearContainer) modifier else modifier.statusBarsPadding(),
         sheetState = sheetState,
         sheetGesturesEnabled = sheetGesturesEnabled,
         shape = PersonaTheme.shapes.sheetShape, containerColor = container, contentColor = palette.ink,
         scrimColor = if (clearScrim) palette.scrim.copy(alpha = 0f) else palette.scrim, tonalElevation = 0.dp,
         dragHandle = if (!showDragHandle) null else ({ Box(Modifier.padding(top = 10.dp.dense, bottom = 6.dp.dense).size(36.dp, 4.dp).clip(CircleShape).background(palette.ink3.copy(alpha = 0.5f))) }),
+        contentWindowInsets = { WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom) },
     ) {
         RetainedTextDensity(densities) {
         InterfaceContent {
@@ -187,11 +205,11 @@ fun JSheet(
             }, shortcutHelpOwner).dismissKeyboardOnBlankTap(onClearFocus)
                 // Content that grows once the sheet is open ("Session info" after it loads) would stay where the opening left the
                 // sheet, its rest below the screen and out of reach: settle the sheet again at its new height. Only growth past
-                // the tallest height so far counts (SheetSettle): the keyboard and the sheet's own offset resize the content on
-                // every animation frame, and re-expanding on each of them would fight the keyboard under a focused field.
+                // the tallest height so far counts (SheetSettle), and requests coalesce across layout frames and wait for any
+                // active sheet animation to stop so dismissing an open keyboard never re-enters expand() mid-flight.
                 .onSizeChanged {
                     if (settle.grew(it.height) && skipPartiallyExpanded && sheetState.targetValue == SheetValue.Expanded) {
-                        scope.launch { sheetState.expand() }
+                        settleRequest++
                     }
                 }
                 .then(if (scrollable) Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).padding(horizontal = contentPadding ?: pagePadding).padding(bottom = bottomPadding ?: 16.dp.dense)) {
@@ -232,6 +250,25 @@ internal class SheetSettle {
         if (height <= tallest) return false
         tallest = height
         return true
+    }
+}
+
+/**
+ * Coalesces consecutive [SheetSettle] height increases across layout frames (such as an active keyboard dismissing when
+ * the sheet opens) and waits for any in-flight sheet animation to stop before re-expanding from zero velocity.
+ */
+internal suspend fun settleExpandedSheet(
+    request: Int,
+    awaitFrame: suspend () -> Unit,
+    isAnimationRunning: Flow<Boolean>,
+    shouldExpand: () -> Boolean,
+    expand: suspend () -> Unit,
+) {
+    if (request == 0) return
+    awaitFrame()
+    isAnimationRunning.first { !it }
+    if (shouldExpand()) {
+        expand()
     }
 }
 

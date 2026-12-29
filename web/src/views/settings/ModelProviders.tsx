@@ -115,7 +115,7 @@ export function Models() {
   // (StrictMode runs this twice), then forgotten there once mounted; closing the wizard forgets it here too.
   const [link, setLink] = useState(importLinkHeld);
   // `?add=1` opens the wizard, `?launcher=<name>` one provider: where "Connect a model" / "Change the key" lead (lib/readiness.ts)
-  const [open, setOpen] = useState<string | null>(() => (link ? null : new URLSearchParams(location.search).get("launcher")));
+  const [open, setOpen] = useState<string | null>(() => (link ? null : new URLSearchParams(location.search).get("launcher")?.trim() || null));
   // set for a computer's own launcher whose name is also registered for other computers: which computer's to read
   const [openOn, setOpenOn] = useState<string | null>(null);
   // the launcher found on a computer that is being registered as its own CLI
@@ -322,6 +322,11 @@ export function Models() {
         name={open}
         machine={open === null ? null : openOn}
         onClose={() => (setOpen(null), dropLinkParams())}
+        onAddProvider={() => {
+          setOpen(null);
+          dropLinkParams();
+          setEditing("new");
+        }}
         onRegister={(l) => {
           setOpen(null);
           setRegister({ name: l.name, machines: l.machines ?? [], shell: l.source === "zshrc" });
@@ -347,13 +352,15 @@ export function Models() {
   );
 }
 
-export function LauncherDetailDialog({ name, machine = null, onClose, onChanged, onEdit, onCopyLink, onRegister }: {
+export function LauncherDetailDialog({ name, machine = null, onClose, onChanged, onEdit, onAddProvider, onCopyLink, onRegister }: {
   name: string | null;
   /** Read that computer's own launcher of the name, not the registration of it for other computers. */
   machine?: string | null;
   onClose: () => void;
   onChanged: () => void;
   onEdit: (l: LauncherView) => void;
+  /** Fallback when `?launcher=<name>` returns 404: close the dead-end detail dialog and open the Add Provider wizard. */
+  onAddProvider?: () => void;
   /** "Copy import link" in its ⋯ (#5420): this dialog closes and the copy dialog opens for the provider. */
   onCopyLink?: (l: LauncherView) => void;
   /** "Register as local launcher" on a launcher found on a computer. */
@@ -367,6 +374,7 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
   const more = useMenu();
   const [l, setL] = useState<LauncherView | null>(null);
   const [error, setError] = useState("");
+  const [notFound, setNotFound] = useState(false);
   const [checks, setChecks] = useState<Record<string, LauncherCheck | null>>({});
   const [confirm, setConfirm] = useState(false);
   // what still names an rc-file launcher, asked when its Hide is confirmed: they keep running on it (#4661)
@@ -403,6 +411,7 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
   useEffect(() => {
     setL(null);
     setError("");
+    setNotFound(false);
     setChecks({});
     setConfirm(false);
     setUses(null);
@@ -430,7 +439,15 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
             .catch(() => {});
         }
       })
-      .catch((e) => live && setError(errorText(e)));
+      .catch((e) => {
+        if (!live) return;
+        if (e instanceof ApiError && e.status === 404) {
+          setNotFound(true);
+          dropLinkParams();
+          return;
+        }
+        setError(errorText(e));
+      });
     return () => {
       live = false;
       modelRefresh.current?.abort();
@@ -597,7 +614,7 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
       // a provider's display name with its startup ID after it (#5029); an rc alias, or one not read yet, by its ID
       title={l && providerIdNote(l) ? <>{providerTitle(l)} <span className="font-mono text-[11.5px] font-normal text-ink-3">{providerIdNote(l)}</span></> : <span className="font-mono">{name ? providerTitle(l ?? { name }) : name}</span>}
       footer={
-        l && (
+        l ? (
           <>
             {l.channel || (twin && !l.hidden) ? null : l.hidden ? (
               <Button tone="secondary" busy={actionBusy} disabled={actionBusy} onClick={() => void restore()}>
@@ -638,10 +655,29 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
               {Object.keys(checks).length ? t("settings.test_again") : t("settings.test")}
             </Button>
           </>
-        )
+        ) : notFound ? (
+          <>
+            <span className="flex-1" />
+            <Button tone="quiet" onClick={onClose}>
+              {t("ui-atoms.close")}
+            </Button>
+            {onAddProvider && (
+              <Button tone="primary" icon="plus" onClick={onAddProvider}>
+                {t("settings.add_provider")}
+              </Button>
+            )}
+          </>
+        ) : null
       }
     >
-      {!l && !error && <Loading />}
+      {!l && !error && !notFound && <Loading />}
+      {notFound && name && (
+        <p className="text-meta leading-relaxed text-ink-2" data-testid="launcher-not-found">
+          {name.trim().toLowerCase() === "claude"
+            ? t("settings.launcher_claude_not_found")
+            : t("settings.launcher_not_found", { name })}
+        </p>
+      )}
       {error && <p className="text-meta text-red">{error}</p>}
       {l && (
         <div className="flex max-h-[62vh] flex-col gap-4 overflow-y-auto pr-1">

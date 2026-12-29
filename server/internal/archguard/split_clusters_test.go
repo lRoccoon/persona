@@ -194,7 +194,7 @@ var movedClusters = []struct {
 	// node/goalpause into sessionexec/goalpause; W10-2g moved it to node/sessionexec/goalpause.
 	{"node", "node/sessionexec/goalpause", nil, nil},
 	// The pane bindings and the state of a Codex without a known thread (#33387) were map fields of the root's Node; the
-	// root keeps the calls, made under its lock.
+	// root keeps the calls; the book has its own lock.
 	{"node", "node/sessionexec/panes", nil, nil},
 	// Hub watch stdio-silence / transcript rendering (#30709); stdio_stop.go and node.go stay root.
 	{"node", "node/hubwatch", nil, nil},

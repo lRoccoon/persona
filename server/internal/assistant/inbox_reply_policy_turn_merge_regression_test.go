@@ -37,7 +37,7 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassificationLegacy
 	var suggestErr error
 	h.Service.inbox.passHook = func() {
 		h.Service.inbox.passHook = nil
-		if !replyPolicyClassificationCurrent(it, legacyReplyPolicyTestConfig()) {
+		if !record.ReplyPolicyClassificationCurrent(it, legacyReplyPolicyTestConfig()) {
 			t.Errorf("test did not reach the post-classification / pre-delivery window: %+v", it)
 			return
 		}
@@ -69,7 +69,7 @@ func TestInboxReplyPolicyInstructedReplacementClassifiesGeneratedTextLegacySchem
 	toldConv(t, h, instruction)
 	generated := "Synthetic generated approval for the restricted permission request"
 	calls := replyPolicyDraftSequenceModel(t, h, nil, `{"category":"approval_permission"}`)
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"`+generated+`"}`); !errors.Is(err, errReplyPolicyDenied) {
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"`+generated+`"}`); !errors.Is(err, record.ErrReplyPolicyDenied) {
 		t.Fatalf("restricted instructed replacement error = %v, want generated-text policy denial", err)
 	}
 	if g := record.CurrentSuggestion(it); g != nil {
@@ -116,7 +116,7 @@ func TestInboxReplyPolicyRemergeUndoPreUpgradeSurvivorKeepsMemberScopeLegacySche
 	if !strings.Contains(old.Context, member.Context) || old.MergedInto != "" {
 		t.Fatalf("test did not restore the pre-upgrade survivor with retained member text: %+v", old)
 	}
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Post-remerge-undo draft"}`); !errors.Is(err, errReplyPolicyDenied) {
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Post-remerge-undo draft"}`); !errors.Is(err, record.ErrReplyPolicyDenied) {
 		t.Fatalf("remerge/undo dropped the pre-upgrade survivor's member source: %v", err)
 	}
 	if len(lark.got) != 0 {
@@ -183,7 +183,7 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassification(t *te
 	var suggestErr error
 	h.Service.inbox.passHook = func() {
 		h.Service.inbox.passHook = nil
-		h.Service.gateReplyPolicyQueue(context.Background(), compileReplyPolicy(replyPolicyTestConfig()), time.Time{})
+		h.Service.gateReplyPolicyQueue(context.Background(), record.CompileReplyPolicy(replyPolicyTestConfig()), time.Time{})
 		if replyPolicyTestContentVersion(it) != record.ReplyPolicyContentVersion(it) {
 			t.Errorf("test did not reach the post-classification / pre-delivery window: %+v", it)
 			return

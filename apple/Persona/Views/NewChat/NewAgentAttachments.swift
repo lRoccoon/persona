@@ -46,7 +46,8 @@ final class NewAgentAttachments {
 
     var images: [(UIImage, ImagePayload)] = []
     private(set) var files: [File] = []
-    let uploads = FileUploads()
+    @ObservationIgnored private lazy var uploadsStorage = FileUploads()
+    var uploads: FileUploads { uploadsStorage }
     /// Why files went: they are on the computer picked before.
     private(set) var note: String?
     /// The computer the files are uploaded to (`MachineRef.path`); "" before the first.

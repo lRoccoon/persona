@@ -54,9 +54,7 @@ func (n *Node) piSession(a host.Agent) string {
 	if id := n.runtimes.sessionInPane(a.PaneID, n.ownPane); id != "" {
 		return id
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.panes.Session(a.PaneID)
+	return n.panes.View().Session(a.PaneID)
 }
 
 func (n *Node) mergePiRow(s *proto.Session) {

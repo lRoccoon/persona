@@ -351,7 +351,7 @@ test('Wide Persona main chat moves pinned + ••• out of narrow master shell
 test('Merged & peer compact Persona headers reserve ALL rendered trailing controls across 1.0x / 1.3x / 1.45x font scales with zero clipping (#45424)', () => {
   const indexSrc = readEts('pages/Index.ets');
   assert.match(indexSrc, /extraTrailingAction: paletteOnRight && this\.startActionInTitle\(\)/);
-  assert.match(indexSrc, /topicsReserve: this\.compactTopicsReserve\(\)/);
+  assert.match(indexSrc, /const topicsReserve = this\.compactTopicsReserve\(\);[\s\S]*?compactSessionTitlePadding\([\s\S]*?\btopicsReserve\b/);
   assert.match(indexSrc, /pinnedCount: \(\): number => this\.pinnedChatActions\(this\.phoneTop, this\.phoneParam\)\.length \+ \(this\.compactSwarmStatus \? 1 : 0\) \+ \(this\.compactPersonaMainMore\(\) \? 1 : 0\)/);
 
   // Merged compact Persona main chat across 1.0x, 1.3x, 1.45x font scales (no screen computer, New Chat + ••• rendered).

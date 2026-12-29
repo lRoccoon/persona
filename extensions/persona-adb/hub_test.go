@@ -1,7 +1,14 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
+
+	"github.com/nwverse/persona-extensions/extensions/persona-adb/internal/adbwire"
+	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/exttest"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func TestClassifyDanger(t *testing.T) {
@@ -101,5 +108,64 @@ func TestConfirmMode(t *testing.T) {
 	}
 	if m := confirmMode(false, false); m != "cards_disabled" {
 		t.Fatalf("disabled mode = %q", m)
+	}
+}
+
+func TestHubNodeCallsViaTypedNodesCall(t *testing.T) {
+	hubCh := make(chan *ext.Hub, 1)
+	host := exttest.Start(t, manifest, exttest.Serve(t, ext.Program{
+		ID:       about.ID,
+		Version:  about.Version,
+		Manifest: manifest,
+		Init: func(_ context.Context, _ *ext.Init, hub *ext.Hub) (map[string]any, error) {
+			hubCh <- hub
+			return nil, nil
+		},
+	}))
+	app := &hubApp{hub: <-hubCh}
+
+	// Without Host.Answer, exttest returns standard offline which nodeCall maps to node_offline.
+	if res := app.nodeCall(context.Background(), "m1", adbwire.Call{Op: "ping"}); res.OK || res.Error != "node_offline" {
+		t.Fatalf("offline nodeCall = %+v, want error=node_offline", res)
+	}
+
+	host.Answer("nodes.call", func(raw json.RawMessage) (any, error) {
+		var req wire.NodesCallParams
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		if req.Machine != "m1" || req.Method != "connector.call" {
+			t.Errorf("unexpected nodes.call request: %+v", req)
+		}
+		var call adbwire.Call
+		if err := json.Unmarshal(req.Params, &call); err != nil {
+			return nil, err
+		}
+		switch call.Op {
+		case "ping":
+			return adbwire.Result{OK: true, Stdout: "pong"}, nil
+		case "text":
+			return adbwire.TextResult{Result: adbwire.Result{OK: true}, Path: "adbkeyboard"}, nil
+		case "devices":
+			return adbwire.DevicesResult{Result: adbwire.Result{OK: true}, Devices: []adbwire.Device{{Serial: "SER1", State: "device"}}}, nil
+		case "mdns":
+			return adbwire.MDNSResult{Result: adbwire.Result{OK: true}, Services: []adbwire.MDNSService{{Name: "phone", Address: "192.0.2.5:5555"}}}, nil
+		default:
+			t.Errorf("unexpected op %q", call.Op)
+			return adbwire.Result{OK: false, Error: "unknown"}, nil
+		}
+	})
+
+	if res := app.nodeCall(context.Background(), "m1", adbwire.Call{Op: "ping"}); !res.OK || res.Stdout != "pong" {
+		t.Fatalf("nodeCall ping = %+v", res)
+	}
+	if res := app.nodeCallText(context.Background(), "m1", adbwire.Call{Op: "text"}); !res.OK || res.Path != "adbkeyboard" {
+		t.Fatalf("nodeCallText = %+v", res)
+	}
+	if res := app.nodeCallDevices(context.Background(), "m1", adbwire.Call{Op: "devices"}); !res.OK || len(res.Devices) != 1 || res.Devices[0].Serial != "SER1" {
+		t.Fatalf("nodeCallDevices = %+v", res)
+	}
+	if res := app.nodeCallMDNS(context.Background(), "m1", adbwire.Call{Op: "mdns"}); !res.OK || len(res.Services) != 1 || res.Services[0].Name != "phone" || res.Services[0].Address != "192.0.2.5:5555" {
+		t.Fatalf("nodeCallMDNS = %+v", res)
 	}
 }

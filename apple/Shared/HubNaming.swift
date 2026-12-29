@@ -25,6 +25,13 @@ nonisolated enum HubNaming {
         return "mcp__persona__" + name[toolRange]
     }
 
+    /// Strips any `mcp__<server>__` prefix (after normalizing legacy single-underscore names) to obtain the bare tool name.
+    static func baseToolName(_ raw: String) -> String {
+        let name = canonicalMCPTool(raw)
+        if name.hasPrefix("mcp__") { return name.split(separator: "__").last.map(String.init) ?? name }
+        return name
+    }
+
     static let personaMCPServers: Set<String> = ["persona", LegacyNames.product, "plugin_persona", "plugin_" + LegacyNames.product]
 
     static func mcpToolParts(_ raw: String) -> (server: String, tool: String)? {

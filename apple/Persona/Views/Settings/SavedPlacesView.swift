@@ -444,22 +444,26 @@ struct SavedPlaceEditor: View {
     private(set) var found: [MKLocalSearchCompletion] = []
     /// The last query couldn't be completed (offline, too many requests): the editor says the search couldn't run.
     private(set) var failed = false
-    @ObservationIgnored private let completer = MKLocalSearchCompleter()
+    @ObservationIgnored private var completerLoaded = false
+    @ObservationIgnored private lazy var completer: MKLocalSearchCompleter = {
+        completerLoaded = true
+        let c = MKLocalSearchCompleter()
+        c.delegate = self
+        c.resultTypes = [.address, .pointOfInterest]
+        return c
+    }()
 
     /// As many as fit above the keyboard on a phone.
     private static let shown = 6
 
-    override init() {
-        super.init()
-        completer.delegate = self
-        completer.resultTypes = [.address, .pointOfInterest]
-    }
+    /// True once the underlying `MKLocalSearchCompleter` has been created lazily by a non-empty query.
+    var hasCreatedCompleter: Bool { completerLoaded }
 
     func update(_ query: String, near region: MKCoordinateRegion?) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         failed = false
         guard !q.isEmpty else {
-            completer.cancel()
+            if completerLoaded { completer.cancel() }
             found = []
             return
         }

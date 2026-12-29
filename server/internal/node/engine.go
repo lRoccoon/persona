@@ -311,18 +311,18 @@ func (n *Node) syncExtraEngineHostsLocked(on bool) (changed bool, terms map[stri
 }
 
 // detachHostViews forgets the removed hosts' agents, layouts and terminal streams. A refresh still asking those
-// hosts drops its answer (n.hostBook.Epoch()).
+// hosts drops its answer (PaneBook.AcceptAnswers).
 func (n *Node) detachHostViews(kinds []string) map[string]*termStream {
 	gone := func(pane string) bool { return slices.Contains(kinds, host.ParsePane(pane).Kind) }
 	resolved := n.resolveCodexRows(nil)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.hostBook.RemoveHosts(kinds)
 	n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
 	terms := map[string]*termStream{}
+	v := n.panes.View()
 	for id, s := range n.terms {
 		pane, isPane := strings.CutPrefix(id, panePrefix)
-		if a, ok := n.panes.AgentOK(id); !isPane && ok {
+		if a, ok := v.AgentOK(id); !isPane && ok {
 			pane = a.PaneID
 		}
 		if pane != "" && gone(pane) {
@@ -330,13 +330,7 @@ func (n *Node) detachHostViews(kinds []string) map[string]*termStream {
 			delete(n.terms, id)
 		}
 	}
-	for pane := range n.agyCleared {
-		if gone(pane) {
-			delete(n.agyCleared, pane)
-		}
-	}
-	n.panes.RemoveKindAgents(kinds)
-	n.revokeExitedReadonlyReportsLocked(resolved)
+	n.panes.RemoveHosts(n.sweepingGrants(resolved), kinds)
 	return terms
 }
 
@@ -344,7 +338,7 @@ func (n *Node) detachHostViews(kinds []string) map[string]*termStream {
 // new engine's starts, and a fresh session list goes to the hub once built (in the background: the reply does not wait
 // for it). The engine in use already: nothing happens.
 //
-// Switches take turns (n.eng.use). A refresh running meanwhile drops its result (n.hostBook.Epoch()), and every terminal
+// Switches take turns (n.eng.use). A refresh running meanwhile drops its result (PaneBook.AcceptAnswers), and every terminal
 // stream of the old engine ends with terminal.end, so the phone does not hold one of its panes.
 func (n *Node) useEngine(ctx context.Context, engine string) error {
 	if _, ok := proto.EngineNames[engine]; !ok {
@@ -392,13 +386,11 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	n.resetSignals()
 	n.eng.name, n.eng.set = engine, &c
 	n.mu.Lock()
-	n.hostBook.SwitchAllHosts()
-	gen := n.outsideListGen.Add(1) // a list begun before the switch is not published after it
-	n.panes.ClearRows()
+	n.panes.SwitchHosts(n.sweepingGrants(readonlyreport.CodexSessions{})) // no row is left to resolve
+	gen := n.outsideListGen.Add(1)                                        // a list begun before the switch is not published after it
 	n.panePIDs = map[string]panePID{}
 	n.codexPanePIDs, n.lastList = nil, ""
-	n.revokeExitedReadonlyReportsLocked(readonlyreport.CodexSessions{}) // no row is left to resolve
-	n.processSessions, n.agyBound, n.agyReports, n.agyCleared = nil, nil, nil, nil
+	n.processSessions = nil
 	n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
 	terms := n.terms
 	n.terms = nil

@@ -22,6 +22,7 @@ type app struct {
 	receipts *writeStore
 	lastOK   time.Time
 	lastErr  error
+	now      func() time.Time
 }
 
 type hubNotifier interface{ Invalidate(string) error }
@@ -105,7 +106,7 @@ func (a *app) status() map[string]any {
 	}
 	out := map[string]any{"state": state, "account": "Shortcut 我的故事"}
 	if a.lastErr != nil {
-		out["error"] = clipText(a.lastErr.Error(), 200)
+		out["error"] = clipText(redactedInline(a.lastErr.Error(), token), 200)
 		switch {
 		case errors.Is(a.lastErr, errToken):
 			out["state"] = "not_signed_in"
@@ -157,7 +158,12 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "actions.list":
 		return map[string]any{"tools": actionTools}, nil
 	case "actions.describe":
-		return describeAction(in.Name, in.Args)
+		cl, _, _ := a.snapshot()
+		token := ""
+		if cl != nil {
+			token = cl.token
+		}
+		return describeActionWithToken(in.Name, in.Args, token)
 	case "actions.do":
 		if err := validRequestID(in.RequestID); err != nil {
 			return nil, errors.New("actions.do needs a nonempty request_id of at most 128 characters")

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,14 +90,14 @@ func TestDrivenClaudePaneOwnershipPure(t *testing.T) {
 		t.Error("a background, spare or unknown process claims a pane")
 	}
 
-	rows := maps.All(map[string][]host.Agent{host.Herdr: {
+	rows := slices.Values([]host.Agent{
 		{Agent: "claude", PaneID: "w1:p1", AgentSession: &host.AgentSession{Kind: "id", Value: sidA}},
 		{Agent: "claude", PaneID: "w1:p2"},
 		{Agent: "claude", PaneID: "w1:p3", AgentSession: &host.AgentSession{Kind: "id", Value: sidB}},
 		{Agent: "codex", PaneID: "w1:p4", AgentSession: &host.AgentSession{Kind: "id", Value: sidB}},
 		{Agent: "codex", PaneID: "w1:p5"},
 		{Agent: "claude"},
-	}})
+	})
 	current, otherSession, otherRuntime := ListedPanes(rows, sidA)
 	if !maps.Equal(current, map[string]bool{"w1:p1": true, "w1:p2": true}) ||
 		!maps.Equal(otherSession, map[string]bool{"w1:p3": true, "w1:p4": true}) ||

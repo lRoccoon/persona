@@ -25,10 +25,15 @@ const sourceEventReceipts = ".source-event-receipts"
 // a lost append. Only the active KB writer creates receipts. The DB relay
 // reads them in bounded pages and never carries this lock into a DB call.
 type sourceEventJournal struct {
+	chatIndex chatEpochIndex
+
 	mu     sync.Mutex
 	files  []string
 	byID   map[kbwire.SourceEventID]kbwire.EventPosition
 	stream kbwire.EventStreamID
+	// The latest receipt per private summary, rebuilt lazily after restart.
+	privateThrough kbwire.EventPosition
+	privateLatest  map[kbwire.SourceID]kbwire.DurableSourceRef
 }
 
 func sourceDigest(raw []byte) string {
@@ -80,29 +85,46 @@ func (s *Store) prepareSourceEvent(in *ingestIntent) error {
 	if err != nil {
 		return err
 	}
+	metadataChanged := chatSourceDigest(&before) != chatSourceDigest(&next)
+	if !metadataChanged && len(in.Days) == 0 {
+		return nil
+	}
+	epoch := before.SourceEpoch
+	// First enrollment of a pre-existing archive must not opt its history
+	// into backfill. A recreated chat starts with a complete new snapshot.
+	prior := before.SourceRevision != ""
+	if epoch == "" && exists && before.SourceRevision == "" {
+		epoch, prior, err = s.recoverChatEpoch(&before)
+		if err != nil {
+			return err
+		}
+	}
+	replacement := epoch == "" && (prior || !exists)
+	if replacement {
+		if err := s.includeEpochDays(in); err != nil {
+			return err
+		}
+	}
 	var days []string
 	for day := range in.Days {
 		days = append(days, day)
 	}
 	slices.Sort(days)
-	at := time.Now().UTC()
+	at := time.Now().In(s.zoneLocked())
 	var refs []kbwire.DurableSourceRef
-	if chatSourceDigest(&before) != chatSourceDigest(&next) {
+	if metadataChanged {
 		refs = append(refs, kbwire.DurableSourceRef{Digest: chatSourceDigest(&next)})
 	}
 	for _, day := range days {
 		// An ingest/repair only names day snapshots which it is about to replace.
 		refs = append(refs, kbwire.DurableSourceRef{Day: day, Digest: sourceDigest(in.Days[day])})
 	}
-	if len(refs) == 0 {
-		return nil
-	}
-	epoch := before.SourceEpoch
 	if epoch == "" {
 		epoch = kbwire.SourceEpoch(rand.Text())
 	}
 	revision := kbwire.SourceRevision(rand.Text())
 	for i := range refs {
+		refs[i].EpochStart = replacement
 		refs[i].SourceID = ChatRetainSourceID(&next)
 		refs[i].SourceEpoch = epoch
 		refs[i].SourceRevision = revision
@@ -201,6 +223,7 @@ func (s *Store) loadSourceEventsLocked() error {
 			j.stream = kbwire.EventStreamID(key)
 		}
 	}
+	j.chatIndex = chatEpochIndex{}
 	j.files, j.byID = files, byID
 	return nil
 }
@@ -242,6 +265,7 @@ func (s *Store) publishSourceEvent(event kbwire.DurableEvent) error {
 		// Either the old directory or the newly installed file may be visible.
 		// Rebuild the index on retry before assigning another position.
 		j.byID, j.files, j.stream = nil, nil, ""
+		j.privateThrough, j.privateLatest = 0, nil
 		return err
 	}
 	if len(j.files) == 0 {

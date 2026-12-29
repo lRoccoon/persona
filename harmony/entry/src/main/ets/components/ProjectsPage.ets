@@ -1088,14 +1088,14 @@ export struct ProjectsPage {
   }
   @Builder repositoryList() {
     Column() {
-      if (this.page === 'projects' && (!this.compact || this.searchMode)) {
+      if (this.page === 'projects' && (!this.compact && !this.showsCatalogUnavailableEmptyCard() || this.searchMode)) {
         Column() { this.searchAndFilter() }.width('100%').padding({left:PhoneStyle.page,right:PhoneStyle.page})
       }
       if (this.showGroupedResults && this.groupedSearchRows) {
         Column() { this.groupedSearchRows(this.searchGroups,this.searchTasks,this.spaceDecisions) }.layoutWeight(1).width('100%')
       } else Column() {
         List({scroller:this.scroller}) {
-          if (this.compact && this.page === 'projects' && !this.searchMode) ListItem() { this.searchEntry() }
+          if (this.compact && this.page === 'projects' && !this.searchMode && !this.showsCatalogUnavailableEmptyCard()) ListItem() { this.searchEntry() }
           if (this.page === 'project' && this.project()) ListItem() {
             PhoneSectionTitle({ text: this.project()!.machine, trailing: this.count(this.project()!.trees.length, 'project_worktrees') })
           }.id('projects.repository_summary')

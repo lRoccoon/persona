@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -37,33 +38,14 @@ const (
 // needs. Every field is bound by the node shim; the core never imports the
 // node root package.
 type paneFSMDeps struct {
-	// Lock/Unlock guard the node's conversation/binding state exactly as the
-	// historical bodies did; the core calls them at the same points.
-	Lock   func()
-	Unlock func()
-
 	// Conversation resolves the active parent conversation (n.agyConversation).
 	Conversation func(id, pane string) string
-	// RawReportsLocked returns the uncontested herdr/hook report pair; callers
-	// hold the node mutex.
-	RawReportsLocked func(id, pane string) (panebind.RawReports, bool)
-	// BoundGet/BoundDelete/BoundSet read and mutate the per-pane binding table.
-	BoundGet    func(pane string) paneBinding
-	BoundDelete func(pane string)
-	BoundSet    func(pane string, b paneBinding)
-	// ClaimedElsewhereLocked reports cross-pane contention; callers hold n.mu.
-	ClaimedElsewhereLocked func(pane, conversation string) bool
-	// IsClearedLocked reports a session.clear exclusion; callers hold n.mu.
-	IsClearedLocked func(pane, conversation string) bool
-	// ClearedCopyLocked returns a snapshot safe for lock-free disk probes.
-	ClearedCopyLocked func(pane string) map[string]bool
-	// ClearedSetLocked returns the live per-pane cleared set while locked.
-	ClearedSetLocked func(pane string) map[string]bool
+	// Look and Settle are the two ends of a look at a pane's reports: what they mean is read on disk in between.
+	Look   func(id, pane string) (look panes.AgyLook, known string, ok bool)
+	Settle func(id, pane string, look panes.AgyLook, next panes.AgyBinding) panes.AgySettled
 	// ReconcileReports runs the off-lock panebind reconciliation via the
 	// node's environment (subagent disk probes, brain opener).
 	ReconcileReports func(rep panebind.RawReports, bound panebind.Binding, cleared map[string]bool) (panebind.Binding, string, bool)
-	// MarkShown records the conversation a pane row showed, under n.mu.
-	MarkShown func(id, conversation string)
 
 	// RootFor maps a conversation to its brain root directory.
 	RootFor func(conversation string) string
@@ -120,16 +102,6 @@ type paneFSMDeps struct {
 
 // PaneFSMDeps is the exported alias the node shim uses to name the port.
 type PaneFSMDeps = paneFSMDeps
-
-// paneBinding is the library-side view of a pane's accepted conversation.
-type paneBinding struct {
-	Conversation string
-	Verified     bool
-	VerifiedFor  panebind.RawReports
-}
-
-// PaneBinding aliases the unexported binding record for the node adapter.
-type PaneBinding = paneBinding
 
 // panePage is the typed result of an agy history page before the node wraps
 // it in a span payload (untyped maps stay in the node root package). Result
@@ -431,80 +403,30 @@ func PaneResolveEchoBase(d paneFSMDeps, id, pane string) paneEchoBase {
 // HERDR_PANE_ID hooks (#13336, #32816).
 func PaneConversation(d paneFSMDeps, id, pane string) string {
 	for range 3 {
-		d.Lock()
-		rep, ok := d.RawReportsLocked(id, pane)
-		if !ok {
-			d.BoundDelete(pane)
-			d.Unlock()
+		look, known, ok := d.Look(id, pane)
+		if !ok || known != "" {
+			return known
+		}
+		bound := look.Bound()
+		next, result, keepBound := d.ReconcileReports(rawReports(look.Pair()),
+			panebind.NewBinding(bound.Conversation(), bound.Verified(), rawReports(bound.VerifiedFor())), look.Cleared())
+		verifiedFor := panes.NewAgyPair(next.VerifiedFor().Herdr(), next.VerifiedFor().Hook())
+		switch d.Settle(id, pane, look, panes.NewAgyBinding(next.Conversation(), next.Verified(), verifiedFor)) {
+		case panes.AgyTaken:
+			return result
+		case panes.AgyLeft:
 			return ""
-		}
-		bound := d.BoundGet(pane)
-		if bound.Conversation != "" && d.ClaimedElsewhereLocked(pane, bound.Conversation) {
-			bound = paneBinding{}
-			d.BoundDelete(pane)
-		}
-		if bound.Verified && bound.Conversation != "" && !d.IsClearedLocked(pane, bound.Conversation) {
-			if single, isSingle := rep.Single(); isSingle && bound.Conversation == single {
-				d.Unlock()
-				return single
-			}
-			if bound.VerifiedFor == rep && rep != (panebind.RawReports{}) {
-				d.Unlock()
-				return bound.Conversation
+		case panes.AgyContested:
+			if !keepBound {
+				return ""
 			}
 		}
-		cleared := d.ClearedCopyLocked(pane)
-		d.Unlock()
-
-		nextBind, result, keepBound := d.ReconcileReports(rep, panebind.NewBinding(bound.Conversation, bound.Verified, bound.VerifiedFor), cleared)
-		next := paneBinding{
-			Conversation: nextBind.Conversation(),
-			Verified:     nextBind.Verified(),
-			VerifiedFor:  nextBind.VerifiedFor(),
-		}
-
-		d.Lock()
-		cur, curOK := d.RawReportsLocked(id, pane)
-		if !curOK || cur != rep {
-			d.Unlock()
-			continue
-		}
-		if d.IsClearedLocked(pane, next.Conversation) {
-			d.BoundDelete(pane)
-			d.Unlock()
-			return ""
-		}
-		if next.Conversation != "" {
-			newCleared := false
-			for c := range d.ClearedSetLocked(pane) {
-				if !cleared[c] {
-					newCleared = true
-					break
-				}
-			}
-			if newCleared {
-				d.Unlock()
-				continue
-			}
-		}
-		if next.Conversation != "" && d.ClaimedElsewhereLocked(pane, next.Conversation) {
-			d.BoundDelete(pane)
-			d.Unlock()
-			if keepBound {
-				continue
-			}
-			return ""
-		}
-		if next.Conversation == "" {
-			d.BoundDelete(pane)
-		} else {
-			d.BoundSet(pane, next)
-			d.MarkShown(id, next.Conversation)
-		}
-		d.Unlock()
-		return result
 	}
 	return ""
+}
+
+func rawReports(p panes.AgyPair) panebind.RawReports {
+	return panebind.NewRawReports(p.Herdr(), p.Hook())
 }
 
 // PaneLastTurnItems bounds a cold-rebuild reconciliation page to the last

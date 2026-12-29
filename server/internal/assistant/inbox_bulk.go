@@ -173,19 +173,12 @@ func (s *Service) inboxBulkRoutes() {
 				apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, errInboxUnavailable)
 				return
 			}
-			book := &s.inbox
-			providers := s.inboxVisibilityProviders(cfg.Visibility)
-			policy := compileReplyPolicy(cfg.ReplyPolicy)
-			bulkretry.Serve(w, ctx, book.Book, raw, rf, asOf, inboxBulkMax,
-				func(item *InboxItem) bool {
-					return book.VisibilityWithMembersAllowedLocked(item, cfg.Visibility, providers)
-				},
+			rules := ledger.NewRetryRules(cfg.ReplyPolicy, cfg.Visibility, s.inboxVisibilityProviders(cfg.Visibility), cfg.Agent.Enabled)
+			bulkretry.Serve(w, ctx, s.inbox.Book, raw, rf, asOf, inboxBulkMax, rules,
 				func(id string) bool { return s.ownerStyleInboxItemIDExcluded(ctx, id, cfg.Visibility, true) },
-				func(item *InboxItem) bool {
-					return cfg.Agent.Enabled && book.PolicyTwinLocked(item) != TwinNever && (!policy.enabled || replyPolicyAllowsQueueLocked(item, policy))
-				}, func(ctx context.Context, machine, sid string) bool {
+				func(ctx context.Context, machine, sid string) bool {
 					return s.ownerStyleSessionBlocked(ctx, machine, sid, true)
-				}, book.prepareInboxRetry, s.handInbox)
+				}, s.handInbox)
 			return
 		}
 		inboxcontext.ServeBulk(inboxVisGate(s), w, r, rf != nil, toBulkTargets(raw),

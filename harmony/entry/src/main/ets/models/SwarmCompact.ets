@@ -26,13 +26,15 @@ export class SwarmCompact {
   readonly model: SwarmBoardModel = new SwarmBoardModel();
   @Trace expanded: boolean = false;
   @Trace private owner: ClientModel | undefined = undefined;
+  @Trace private rememberedKey: string = '';
+  @Trace private rememberedPresent: boolean = false;
   private identity: string = '';
   private target: SwarmBoardTarget | null = null;
   private timer: number = -1;
   private serial: number = 0;
 
   private key(owner: ClientModel, target: SwarmBoardTarget | null): string {
-    return target ? JSON.stringify([owner.connectionGeneration(), owner.target(), owner.selected.session, owner.demo,
+    return target ? JSON.stringify([owner.scope(), owner.connectionGeneration(), owner.target(), owner.selected.session, owner.demo,
       target.mid, target.sid, target.assistant]) : '';
   }
 
@@ -45,6 +47,14 @@ export class SwarmCompact {
     const board = this.model.board;
     if (!board || !board.present || !this.current(owner) || this.model.forbidden || this.model.unavailable) return undefined;
     return summarizeSwarmBoard(board);
+  }
+
+  hasPeerSwarm(owner: ClientModel): boolean {
+    if (this.counts(owner)) return true;
+    const target = resolveFoldSwarmTarget(selection(owner));
+    const k = this.key(owner, target);
+    return !!k && k === this.rememberedKey && this.rememberedPresent && owner.connected &&
+      owner.owns(owner.connectionGeneration(), owner.scope());
   }
 
   bind(owner: ClientModel | undefined): void {
@@ -101,6 +111,8 @@ export class SwarmCompact {
     void this.model.refreshBoard(owner, this.target, incremental, this.expanded ? 200 : 0, owner.demo, !this.expanded)
       .then((): void => {
         if (serial !== this.serial || !this.current(owner)) return;
+        this.rememberedKey = this.identity;
+        this.rememberedPresent = !!this.model.board?.present && !this.model.forbidden && !this.model.unavailable;
         if (!this.model.board?.present) this.expanded = false;
         this.schedule(owner);
       });

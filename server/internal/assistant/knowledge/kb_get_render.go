@@ -21,7 +21,7 @@ import (
 
 // Sectioned and compact rendering for kb_get (#26414).
 //
-// The full view prepends shared project context when present. Without it the historical output is unchanged.
+// The full and compact views prepend shared project context when present. Without it the historical output is unchanged.
 // Callers that want smaller inline payloads without spilling to disk can pass
 // section="compact" (essentials of meta + summary + latest log tail), or read individual sections ("meta",
 // "summary", "log", "messages") with optional recent_chars, limit and offset parameters.
@@ -274,10 +274,15 @@ func renderKBGetBoundedWithPath(
 	return out
 }
 
-// projectWithContext reserves the first part of the full owner view before
-// fitting history. Only line-limited requests pass a log offset to the renderer.
+// projectWithContext fits the owner-only prefix separately so the body keeps
+// its metadata and latest log even when a publication is large.
 func (r kbGetRender) projectWithContext(rows []kbwire.WorkspaceContext, maxBytes int) string {
 	budget := effectiveKBGetMaxBytes(maxBytes)
+	if r.section == "compact" {
+		prefix := renderWorkspaceContext(rows, min(budget/4, 2048))
+		body, _ := r.run(0)
+		return fitProjectHistory(prefix, body, r.detail.Path, budget)
+	}
 	prefix := renderWorkspaceContext(rows, budget/2)
 	history := renderKBGetFullRaw(r.e, r.kind, r.detail, r.limit, r.offset, r.loc, r.lang, r.review,
 		r.minutesActions, r.recapActions, r.recordingsAt, false, nil, nil, r.priority...)

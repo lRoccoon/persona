@@ -114,7 +114,7 @@ func (c *Component) retrySubmission(ctx context.Context, e *kb.Engine, consumer 
 		return kbwire.ErrSourceEventGap
 	}
 	event := events[0]
-	material, err := c.retainMaterial(ctx, e, consumer, event.SourceRefs[s.Index], nil, event.Position)
+	material, err := c.retainMaterial(ctx, e, consumer, event.SourceRefs[s.Index], nil, event)
 	if err != nil || material == nil {
 		return err
 	}

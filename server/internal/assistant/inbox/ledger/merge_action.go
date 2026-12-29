@@ -90,7 +90,7 @@ func (b *Book) MergeBatch(ctx context.Context, targets []MergeTarget, visCfg *as
 		switch {
 		case !ok:
 			out.skipped = append(out.skipped, MergeSkip{id: id, reason: SkipMissing})
-		case extVis && !b.VisibilityWithMembersAllowedLocked(it, visCfg, allowed):
+		case extVis && !b.visibilityWithMembersAllowedLocked(it, visCfg, allowed):
 			out.skipped = append(out.skipped, MergeSkip{id: id, reason: SkipMissing})
 		case !extVis && b.VisibilityWithMembersExcludedLocked(it, visCfg):
 			out.skipped = append(out.skipped, MergeSkip{id: id, reason: SkipChanged})
@@ -109,7 +109,7 @@ func (b *Book) MergeBatch(ctx context.Context, targets []MergeTarget, visCfg *as
 	}
 	sv, took, changed, before, applied, gens := b.stageMergeLocked(items, now)
 	b.mu.Unlock()
-	failed := b.SaveMerged(ctx, changed, before, func(failed map[string]bool) {
+	failed := b.saveMerged(ctx, changed, before, func(failed map[string]bool) {
 		if len(failed) != 0 {
 			b.rollbackMergeLocked(changed, before, applied, gens)
 		}

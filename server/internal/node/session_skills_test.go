@@ -25,7 +25,7 @@ func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 	cwd, profile := t.TempDir(), t.TempDir()
 	a, _ := n.agent(sidA)
 	a.Cwd = cwd
-	seedLiveAgentLocked(n, sidA, a)
+	seedLiveAgent(n, sidA, a)
 	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile})
 	transcript := filepath.Join(profile, "projects", "-example", sidA+".jsonl")
 	writeFile(t, transcript, `{"type":"user","message":{"content":"Example"}}`+"\n")
@@ -38,7 +38,7 @@ func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 		t.Fatalf("ordinary catalog: %+v %v", catalog, err)
 	}
 	text := `<persona-context kind="skill" ref="` + catalog.Skills[0].ID + `">review</persona-context>` + "\nCheck this"
-	seedLiveAgentLocked(n, sidB, host.Agent{Agent: "claude", Cwd: cwd, PaneID: a.PaneID})
+	seedLiveAgent(n, sidB, host.Agent{Agent: "claude", Cwd: cwd, PaneID: a.PaneID})
 	n.state.put(sidB, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile})
 	for _, change := range []string{"manager", "machine", "session", "cwd", "profile", "launcher", "switch", "offline"} {
 		otherOwner, otherID := owner, sidA
@@ -55,11 +55,11 @@ func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 		case "switch":
 			n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile, PendingSwitch: &proto.PendingSwitch{Launcher: "other"}})
 		case "offline":
-			deleteLiveAgentLocked(n, sidA)
+			deleteLiveAgent(n, sidA)
 		case "cwd":
 			changed := a
 			changed.Cwd = t.TempDir()
-			seedLiveAgentLocked(n, sidA, changed)
+			seedLiveAgent(n, sidA, changed)
 		case "profile":
 			otherProfile := t.TempDir()
 			otherTranscript := filepath.Join(otherProfile, "projects", "-example", sidA+".jsonl")
@@ -73,7 +73,7 @@ func TestOrdinaryClaudeSkillsCatalogAndSend(t *testing.T) {
 				t.Fatalf("selection crossed %s", change)
 			}
 		}
-		seedLiveAgentLocked(n, sidA, a)
+		seedLiveAgent(n, sidA, a)
 		n.machineID = machine
 		n.paths[sidA] = transcript
 		n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile})
@@ -121,7 +121,7 @@ func TestOrdinarySkillsNeverReachUnsupportedRuntime(t *testing.T) {
 func TestOrdinarySkillsRefuseUnboundCodexFirstMessage(t *testing.T) {
 	n, _ := testNode(t)
 	id := codexWaitID()
-	n.panes.AddManualWait(panes.NewWait(id, "synthetic-pane", "", time.Time{}, false, ""))
+	n.panes.AddWait(n.paneGrants(), panes.NewWait(id, "synthetic-pane", "", time.Time{}, false, ""), "")
 	_, err := request(t, n, "session.send", map[string]any{"session_id": id, "text": `<persona-context kind="skill" ref="old-selection">review</persona-context>`, "skill_owner": "agents:helper"})
 	code, data := refusalOf(t, err)
 	if code != "skill_unavailable" || data["delivered"] != "none" {

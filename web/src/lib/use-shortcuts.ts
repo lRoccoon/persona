@@ -9,7 +9,7 @@ import { adjacentTab, machineAt, panelToggle, terminalChat, type PaneRef } from 
 import { closeHelp, toggleHelp } from "./shortcut-help";
 import { focusInColumn, toggleMaximized, toggleSidebarColumn } from "./layout";
 import { workspaceLab } from "./labs";
-import { closePalette, getPalette, togglePalette, type PaletteMode } from "./palette";
+import { closePalette, getPalette, togglePalette, type PaletteMode } from "./palette-state";
 import { closePanel, getPanel, openPanel, type Panel } from "./panel";
 import { splitSubagentLink } from "./subagent-link";
 import { inWorkView, navigate, withWorkView, type Route } from "./router";

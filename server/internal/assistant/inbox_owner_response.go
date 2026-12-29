@@ -138,16 +138,9 @@ func suggestionVersion(it *InboxItem) int {
 	return 0
 }
 
-func replaceableReplyDraft(it *InboxItem, g *InboxSuggestion) bool {
-	if g == nil {
-		return false
-	}
-	a := record.SuggestionAttempt(it, g.Version)
-	return inboxreconcile.ReplaceableReplyDraft(true, g.Kind, SuggestReply, g.Handback, g.ReplyPublicationPending, g.ReplyPublicationFailed, a != nil && a.Status != suggestionFailed)
-}
 func settleSuggestionAllowed(it *InboxItem) bool {
 	g := record.CurrentSuggestion(it)
-	return g == nil || replaceableReplyDraft(it, g)
+	return g == nil || record.ReplaceableReplyDraft(it, g)
 }
 func blocksOwnerReplyFiling(it *InboxItem) bool { return !settleSuggestionAllowed(it) }
 func settledAtOrAfter(settledOf, pos string) bool {
@@ -161,7 +154,7 @@ func settledAtOrAfter(settledOf, pos string) bool {
 // queued for delivery. Under b.mu.
 func (b *inboxBook) clearSupersededReplyDraft(it *InboxItem, closeWhy string, close bool, now time.Time) bool {
 	if it.Suggestion != nil && it.Suggestion.OnDemand {
-		rememberRejectedReplyDraft(it, it.Suggestion.Text)
+		it.RememberRejectedDraft(it.Suggestion.Text)
 	}
 	closed := false
 	if close {
@@ -169,7 +162,7 @@ func (b *inboxBook) clearSupersededReplyDraft(it *InboxItem, closeWhy string, cl
 	}
 	it.Suggestion = nil
 	it.ReplyInstruction = nil
-	clearDraft(it)
+	it.ClearDraft()
 	if !close && it.Agent != nil && it.Handling != nil {
 		it.SetHandling(HandlingDone, "", now)
 	}

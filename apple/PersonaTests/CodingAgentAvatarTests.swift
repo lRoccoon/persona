@@ -1,5 +1,7 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Persona
 import PersonaWire
 
@@ -173,5 +175,67 @@ struct CodingAgentAvatarTests {
         let unlabeled = CodingAgentIdentity(Self.session(#","agent":"antigravity-desktop","model":"gemini-4-neon-xhigh""#))
         #expect(unlabeled.brand == Theme.Brand.agy)
         #expect(unlabeled.name == "Antigravity Desktop")
+    }
+
+    @Test func unifiedBrandResolverAgreesAcrossUsageAgentsSessionsAndHarnessInfo() {
+        let brands: [(agent: String, brand: String, name: String)] = [
+            ("claude", Theme.Brand.claude, "Claude Code"),
+            ("codex", Theme.Brand.openAI, "Codex"),
+            ("trae", Theme.Brand.trae, "TRAE"),
+            ("traex", Theme.Brand.trae, Session.traeCLIName),
+            ("trae-cli", Theme.Brand.trae, Session.traeCLIName),
+            ("agy", Theme.Brand.agy, "Antigravity CLI"),
+            ("antigravity-desktop", Theme.Brand.agy, "Antigravity Desktop"),
+            ("gemini", Theme.Brand.gemini, "Gemini CLI"),
+            ("cursor", Theme.Brand.cursor, "Cursor"),
+            ("grok", Theme.Brand.grok, "Grok"),
+            ("kimi", Theme.Brand.kimi, "Kimi"),
+            ("dsh", Theme.Brand.dsh, "DSH"),
+            ("copilot", Theme.Brand.copilot, "GitHub Copilot"),
+            ("opencode", Theme.Brand.opencode, "opencode"),
+            ("pi", Theme.Brand.pi, "pi"),
+        ]
+        for entry in brands {
+            let usage = AgentKind(usageAgent: entry.agent)
+            #expect(usage?.brand == entry.brand && usage?.name == entry.name, "usageAgent \(entry.agent)")
+
+            let session = Self.session(",\"agent\":\"\(entry.agent)\"")
+            let kind = AgentKind(session)
+            let identity = CodingAgentIdentity(session)
+            #expect(kind.brand == entry.brand, "AgentKind(session) \(entry.agent)")
+            #expect(identity.brand == entry.brand && identity.name == entry.name, "CodingAgentIdentity(session) \(entry.agent)")
+
+            let harness = SubagentOverview.HarnessInfo(
+                agent: entry.agent, agentLabel: nil, launcher: nil, agentSurface: "cli",
+                sourceKind: nil, displayName: entry.name
+            )
+            let harnessKind = AgentKind(harness)
+            #expect(harnessKind.brand == entry.brand && harnessKind.surface == .cli, "AgentKind(harness) \(entry.agent)")
+        }
+
+        #expect(AgentKind.monogramLetter(for: "  --zeta") == "Z")
+        #expect(AgentKind.monogramLetter(for: "9bot") == "9")
+        #expect(AgentKind.monogramLetter(for: "---") == "?")
+        #expect(HostingEngine.custom("  --nebula").letter == "N")
+    }
+
+    @MainActor @Test func unifiedAgentAvatarHostsAllThreeCompatibilityWrappers() {
+        let session = Self.session(#","agent":"claude","agent_surface":"cli","host":"orca""#)
+        let view = VStack {
+            AgentMark(session, side: Theme.Size.markM)
+            AgentMark(kind: AgentKind(brand: nil, name: "Custom", surface: .cli), side: Theme.Size.markM)
+            CodingAgentAvatar(
+                session: session,
+                side: Theme.Size.iconL,
+                status: .init(state: .working, size: Theme.Size.dot, waiting: false, justFinished: false),
+                backdropOverride: .circle
+            )
+            SessionAvatar(machine: nil, state: .needsYou, size: 40, symbol: Theme.Icon.terminal, dot: true)
+            SessionAvatar(machine: nil, state: .offline, size: 40, dot: true)
+        }
+        let host = UIHostingController(rootView: view)
+        host.view.frame = CGRect(x: 0, y: 0, width: 120, height: 260)
+        host.view.layoutIfNeeded()
+        #expect(host.view.bounds.width == 120 && host.view.bounds.height == 260)
     }
 }

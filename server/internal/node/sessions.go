@@ -114,9 +114,10 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		_ = n.refreshHosts(ctx)
 	}
 	n.mu.Lock()
-	agents := make(map[string]host.Agent, n.panes.AgentCount())
+	v := n.panes.View()
+	agents := make(map[string]host.Agent, v.AgentCount())
 	curTraexLive := map[string]bool{}
-	for id, agent := range n.panes.Agents() {
+	for id, agent := range v.Agents() {
 		agents[id] = agent
 		if agent.Agent == traexAgent {
 			curTraexLive[id] = true
@@ -129,7 +130,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		}
 	}
 	n.traexLive = curTraexLive
-	onList := n.panes.OnAgentsListSnapshot() // replaced whole on every scan commit, never changed in place
+	onList := v.OnAgentsListSnapshot() // replaced whole on every scan commit, never changed in place
 	n.mu.Unlock()
 	n.missingTranscripts.keepOnly(func(id string) bool { _, live := agents[id]; return live })
 
@@ -212,7 +213,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		if a.Agent == "codex" && isCodexWaitID(id) { // opened with no first message: no thread, no transcript yet (codex_waiting.go)
 			n.placeIn(&s, a)
 			codexWaitRow(&s, a)
-			if w := n.codexWaitByID(id); w != nil {
+			if w := n.panes.View().WaitByID(id); w != nil {
 				s.UpdatedAt = w.Began().UTC()
 				if w.Manual() && s.HerdrTabName() != "" {
 					s.Title = s.HerdrTabName()

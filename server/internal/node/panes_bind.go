@@ -186,7 +186,7 @@ func (n *Node) bindPaneSeen(pane, id string, seen func() time.Time) {
 	}
 	var previous string
 	n.state.bindPane(id, pane, &n.mu, func() time.Time {
-		previous = n.panes.Bind(n.paneGrantsLocked(), pane, id)
+		previous = n.panes.Bind(n.paneGrants(), pane, id)
 		if mark := n.agentTerms[pane]; previous != "" && previous != id && mark == previous && host.ParsePane(pane).Kind == host.Orca {
 			delete(n.agentTerms, pane)
 		}
@@ -213,14 +213,27 @@ func (n *Node) bindPaneSeen(pane, id string, seen func() time.Time) {
 	}
 }
 
-// savePaneMove writes what a scan found once it has let go of n.mu (stateFile.movePane). seen is as bindPaneSeen has it.
-func (n *Node) savePaneMove(pane, id string, seen func() time.Time, st *sessionState, left ...string) {
-	n.state.movePane(id, pane, st, left, &n.mu, func() (holder, at string, ran time.Time) {
-		if at = n.panes.PaneOf(id, pane); at != "" && !n.processes.Has(id) {
+// savePaneMove writes what a scan found once it has let go of n.mu (stateFile.movePane). initial is what a record made
+// for it starts from; seen is as bindPaneSeen has it.
+func (n *Node) savePaneMove(pane, id string, seen func() time.Time, initial *sessionState, left ...string) {
+	n.state.movePane(id, pane, initial, left, &n.mu, n.paneNow(pane, id, seen))
+}
+
+// handOverStart is savePaneMove for a pane whose start wrote its record under the placeholder from: id takes it over. It
+// returns false, and writes nothing, when the start has written none.
+func (n *Node) handOverStart(pane, id string, seen func() time.Time, from string, left ...string) bool {
+	return n.state.handOverStart(id, pane, from, append(left, from), &n.mu, n.paneNow(pane, id, seen))
+}
+
+// paneNow tells movePane who holds pane, where session id is and when it was seen there.
+func (n *Node) paneNow(pane, id string, seen func() time.Time) func() (holder, at string, ran time.Time) {
+	return func() (holder, at string, ran time.Time) {
+		v := n.panes.View()
+		if at = v.PaneOf(id, pane); at != "" && !n.processes.Has(id) {
 			ran = seen()
 		}
-		return n.panes.Session(pane), at, ran
-	})
+		return v.Session(pane), at, ran
+	}
 }
 
 // forgetPane drops every binding of pane, a tab the engine just made: the node's, with a row that waited there, and the
@@ -230,8 +243,8 @@ func (n *Node) forgetPane(pane string) {
 	if pane == "" {
 		return
 	}
-	n.mu.Lock()
-	n.panes.Evict(n.paneGrantsLocked(), pane) // the row's record is among those below
+	n.mu.Lock()                              // a binding under way writes its record first, for the look below to find (stateFile.bindPane)
+	n.panes.ForgetPane(n.paneGrants(), pane) // the row's record is among those below
 	n.mu.Unlock()
 	if n.state != nil {
 		n.state.forgetPane(pane)

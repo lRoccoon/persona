@@ -933,7 +933,7 @@ func wakeSlotsStateTestItem(t *testing.T, s *Service, id string) *InboxItem {
 func wakeSlotsStateTestRelease(t *testing.T, s *Service, it *InboxItem) {
 	t.Helper()
 	s.inbox.Hold()
-	s.inbox.resumeInboxWaiting(it, time.Now().UTC())
+	it.ResumeWaiting(time.Now().UTC())
 	s.inbox.Release()
 	if failed := s.saveInbox(context.Background(), []*InboxItem{it}); failed[it.ID] {
 		t.Fatalf("save the released conversation for %s", it.ID)

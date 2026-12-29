@@ -35,7 +35,7 @@ export function MergedBubble({ msg, mid, sid, lineId }: { msg: UserMessage; mid:
   const loadFull = rawTexts.some((item) => item.full_size) && mid && sid ? async () => (
     await Promise.all(rawTexts.map(async (it) => {
       const block = it.full_size ? await fullItem(mid, sid, it.id) : it;
-      if (block.id !== it.id || block.input_generation !== it.input_generation) throw new Error(t("chat-fulltext.failed"));
+      if (block.id !== it.id || it.input_generation && block.input_generation !== it.input_generation) throw new Error(t("chat-fulltext.failed"));
       return parseUserText(block.text ?? "").text;
     }))
   ).filter(Boolean).join("\n\n") : undefined;

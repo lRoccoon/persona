@@ -603,7 +603,7 @@ func TestInboxGroupStateWakeAgentStopWhileLookingClearsAgentBack(t *testing.T) {
 
 	// A newer instruction has already interrupted Agent work, so the stop arrives while handling is looking.
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed}, true, time.Now())
+	it.Tell(inboxNote{Name: prompts.NoteInstructed}, true, time.Now())
 	it.SetHandling(HandlingLooking, "", time.Now())
 	h.Service.inbox.Release()
 	if state, _, back := handlingNow(h, it); state != HandlingLooking || back != HandlingAgent {
@@ -698,11 +698,11 @@ func TestInboxGroupStateWakeOwnSendDuringDueCheck(t *testing.T) {
 			h.Service.inbox.Hold()
 			// This is the persisted state POST /reply leaves: SentOf marks its send and the matter waits.
 			it.Agent.SentOf = it.Last
-			it.Follow = defaultInboxFollow(time.Now().UTC())
+			it.Follow = record.DefaultFollow(time.Now().UTC())
 			it.SetHandling(HandlingWaiting, "", time.Now().UTC())
 			// The scheduled check has begun but its conversation has not answered yet.
 			it.Follow.Checks, it.Follow.CheckAt = 1, nil
-			h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteCheck, Checks: 1}, true, time.Now().UTC())
+			it.Tell(inboxNote{Name: prompts.NoteCheck, Checks: 1}, true, time.Now().UTC())
 			it.SetHandling(HandlingLooking, "", time.Now().UTC())
 			h.Service.inbox.Release()
 			if state, wake, back := handlingNow(h, it); state != HandlingLooking || !wake || back != HandlingWaiting {

@@ -91,25 +91,7 @@ func (ps *extensions) memoryConnector(c connector.Connector) bool {
 	if hp := ps.ownerOf(c); hp != nil {
 		return extension.DeclaresMemorySources(ps.reg.Get(hp.id))
 	}
-	return memoryConnectorIn(ps.reg.List(), c.ID())
-}
-
-// memoryConnectorIn says whether one of list that declares memory_sources contributes connector id (as installed, on
-// or off).
-func memoryConnectorIn(list []*extension.Extension, id string) bool {
-	for _, p := range list {
-		if !extension.DeclaresMemorySources(p) {
-			continue
-		}
-		m := p.Full
-		if m == nil {
-			m = p.Manifest
-		}
-		if slices.ContainsFunc(m.Connectors(), func(c extension.ConnectorItem) bool { return c.ID == id }) {
-			return true
-		}
-	}
-	return false
+	return memoryhost.MemoryConnectorIn(ps.reg.List(), c.ID())
 }
 
 // memoryWithheld says whether name is a read tool of a connector that an extension declaring memory_sources
@@ -176,6 +158,10 @@ func (h *Manager) MemoryRetainConsumer() kbwire.EventConsumer {
 
 func (h *Manager) MemoryRetainAllowed(ctx context.Context, consumer kbwire.EventConsumer, categories []string) (bool, error) {
 	return h.memoryService().MemoryRetainAllowed(ctx, consumer, categories)
+}
+
+func (h *Manager) SupersedeMemorySummary(ctx context.Context, consumer kbwire.EventConsumer, event kbwire.DurableEvent, ref kbwire.DurableSourceRef) error {
+	return h.memoryService().SupersedeMemorySummary(ctx, consumer, event, ref)
 }
 
 func (h *Manager) RetainMemorySource(ctx context.Context, consumer kbwire.EventConsumer, event kbwire.DurableEvent, material kbwire.RetainMaterial, reserve func() (func(), error)) error {

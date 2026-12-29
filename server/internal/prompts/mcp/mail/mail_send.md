@@ -16,6 +16,7 @@ Send after phone approval (clear subject, text, optional html). Replies: in_repl
           "account_id": {"type": "string"},
           "mailbox": {"type": "string"},
           "uid": {"type": "integer", "minimum": 1},
+          "uid_validity": {"type": "integer", "minimum": 0},
           "attachment_id": {"type": "string"},
           "filename": {"type": "string"}
         },

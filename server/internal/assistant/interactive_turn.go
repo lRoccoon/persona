@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/mainchat"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/db"
@@ -119,7 +120,7 @@ func (s *Service) executeInteractiveTurn(ctx context.Context, row db.AssistantTu
 		if err == nil {
 			return "done", result, 0
 		}
-		if errors.Is(err, errStaleInboxTurn) || errors.Is(err, errSuggestionStale) {
+		if errors.Is(err, errStaleInboxTurn) || errors.Is(err, record.ErrSuggestionStale) {
 			return "failed", s.interactiveTurnError(ctx, in, err), 0
 		}
 		return "recording", result, 5 * time.Second // delivery is already confirmed, only retry the record
@@ -194,7 +195,7 @@ func (s *Service) interactiveTurnError(ctx context.Context, in interactiveTurnIn
 	explicitStatus := 0
 	if refused, ok := errors.AsType[*models.PickError](err); ok {
 		explicitStatus, err = refused.Status, refused.Err
-	} else if errors.Is(err, errStaleInboxTurn) || errors.Is(err, errSuggestionStale) {
+	} else if errors.Is(err, errStaleInboxTurn) || errors.Is(err, record.ErrSuggestionStale) {
 		explicitStatus = http.StatusConflict
 	}
 	return interactiveTurnResult{Error: startops.TurnErrorBody(lang, name, explicitStatus, err)}

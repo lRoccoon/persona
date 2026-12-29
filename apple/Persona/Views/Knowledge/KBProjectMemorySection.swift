@@ -22,6 +22,7 @@ nonisolated struct KBProjectMemoryPolicy: Sendable {
 /// Whether a project page is in front (its navigation page is mounted, its tab is picked and the scene is active),
 /// plus the one refresh a hidden page remembers to read when it becomes visible again.
 nonisolated struct KBProjectRefreshGate: Equatable, Sendable {
+    static let initial = KBProjectRefreshGate()
     var mounted = false
     var tabActive = true
     var sceneActive = true
@@ -126,7 +127,7 @@ final class KBProjectMemoryModel {
     private var loadToken = 0
     private var activeLoadToken: Int?
     private var trailingLoad = false
-    private var gate = KBProjectRefreshGate()
+    private var gate: KBProjectRefreshGate = .initial
     private var hasLoadedScope = false
     private var projectID = ""
     private var api: APIClient?

@@ -219,7 +219,7 @@ func TestLiveHerdrResumesThroughTheLauncher(t *testing.T) {
 		list := make([]host.Agent, len(agents))
 		n.mu.Lock()
 		for i, a := range agents {
-			n.panes.Bind(n.paneGrantsLocked(), a.pane, a.id)
+			n.panes.Bind(n.paneGrants(), a.pane, a.id)
 			list[i] = host.Agent{Agent: "claude", PaneID: a.pane}
 		}
 		n.mu.Unlock()

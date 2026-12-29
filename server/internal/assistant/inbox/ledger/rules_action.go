@@ -63,8 +63,8 @@ func (b *Book) PolicyTwinLocked(it *record.InboxItem) string {
 	return ""
 }
 
-// PolicyAutoAgentLocked is the auto-start treatment its policy gives it. The caller holds mu.
-func (b *Book) PolicyAutoAgentLocked(it *record.InboxItem) string {
+// policyAutoAgentLocked is the auto-start treatment its policy gives it. The caller holds mu.
+func (b *Book) policyAutoAgentLocked(it *record.InboxItem) string {
 	if p := b.PolicyOfLocked(it); p != nil && b.PolicyTwinLocked(it) != TwinNever {
 		return p.AutoAgent
 	}

@@ -322,23 +322,38 @@ function rememberSessionContext(sessionContexts, contextId, binding) {
   }
 }
 
-function pruneTasks(taskStore, now = Date.now()) {
+function pruneTasks(taskStore, now = Date.now(), maxTasks = MAX_TASKS) {
   for (const [id, task] of taskStore.entries()) {
+    if (task.status?.state === 'working') continue;
     if (now - task.updatedAt > TASK_TTL_MS) {
       taskStore.delete(id);
     }
   }
-  while (taskStore.size > MAX_TASKS) {
-    const oldestId = taskStore.keys().next().value;
-    taskStore.delete(oldestId);
+  if (taskStore.size <= maxTasks) return;
+  for (const [id, task] of taskStore.entries()) {
+    if (taskStore.size <= maxTasks) break;
+    if (task.status?.state === 'working') continue;
+    taskStore.delete(id);
   }
 }
 
-function saveTask(taskStore, task) {
+function saveTask(taskStore, task, maxTasks = MAX_TASKS) {
   task.updatedAt = Date.now();
   taskStore.delete(task.id);
   taskStore.set(task.id, task);
-  pruneTasks(taskStore, task.updatedAt);
+  pruneTasks(taskStore, task.updatedAt, maxTasks);
+}
+
+function saveIfCurrentTask(taskStore, task, maxTasks = MAX_TASKS) {
+  if (taskStore.get(task.id) !== task) return false;
+  saveTask(taskStore, task, maxTasks);
+  return true;
+}
+
+async function interruptTaskOnce(task, hubClient) {
+  if (!task || task.interrupted || !task.machineId || !task.sessionId) return;
+  task.interrupted = true;
+  await hubClient.interrupt(task.machineId, task.sessionId);
 }
 
 function serializeTask(task) {
@@ -355,7 +370,6 @@ async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   if (rawContentLen !== undefined) {
     const declared = Number(rawContentLen);
     if (Number.isFinite(declared) && declared > maxBytes) {
-      req.resume();
       return { ok: false, status: 413, error: 'Payload Too Large' };
     }
   }
@@ -375,7 +389,6 @@ async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
       if (settled) return;
       totalBytes += chunk.length;
       if (totalBytes > maxBytes) {
-        req.resume();
         finish({ ok: false, status: 413, error: 'Payload Too Large' });
         return;
       }
@@ -399,6 +412,12 @@ async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 
     req.on('error', () => {
       finish({ ok: false, status: 400, parseError: true });
+    });
+
+    req.on('close', () => {
+      if (!req.complete) {
+        finish({ ok: false, status: 400, parseError: true });
+      }
     });
   });
 }
@@ -437,10 +456,11 @@ async function executeCommand(cmd, hubClient, { contextId = '', sessionContexts,
     isCancelled: () => Boolean(taskState?.cancelled),
     onTarget: (target) => {
       if (taskState) {
-        taskState.machineId = target.machineId;
-        taskState.sessionId = target.sessionId;
+        taskState.machineId = target?.machineId || '';
+        taskState.sessionId = target?.sessionId || '';
       }
     },
+    interrupt: taskState ? () => interruptTaskOnce(taskState, hubClient) : undefined,
     onChunk: (delta, lastChunk) => {
       if (onChunk && !taskState?.cancelled) {
         onChunk(delta, lastChunk);
@@ -456,7 +476,7 @@ async function executeCommand(cmd, hubClient, { contextId = '', sessionContexts,
   return { state: 'completed', text: res.text };
 }
 
-async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionContexts }) {
+async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionContexts, maxTasks = MAX_TASKS }) {
   if (!frame || typeof frame !== 'object' || Array.isArray(frame) || typeof frame.method !== 'string') {
     writeJson(res, 400, {
       jsonrpc: '2.0',
@@ -468,10 +488,10 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
 
   const id = frame.id ?? null;
   const method = frame.method;
-  const params = frame.params && typeof frame.params === 'object' ? frame.params : {};
+  const params = frame.params && typeof frame.params === 'object' && !Array.isArray(frame.params) ? frame.params : {};
 
   if (method === 'tasks/get' || method === 'GetTask') {
-    pruneTasks(taskStore);
+    pruneTasks(taskStore, Date.now(), maxTasks);
     const taskId = String(params.id || params.taskId || '');
     const task = taskId ? taskStore.get(taskId) : null;
     if (!task) {
@@ -487,7 +507,7 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
   }
 
   if (method === 'tasks/cancel' || method === 'CancelTask') {
-    pruneTasks(taskStore);
+    pruneTasks(taskStore, Date.now(), maxTasks);
     const taskId = String(params.id || params.taskId || '');
     const task = taskId ? taskStore.get(taskId) : null;
     if (!task) {
@@ -524,10 +544,8 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
       state: 'canceled',
       timestamp: new Date().toISOString()
     };
-    saveTask(taskStore, task);
-    if (task.machineId && task.sessionId) {
-      await hubClient.interrupt(task.machineId, task.sessionId);
-    }
+    saveIfCurrentTask(taskStore, task, maxTasks);
+    await interruptTaskOnce(task, hubClient);
     writeJson(res, 200, {
       jsonrpc: '2.0',
       id,
@@ -562,7 +580,7 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
   }
 
   const taskId = String(params.id || params.taskId || params.message?.taskId || randomUUID());
-  pruneTasks(taskStore);
+  pruneTasks(taskStore, Date.now(), maxTasks);
   const existingTask = taskStore.get(taskId);
   if (existingTask && existingTask.status?.state === 'working') {
     writeJson(res, 200, {
@@ -583,10 +601,11 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
     createdAt: Date.now(),
     updatedAt: Date.now(),
     cancelled: false,
+    interrupted: false,
     machineId: '',
     sessionId: ''
   };
-  saveTask(taskStore, task);
+  saveTask(taskStore, task, maxTasks);
 
   const cmd = classifyRelayCommand(text);
 
@@ -600,7 +619,7 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
       const ts = new Date().toISOString();
       if (task.cancelled || outcome.canceled) {
         task.status = { state: 'canceled', timestamp: ts };
-        saveTask(taskStore, task);
+        saveIfCurrentTask(taskStore, task, maxTasks);
         writeJson(res, 200, { jsonrpc: '2.0', id, result: serializeTask(task) });
         return;
       }
@@ -615,16 +634,24 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
           parts: [{ kind: 'text', text: outcome.text }]
         }
       ];
-      saveTask(taskStore, task);
+      saveIfCurrentTask(taskStore, task, maxTasks);
       writeJson(res, 200, { jsonrpc: '2.0', id, result: serializeTask(task) });
     } catch (err) {
+      if (task.cancelled) {
+        if (task.status?.state !== 'canceled') {
+          task.status = { state: 'canceled', timestamp: new Date().toISOString() };
+        }
+        saveIfCurrentTask(taskStore, task, maxTasks);
+        writeJson(res, 200, { jsonrpc: '2.0', id, result: serializeTask(task) });
+        return;
+      }
       const msg = err?.message || 'Hub request failed';
       task.status = {
         state: 'failed',
         message: { role: 'agent', parts: [{ kind: 'text', text: msg }] },
         timestamp: new Date().toISOString()
       };
-      saveTask(taskStore, task);
+      saveIfCurrentTask(taskStore, task, maxTasks);
       writeJson(res, 200, {
         jsonrpc: '2.0',
         id,
@@ -648,9 +675,12 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
 
   let clientClosed = false;
   res.on('close', () => {
-    if (!res.writableFinished) {
+    if (!res.writableFinished && task.status?.state === 'working') {
       clientClosed = true;
       task.cancelled = true;
+      task.status = { state: 'canceled', timestamp: new Date().toISOString() };
+      saveIfCurrentTask(taskStore, task, maxTasks);
+      void interruptTaskOnce(task, hubClient);
     }
   });
 
@@ -700,8 +730,10 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
     });
 
     if (clientClosed) {
-      task.status = { state: 'canceled', timestamp: new Date().toISOString() };
-      saveTask(taskStore, task);
+      if (task.status?.state !== 'canceled') {
+        task.status = { state: 'canceled', timestamp: new Date().toISOString() };
+      }
+      saveIfCurrentTask(taskStore, task, maxTasks);
       res.end();
       return;
     }
@@ -709,7 +741,7 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
     const doneTs = new Date().toISOString();
     if (task.cancelled || outcome.canceled) {
       task.status = { state: 'canceled', timestamp: doneTs };
-      saveTask(taskStore, task);
+      saveIfCurrentTask(taskStore, task, maxTasks);
       sendSse({
         jsonrpc: '2.0',
         id,
@@ -735,7 +767,7 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
       timestamp: doneTs
     };
     task.artifacts = [finalArtifact];
-    saveTask(taskStore, task);
+    saveIfCurrentTask(taskStore, task, maxTasks);
 
     sendSse({
       jsonrpc: '2.0',
@@ -764,8 +796,10 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
     res.end();
   } catch (err) {
     if (clientClosed || task.cancelled) {
-      task.status = { state: 'canceled', timestamp: new Date().toISOString() };
-      saveTask(taskStore, task);
+      if (task.status?.state !== 'canceled') {
+        task.status = { state: 'canceled', timestamp: new Date().toISOString() };
+      }
+      saveIfCurrentTask(taskStore, task, maxTasks);
       res.end();
       return;
     }
@@ -775,7 +809,7 @@ async function handleA2aRequest(frame, res, { hubClient, taskStore, sessionConte
       message: { role: 'agent', parts: [{ kind: 'text', text: msg }] },
       timestamp: new Date().toISOString()
     };
-    saveTask(taskStore, task);
+    saveIfCurrentTask(taskStore, task, maxTasks);
     sendSse({
       jsonrpc: '2.0',
       id,
@@ -808,7 +842,7 @@ async function handleMcpRequest(frame, res, { hubClient }) {
 
   const id = frame.id ?? null;
   const method = frame.method;
-  const params = frame.params && typeof frame.params === 'object' ? frame.params : {};
+  const params = frame.params && typeof frame.params === 'object' && !Array.isArray(frame.params) ? frame.params : {};
 
   if (method === 'notifications/initialized' || (method.startsWith('notifications/') && frame.id === undefined)) {
     res.writeHead(202);
@@ -947,6 +981,7 @@ export function createXiaoYiCloudServer(cfg, options = {}) {
 
   const taskStore = new Map();
   const sessionContexts = new Map();
+  const maxTasks = Number.isInteger(options.maxTasks) && options.maxTasks > 0 ? options.maxTasks : MAX_TASKS;
   let boundOrigin = '';
 
   const server = http.createServer(async (req, res) => {
@@ -994,26 +1029,49 @@ export function createXiaoYiCloudServer(cfg, options = {}) {
         return;
       }
 
-      const bodyResult = await readJsonBody(req, options.maxBodyBytes || MAX_BODY_BYTES);
+      const maxBodyBytes = options.maxBodyBytes || MAX_BODY_BYTES;
+      const bodyResult = await readJsonBody(req, maxBodyBytes);
       if (!bodyResult.ok) {
         if (bodyResult.status === 413) {
-          req.resume();
+          const payload = {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32000, message: 'Payload Too Large' }
+          };
+          if (req.complete) {
+            writeJson(res, 413, payload, { Connection: 'close' });
+            return;
+          }
+          let drained = 0;
+          const drainCap = maxBodyBytes + 2 * 1024 * 1024;
+          let resFinished = false;
+          let reqDrained = false;
+          const closeSocket = () => {
+            clearTimeout(destroyTimer);
+            try { req.socket?.end(); } catch (_) {}
+          };
           const destroyTimer = setTimeout(() => {
-            if (!req.complete) {
-              try { req.destroy(); } catch (_) {}
-            }
+            try { req.destroy(); } catch (_) {}
           }, 2000);
           if (typeof destroyTimer.unref === 'function') destroyTimer.unref();
-          writeJson(
-            res,
-            413,
-            {
-              jsonrpc: '2.0',
-              id: null,
-              error: { code: -32000, message: 'Payload Too Large' }
-            },
-            { Connection: 'close' }
-          );
+          req.on('data', (chunk) => {
+            drained += chunk.length;
+            if (drained > drainCap) {
+              clearTimeout(destroyTimer);
+              try { req.destroy(); } catch (_) {}
+            }
+          });
+          req.once('end', () => {
+            reqDrained = true;
+            if (resFinished) closeSocket();
+          });
+          req.once('close', () => clearTimeout(destroyTimer));
+          res.once('finish', () => {
+            resFinished = true;
+            if (reqDrained) closeSocket();
+          });
+          req.resume();
+          writeJson(res, 413, payload);
           return;
         }
         writeJson(res, 400, {
@@ -1025,7 +1083,7 @@ export function createXiaoYiCloudServer(cfg, options = {}) {
       }
 
       if (urlPath === '/a2a') {
-        await handleA2aRequest(bodyResult.value, res, { hubClient, taskStore, sessionContexts });
+        await handleA2aRequest(bodyResult.value, res, { hubClient, taskStore, sessionContexts, maxTasks });
       } else {
         await handleMcpRequest(bodyResult.value, res, { hubClient });
       }

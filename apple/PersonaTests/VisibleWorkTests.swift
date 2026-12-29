@@ -1,3 +1,4 @@
+import BeautifulUI
 import SwiftUI
 import Testing
 @testable import Persona
@@ -289,5 +290,122 @@ import UIKit
         front.target = "probe"
         await settle()
         #expect(moving(try #require(face(in: window))))
+    }
+
+    private struct ArcPage<Arc: View>: View {
+        var front: Front
+        @ViewBuilder var arc: () -> Arc
+        var body: some View {
+            arc()
+                .environment(\.tabIsActive, front.active)
+                .environment(\.scenePhase, front.phase)
+        }
+    }
+
+    private struct ArcScrollPage<Arc: View>: View {
+        var front: Front
+        @ViewBuilder var arc: () -> Arc
+        var body: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: 180).id("top")
+                        arc().frame(width: 40, height: 40).id("probe")
+                        Color.clear.frame(height: 300).id("bottom")
+                    }
+                }
+                .onChange(of: front.target) { _, target in proxy.scrollTo(target, anchor: .top) }
+            }
+            .environment(\.tabIsActive, front.active)
+            .environment(\.scenePhase, front.phase)
+            .ignoresSafeArea()
+        }
+    }
+
+    private func spinningArc(in view: UIView) -> SpinningArcView? {
+        if let arc = view as? SpinningArcView { return arc }
+        return view.subviews.lazy.compactMap { spinningArc(in: $0) }.first
+    }
+
+    @Test func workingArcAndBUISpinnerShareFrameRateControlAndPauseForTabSceneAndUnmount() async throws {
+        let cases: [(name: String, expectedPeriod: Double, make: () -> AnyView)] = [
+            ("WorkingArc", Theme.Motion.workingArcTurn, { AnyView(WorkingArc(size: 24)) }),
+            ("BUISpinner", 0.7, { AnyView(BUISpinner(size: 24)) }),
+        ]
+        for entry in cases {
+            let front = Front()
+            let window = try makeWindow()
+            window.rootViewController = UIHostingController(rootView: ArcPage(front: front) { entry.make() })
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+            await settle()
+            let view = try #require(spinningArc(in: window), "\(entry.name) must render through SpinningArcView")
+            let anim = try #require(view.activeSpinAnimation, "\(entry.name) must animate while visible")
+            #expect(anim.duration == entry.expectedPeriod)
+            #expect(anim.preferredFrameRateRange.minimum == Theme.Motion.breathMinimumFPS)
+            #expect(anim.preferredFrameRateRange.preferred == Theme.Motion.breathPreferredFPS)
+            #expect(anim.preferredFrameRateRange.maximum == Theme.Motion.breathPreferredFPS)
+            #expect(view.hitTest(.zero, with: nil) == nil)
+
+            front.active = false
+            await settle()
+            #expect(!view.isSpinning, "\(entry.name) must pause on an inactive tab")
+
+            front.active = true
+            await settle()
+            #expect(view.isSpinning, "\(entry.name) must resume when its tab returns")
+
+            front.phase = .background
+            await settle()
+            #expect(!view.isSpinning, "\(entry.name) must pause in background scenes")
+
+            front.phase = .active
+            await settle()
+            #expect(view.isSpinning, "\(entry.name) must resume when the scene becomes active")
+
+            window.rootViewController = nil
+            await settle()
+            #expect(!view.isSpinning, "\(entry.name) must stop on unmount")
+        }
+    }
+
+    @Test func buiSpinnerPausesWhenScrolledOffScreenAndResumesOnReturn() async throws {
+        let front = Front()
+        let window = try makeWindow()
+        window.rootViewController = UIHostingController(rootView: ArcScrollPage(front: front) { BUISpinner(size: 24) })
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+        await settle()
+        let view = try #require(spinningArc(in: window))
+        #expect(view.isSpinning, "visible BUISpinner spins on screen")
+        front.target = "bottom"
+        await settle()
+        #expect(!view.isSpinning, "scrolled-off BUISpinner pauses via VisibleWork")
+        front.target = "probe"
+        await settle()
+        #expect(view.isSpinning, "BUISpinner resumes when scrolled back into view")
+    }
+
+    @Test func spinningArcViewPreservesPhaseAndStopsOnDismantle() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let view = SpinningArcView(frame: CGRect(x: 10, y: 10, width: 24, height: 24))
+        view.configure(trackColor: nil, headColor: UIColor.orange.cgColor, lineWidth: 2, period: 1.0,
+                       from: 0, to: 0.72, roundCap: true, displayScale: 3, moving: true)
+        #expect(!view.isSpinning, "unattached view cannot animate")
+        window.addSubview(view)
+        view.layoutIfNeeded()
+        let before = try #require(view.activeSpinAnimation)
+        #expect(before.preferredFrameRateRange.minimum == SpinningArc.defaultMinimumFPS)
+        #expect(before.preferredFrameRateRange.preferred == SpinningArc.defaultPreferredFPS)
+        view.configure(trackColor: UIColor.gray.cgColor, headColor: UIColor.blue.cgColor, lineWidth: 2, period: 1.0,
+                       from: 0, to: 0.72, roundCap: true, displayScale: 2, moving: true)
+        let after = try #require(view.activeSpinAnimation)
+        #expect(before.beginTime == after.beginTime, "color updates preserve spin phase")
+        view.configure(trackColor: nil, headColor: UIColor.blue.cgColor, lineWidth: 2, period: 0.5,
+                       from: 0, to: 0.72, roundCap: true, displayScale: 2, moving: true)
+        #expect(view.activeSpinAnimation?.duration == 0.5, "period change updates animation")
+        view.stop()
+        #expect(!view.isSpinning)
+        view.removeFromSuperview()
     }
 }

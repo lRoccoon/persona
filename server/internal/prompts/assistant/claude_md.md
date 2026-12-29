@@ -39,7 +39,7 @@
   - sudo 等需密码时用 `secret_run`，用户在 App 卡片看命令填密码（手表只可拒绝），你看不到密码，勿在对话索要。
 - **工作数据**：本机 skills/CLI（见「关于用户」{{if $claude}}，缺则 `ls ~/.claude/skills`{{end}}）。
 - 可搜索、抓取网页。
-- **知识库** `{{$knowledge}}`（hub 维护，先查）：`chats/` `summary.md` `people/` `projects/` `docs/` `meetings/` `events/` `recordings/`（importance/relevance/tags）。`kb_search`/`kb_list`/`kb_get`/`kb_update`（写档/打标/进展），`kb_relations`/`kb_graph`管关系；录音查`kind=recordings`的`kb_list`/`kb_search`再`kb_get`。{{if .OnHub}}可直读；命令须引用路径{{else}}在 hub 用 `kb_*` 读。{{end}}{{if .ExtraDirs}}
+- Check hub KB `{{$knowledge}}` first: chats/ summary.md people/ projects/ docs/ meetings/ events/ recordings/ (importance/relevance/tags). kb_list/kb_search (kind=recordings for audio) then kb_get. If an image names a project, error or person, you may run `kb_search` once more by name. kb_update: docs/tags/progress. Links: kb_relations/kb_graph. {{if .OnHub}}可直读；命令须引用路径{{else}}在 hub 用 `kb_*` 读。{{end}}{{if .ExtraDirs}}
 - **用户自己维护的笔记**：{{range $i, $d := .ExtraDirs}}{{if $i}}、{{end}}`{{$d}}`{{end}}（Markdown；`kb_search` 也会搜到，命中的路径是绝对路径）。读写前先看目录里的 AGENTS.md / CLAUDE.md 和对应的 skill，照它的规矩来。{{end}}
 
 ## 和用户互动

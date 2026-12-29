@@ -159,24 +159,3 @@ func ScopeInboxTasks(repo string, keys []string, tasks []prompts.InboxTask, look
 	}
 	return out
 }
-
-// InboxTaskLinkEligible reports whether an Inbox item is eligible for automatic task linking.
-// Bot/app notifications are excluded except legacy Lark human private chats carrying an ou_ sender tag.
-func InboxTaskLinkEligible(source, kind, thread string, hasOwnerPromise bool, eachTag func(func(key, value string))) bool {
-	if source == "larkcli" && (kind == "bot_handoff" || hasOwnerPromise) {
-		return false
-	}
-	if kind != "bot" {
-		return true
-	}
-	if !strings.HasPrefix(thread, "larkcli:chat:") || eachTag == nil {
-		return false
-	}
-	human := false
-	eachTag(func(key, value string) {
-		if key == "sender" && strings.HasPrefix(value, "ou_") {
-			human = true
-		}
-	})
-	return human
-}

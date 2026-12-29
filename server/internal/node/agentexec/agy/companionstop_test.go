@@ -33,10 +33,7 @@ func companionStartStateDeps(t *testing.T, ended time.Time, present bool) Compan
 	dir := t.TempDir()
 	return CompanionStopDeps{
 		Now:                time.Now,
-		Lock:               func() {},
-		Unlock:             func() {},
-		Rows:               func(string) []CompanionAgentRow { return nil },
-		Reports:            func() []CompanionHookReport { return nil },
+		Look:               func(string) ([]CompanionAgentRow, []CompanionHookReport) { return nil, nil },
 		RootFor:            func(string) string { return dir },
 		ConversationID:     func(id string) (string, bool) { return id, true },
 		IsAssistantSession: func(string) bool { return false },

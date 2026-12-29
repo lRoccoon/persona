@@ -165,7 +165,7 @@ final class LarkChatBook {
     /// Every message seen on screen this visit; `LarkPager.seen` gets the ones the jump buttons count at once and
     /// the rest before a read report.
     var seen: Set<String> = []
-    var receipts = LarkReadReceipts()
+    lazy var receipts = LarkReadReceipts()
     var reportTask: Task<Void, Never>?
     var receiptTask: Task<Void, Never>?
     /// How many times the user's finger took the list: Jump to Latest tells a reader who went back up from one who did not.

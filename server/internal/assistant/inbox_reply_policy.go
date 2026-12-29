@@ -10,300 +10,22 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
-	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxsend"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // Server-side reply policy gates for Inbox owner drafts. The legacy Task 2 schema and the upstream compiled schema
 // share the same fresh visibility boundary, but each interprets only its own explicit configuration fields.
 
-// legacyReplyPolicyConfig is the root forwarder of inboxsend.IsLegacyReplyPolicyConfig (#34788, Lane I1).
-func legacyReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	return inboxsend.IsLegacyReplyPolicyConfig(cfg)
-}
-
-// replyPolicyConfigOf is the root forwarder of inboxsend.ReplyPolicyConfigOf (#34788, Lane I1).
-func replyPolicyConfigOf(input any) *assistantwire.InboxReplyPolicyConfig {
-	return inboxsend.ReplyPolicyConfigOf(input)
-}
-
-const (
-	ReplyRouteOwnerDraft = "owner_draft"
-	ReplyRouteBot        = "bot"
-	ReplyRouteOwnerOnly  = "owner_only"
-	ReplyRouteNoReply    = "no_reply"
-)
-
-var errReplyPolicyDenied = errCannotReply
-
-// replyPolicyCategories is the root alias of the pure legacy-schema table that moved to inboxsend (#34788, Lanes I1/I2).
-var (
-	replyPolicyCategories = inboxsend.LegacyReplyPolicyCategories
-)
-
-// validReplyRoute was the root forwarder of inboxsend.ValidLegacyReplyRoute (#34788, Lane I1);
-// callers now use the shared rule directly.
-// validReplyPolicyConfig is the root forwarder of
-// inboxsend.ValidLegacyReplyPolicyConfig (#34788, Lane I1).
-func validReplyPolicyConfig(cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	return inboxsend.ValidLegacyReplyPolicyConfig(cfg)
-}
-
-// replyPolicyApplies selects sources explicitly, or every source when an enabled policy has no source list. A disabled
-// or nil policy is the compatibility path: none of the gates changes existing behavior.
-func replyPolicyApplies(input any, source string) bool {
-	cfg := replyPolicyConfigOf(input)
-	if cfg == nil || !cfg.Enabled {
-		return false
-	}
-	if !legacyReplyPolicyConfig(cfg) {
-		policy := compileReplyPolicy(cfg)
-		if !policy.enabled {
-			return false
-		}
-		if len(policy.sources) == 0 {
-			return true
-		}
-		return policy.sources[strings.TrimSpace(source)]
-	}
-	if len(cfg.Sources) == 0 {
-		return true
-	}
-	for _, candidate := range cfg.Sources {
-		if candidate == source {
-			return true
-		}
-	}
-	return false
-}
-
-func replyPolicySourcesApply(input any, sources []string) bool {
-	cfg := replyPolicyConfigOf(input)
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		policy := compileReplyPolicy(cfg)
-		if !policy.enabled {
-			return false
-		}
-		if len(policy.sources) == 0 {
-			return true
-		}
-	}
-	for _, source := range sources {
-		if replyPolicyApplies(cfg, source) {
-			return true
-		}
-	}
-	return false
-}
-
-// replyPolicyItemApplies follows merged text, not just the survivor's current source. ReplyContentSources survives Undo
-// because Undo does not remove the member text already copied into the survivor's context.
-func replyPolicyItemApplies(input any, it *InboxItem) bool {
-	cfg := replyPolicyConfigOf(input)
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		return compileReplyPolicy(cfg).appliesToItem(it)
-	}
-	return it != nil && replyPolicySourcesApply(cfg, record.ReplyPolicySourceSet(it))
-}
-
-func replyRoute(category string, input any) string {
-	cfg := replyPolicyConfigOf(input)
-	if cfg == nil || !cfg.Enabled {
-		return ""
-	}
-	category = strings.TrimSpace(category)
-	if !legacyReplyPolicyConfig(cfg) {
-		_, route, err := compileReplyPolicy(cfg).resolve(category)
-		if err != nil {
-			return ReplyRouteOwnerOnly
-		}
-		return route
-	}
-	return inboxsend.LegacyReplyRouteFor(category, cfg)
-}
-
-// replyPolicyClassificationCurrent is the legacy schema's "classify again?" check. The compiled schema never asks it:
-// its gates authorize through replyPolicySpec.allowsOwnerDraft, so a compiled configuration is never current here.
-func replyPolicyClassificationCurrent(it *InboxItem, input any) bool {
-	cfg := replyPolicyConfigOf(input)
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		return false
-	}
-	if it == nil {
-		return false
-	}
-	if !replyPolicyItemApplies(cfg, it) {
-		return true
-	}
-	if it.ReplyClassifiedOf == "" || it.ReplyClassifiedOf != record.ReplyPolicyContentVersion(it) || it.ReplyPolicyRev == "" || it.ReplyPolicyRev != cfg.Revision {
-		return false
-	}
-	// A definitively non-draft result is already fail closed, including an unknown produced by a failed review. Only an
-	// owner-draft route needs the independent review bit; turning that requirement on reclassifies an existing draft.
-	if replyRoute(it.ReplyCategory, cfg) != ReplyRouteOwnerDraft {
-		return true
-	}
-	return !cfg.RequireIndependentReview || it.ReplyReviewed
-}
-
-func replyPolicySnapshotCurrent(it *InboxItem, input any) bool {
-	cfg := replyPolicyConfigOf(input)
-	if it == nil || !replyPolicyItemApplies(cfg, it) {
-		return true
-	}
-	if !replyPolicyClassificationCurrent(it, cfg) {
-		return false
-	}
-	route := replyRoute(it.ReplyCategory, cfg)
-	return route == ReplyRouteOwnerDraft && it.ReplyMode == route
-}
-
-// replyPolicyQueuePending leaves a not-yet-classified item queued without starting work. The next pass classifies it;
-// only a current, definitively non-owner-draft route is released like TwinNever.
-func replyPolicyQueuePending(it *InboxItem, cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	if !legacyReplyPolicyConfig(cfg) {
-		return false
-	}
-	return replyPolicyItemApplies(cfg, it) && validReplyPolicyConfig(cfg) && !replyPolicyClassificationCurrent(it, cfg)
-}
-
-func replyPolicyQueueBlocked(it *InboxItem, cfg *assistantwire.InboxReplyPolicyConfig) bool {
-	if !legacyReplyPolicyConfig(cfg) {
-		return false
-	}
-	if !replyPolicyItemApplies(cfg, it) {
-		return false
-	}
-	if !validReplyPolicyConfig(cfg) {
-		return true
-	}
-	if !replyPolicyClassificationCurrent(it, cfg) {
-		return false
-	}
-	route := replyRoute(it.ReplyCategory, cfg)
-	return route != ReplyRouteOwnerDraft || it.ReplyMode != route
-}
-
-func replyPolicySuggestionGate(it *InboxItem, kind string, cfg *assistantwire.InboxReplyPolicyConfig) error {
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		policy := compileReplyPolicy(cfg)
-		if kind != SuggestReply && kind != SuggestAgent || !policy.appliesToItem(it) {
-			return nil
-		}
-		return policy.allowsOwnerDraft(it.ReplyPolicy, record.ReplyPolicyContentVersion(it))
-	}
-	if (kind != SuggestReply && kind != SuggestAgent) || !replyPolicyItemApplies(cfg, it) {
-		return nil
-	}
-	if !replyPolicySnapshotCurrent(it, cfg) {
-		return errReplyPolicyDenied
-	}
-	return nil
-}
-
-// replyPolicyActionGate binds both reply and Agent confirmations to the classification the owner saw. In particular,
-// an Agent suggestion created before a policy was enabled, or before its category became restricted, cannot execute.
-func replyPolicyActionGate(it *InboxItem, g *InboxSuggestion, cfg *assistantwire.InboxReplyPolicyConfig) error {
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		policy := compileReplyPolicy(cfg)
-		if g == nil || g.Kind != SuggestReply && g.Kind != SuggestAgent || !policy.appliesToItem(it) {
-			return nil
-		}
-		return verifyReplyPolicySuggestionLocked(it, g, record.SuggestionAttempt(it, g.Version), policy)
-	}
-	if g == nil || g.Kind != SuggestReply && g.Kind != SuggestAgent || !replyPolicyItemApplies(cfg, it) {
-		return nil
-	}
-	if !replyPolicySnapshotCurrent(it, cfg) || g.ReplyCategory != it.ReplyCategory || g.ReplyMode != it.ReplyMode ||
-		g.ReplyClassifiedOf != it.ReplyClassifiedOf || g.ReplyPolicyRev != it.ReplyPolicyRev || g.ReplyReviewed != it.ReplyReviewed {
-		return errReplyPolicyDenied
-	}
-	return nil
-}
-
-func replyPolicySendGate(it *InboxItem, g *InboxSuggestion, cfg *assistantwire.InboxReplyPolicyConfig) error {
-	// Compiled suggestions are authorized by verifyReplyPolicySuggestionLocked / verifyReplyPolicySendAttemptLocked,
-	// which preserve the durable-attempt error mapping. This early gate belongs only to the legacy field snapshot.
-	if legacyReplyPolicyConfig(cfg) && g != nil && g.Kind == SuggestReply && replyPolicyItemApplies(cfg, it) {
-		return replyPolicyActionGate(it, g, cfg)
-	}
-	return nil
-}
-
-// mirroredLegacyReply identifies the AI draft exposed to old clients through agent.draft. A direct owner-authored reply
-// without this mirror stays on the legacy /reply path; a reply that edits the mirrored draft is still an AI suggestion
-// confirmation and must pass the same edit veto and snapshot authorization as the versioned suggestion API.
-func mirroredLegacyReply(it *InboxItem) *InboxSuggestion {
-	if it == nil || it.Agent == nil || it.Agent.State != AgentDrafted {
-		return nil
-	}
-	g := record.CurrentSuggestion(it)
-	if g == nil || g.Kind != SuggestReply || g.Handback || it.Agent.Draft == "" || it.Agent.Draft != g.Text || record.SuggestionAttempt(it, g.Version) != nil {
-		return nil
-	}
-	return g
-}
-
-// replyInstructionForSuggestion returns the latest owner rewrite instruction not consumed by a later owner decision.
-// Reported progress and other unrelated chain entries do not consume it. A published replacement carries the chain ID,
-// but that ID authorizes only the identical generated text; every changed replacement needs its own classification.
-func replyInstructionForSuggestion(it *InboxItem, proposedText string, input any) (*InboxChainEntry, bool) {
-	if it == nil {
-		return nil, false
-	}
-	instruction := it.ReplyInstruction
-	if instruction == nil {
-		instruction = record.ChainReplyInstruction(it.Chain)
-	}
-	if instruction == nil {
-		return nil, false
-	}
-	g := record.CurrentSuggestion(it)
-	needsClassification := instruction.ID == "" || g == nil || g.ReplyInstruction != instruction.ID || g.Text != proposedText
-	if !needsClassification {
-		switch policy := input.(type) {
-		case replyPolicySpec:
-			needsClassification = policy.allowsOwnerDraft(g.ReplyPolicy, record.ReplyPolicyContentVersion(it)) != nil
-		default:
-			cfg := replyPolicyConfigOf(input)
-			if legacyReplyPolicyConfig(cfg) {
-				needsClassification = replyPolicyActionGate(it, g, cfg) != nil
-			} else {
-				needsClassification = compileReplyPolicy(cfg).allowsOwnerDraft(g.ReplyPolicy, record.ReplyPolicyContentVersion(it)) != nil
-			}
-		}
-	}
-	return instruction, needsClassification
-}
-
-func snapshotReplyPolicy(g *InboxSuggestion, it *InboxItem, input any) {
-	cfg := replyPolicyConfigOf(input)
-	if g == nil || g.Kind != SuggestReply && g.Kind != SuggestAgent || !replyPolicyItemApplies(cfg, it) {
-		return
-	}
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		g.ReplyPolicy = cloneReplyPolicySnapshot(it.ReplyPolicy)
-		return
-	}
-	g.ReplyCategory, g.ReplyMode = it.ReplyCategory, it.ReplyMode
-	g.ReplyClassifiedOf, g.ReplyPolicyRev, g.ReplyReviewed = it.ReplyClassifiedOf, it.ReplyPolicyRev, it.ReplyReviewed
-}
-
-func strictReplyPolicyCategory(raw string) (string, error) {
-	return inboxsend.StrictReplyPolicyCategory(raw)
-}
-
 // classifyReplyPolicyInput returns only a category. The server, not the model, maps it to a route. Independent review
 // is a second invocation that must reach the same category without seeing the first answer. An owner edit includes the
 // original conversation: words such as "yes, go ahead" derive their authority from that context, not from the edit alone.
 func (s *Service) classifyReplyPolicyInput(ctx context.Context, inputCfg any, in prompts.InboxReplyPolicyInput) (string, error) {
-	cfg := replyPolicyConfigOf(inputCfg)
-	if cfg != nil && !legacyReplyPolicyConfig(cfg) {
-		data := replyPolicyItemData{id: "reply-policy-test", context: in.Context, contentVersion: "reply-policy-test"}
-		snap, err := s.classifyReplyPolicy(ctx, compileReplyPolicy(cfg), data, in.ReplyText)
+	cfg := inboxsend.ReplyPolicyConfigOf(inputCfg)
+	if cfg != nil && !inboxsend.IsLegacyReplyPolicyConfig(cfg) {
+		data := record.NewReplyPolicySubject("reply-policy-test", in.Context)
+		snap, err := s.classifyReplyPolicy(ctx, record.CompileReplyPolicy(cfg), data, in.ReplyText)
 		if snap == nil {
 			return "", err
 		}
@@ -312,7 +34,7 @@ func (s *Service) classifyReplyPolicyInput(ctx context.Context, inputCfg any, in
 	if cfg == nil {
 		return "unknown", errors.New("missing reply policy config")
 	}
-	if !validReplyPolicyConfig(cfg) {
+	if !inboxsend.ValidLegacyReplyPolicyConfig(cfg) {
 		return "unknown", errors.New("invalid reply policy config")
 	}
 	if strings.TrimSpace(in.Text) == "" {
@@ -326,11 +48,11 @@ func (s *Service) classifyReplyPolicyInput(ctx context.Context, inputCfg any, in
 		if err != nil {
 			return "", err
 		}
-		category, err := strictReplyPolicyCategory(raw)
+		category, err := inboxsend.StrictReplyPolicyCategory(raw)
 		if err != nil {
 			return "", err
 		}
-		if !replyPolicyCategories[category] {
+		if !inboxsend.LegacyReplyPolicyCategories[category] {
 			return "", errors.New("invalid reply policy category")
 		}
 		return category, nil
@@ -359,15 +81,15 @@ func (s *Service) classifyReplyPolicyText(ctx context.Context, cfg *assistantwir
 // schema classifies in gateReplyPolicyQueue). Failures are persisted as unknown / owner_only for this exact content and
 // policy revision, so a model outage cannot turn into a draft on a later gate.
 func (s *Service) classifyInboxReplyPolicies(ctx context.Context, input any) {
-	cfg := replyPolicyConfigOf(input)
-	if !legacyReplyPolicyConfig(cfg) || !cfg.Enabled || !validReplyPolicyConfig(cfg) {
+	cfg := inboxsend.ReplyPolicyConfigOf(input)
+	if !inboxsend.IsLegacyReplyPolicyConfig(cfg) || !cfg.Enabled || !inboxsend.ValidLegacyReplyPolicyConfig(cfg) {
 		return
 	}
 	b := &s.inbox
 	b.Hold()
 	var todo []*InboxItem
 	for _, it := range b.Held().Items() {
-		if it.VisibilityExcluded || !it.Open() || !replyPolicyItemApplies(cfg, it) {
+		if it.VisibilityExcluded || !it.Open() || !record.ReplyPolicyApplies(cfg, it) {
 			continue
 		}
 		// Classification runs before escalation. TwinFirst can enqueue an already-tiered FYI item, and an existing
@@ -376,7 +98,7 @@ func (s *Service) classifyInboxReplyPolicies(ctx context.Context, input any) {
 			continue
 		}
 		stale := it.ReplyClassifiedOf != record.ReplyPolicyContentVersion(it) || it.ReplyPolicyRev != cfg.Revision
-		if replyRoute(it.ReplyCategory, cfg) == ReplyRouteOwnerDraft && cfg.RequireIndependentReview && !it.ReplyReviewed {
+		if record.ReplyRoute(it.ReplyCategory, cfg) == record.ReplyRouteOwnerDraft && cfg.RequireIndependentReview && !it.ReplyReviewed {
 			stale = true
 		}
 		if stale {
@@ -407,13 +129,13 @@ func (s *Service) classifyInboxReplyPolicyForDraft(ctx context.Context, id strin
 // classifyInboxReplyPolicyItem classifies one current item under the legacy schema and persists the exact content/policy
 // snapshot. Model failures become the durable unknown/owner_only result; only a failed persistence write is returned.
 func (s *Service) classifyInboxReplyPolicyItem(ctx context.Context, input any, it *InboxItem) error {
-	cfg := replyPolicyConfigOf(input)
-	if !legacyReplyPolicyConfig(cfg) || !cfg.Enabled || !validReplyPolicyConfig(cfg) {
+	cfg := inboxsend.ReplyPolicyConfigOf(input)
+	if !inboxsend.IsLegacyReplyPolicyConfig(cfg) || !cfg.Enabled || !inboxsend.ValidLegacyReplyPolicyConfig(cfg) {
 		return nil
 	}
 	b := &s.inbox
 	b.Hold()
-	if it.VisibilityExcluded || !it.Open() || !replyPolicyItemApplies(cfg, it) || replyPolicyClassificationCurrent(it, cfg) {
+	if it.VisibilityExcluded || !it.Open() || !record.ReplyPolicyApplies(cfg, it) || record.ReplyPolicyClassificationCurrent(it, cfg) {
 		b.Release()
 		return nil
 	}
@@ -444,7 +166,7 @@ func (s *Service) classifyInboxReplyPolicyItem(ctx context.Context, input any, i
 	}
 	w := ledger.BeginWrite(it)
 	it.ReplyCategory = category
-	it.ReplyMode = replyRoute(category, cfg)
+	it.ReplyMode = record.ReplyRoute(category, cfg)
 	it.ReplyClassifiedOf, it.ReplyPolicyRev = version, cfg.Revision
 	it.ReplyReviewed = err == nil && cfg.RequireIndependentReview
 	b.Settle(w)
@@ -461,318 +183,69 @@ func (s *Service) vetoEditedReply(ctx context.Context, id string, in suggestionR
 	if in.Action != suggestConfirm || in.Text == nil || strings.TrimSpace(*in.Text) == "" {
 		return nil
 	}
-	b := &s.inbox
-	b.Hold()
-	it := b.Held().Items()[id]
-	var g *InboxSuggestion
-	if it != nil {
-		g = record.CurrentSuggestion(it)
-	}
-	if it == nil || g == nil || (g.Kind != SuggestReply && g.Kind != SuggestAgent) || g.Version != in.Version || !replyPolicyItemApplies(cfg, it) {
-		b.Release()
-		return nil
-	}
 	text := strings.TrimSpace(*in.Text)
-	original, conversation := g.Text, it.Context
-	b.Release()
-	if text == original {
+	conversation, edited := s.inbox.EditedReply(id, in.Version, text, cfg)
+	if !edited {
 		return nil
 	}
 	category, err := s.classifyReplyPolicyInput(ctx, cfg, prompts.InboxReplyPolicyInput{Text: text, Original: conversation, Edit: true})
-	if err != nil || replyRoute(category, cfg) != ReplyRouteOwnerDraft {
+	if err != nil || record.ReplyRoute(category, cfg) != record.ReplyRouteOwnerDraft {
 		// This veto was required by the enabled policy under which classification just ran. A later disable can restore
 		// legacy behavior for a new attempt, but it cannot retroactively turn this rejected edit into an authorized send.
-		return errReplyPolicyDenied
+		return record.ErrReplyPolicyDenied
 	}
 	return nil
 }
-
-// Default reply-policy category names mapped on the server when inbox.reply_policy.categories is omitted.
-const (
-	// Normal owner-draftable category.
-	ReplyCategoryRoutineReply = "routine_reply"
-
-	// Four owner-only categories: must never produce an AI owner draft or confirmed suggestion send.
-	ReplyCategoryApprovalCommitment = "approval_commitment"
-	ReplyCategorySensitivePersonal  = "sensitive_personal"
-	ReplyCategoryExternalPublic     = "external_public"
-	ReplyCategoryEscalationDecision = "escalation_decision"
-
-	// Five bot categories: must never produce an AI owner draft or confirmed suggestion send.
-	ReplyCategoryBotNotification = "bot_notification"
-	ReplyCategorySystemAlert     = "system_alert"
-	ReplyCategoryWorkflowNotice  = "workflow_notice"
-	ReplyCategoryAutomatedDigest = "automated_digest"
-	ReplyCategoryBotCommand      = "bot_command"
-
-	// No-reply category.
-	ReplyCategoryNoReply = "no_reply"
-)
-
-const defaultReplyPolicyTimeout = 30 * time.Second
 
 // independentReplyPolicyReviewPrompt deliberately contains no first-classifier answer or category list. The second
 // invocation sees the same evidence and must independently return the identical category.
 const independentReplyPolicyReviewPrompt = "independent reply-policy review prompt"
 
-var (
-	errReplyPolicyBlocked         = i18n.ErrEnglish("inbox-errors.reply_policy_blocked")
-	errReplyPolicyUnknownCategory = errors.New("unknown reply policy category")
-	errReplyPolicyInvalidRoute    = errors.New("invalid reply policy route")
-	errReplyPolicyStaleSnapshot   = errors.New("stale reply policy snapshot")
-	errReplyPolicyMissingSnapshot = errors.New("missing reply policy snapshot")
-)
-
-// OwnerOnlyReplyPolicyCategories returns the four default owner-only categories.
-func OwnerOnlyReplyPolicyCategories() []string {
-	return []string{
-		ReplyCategoryApprovalCommitment,
-		ReplyCategorySensitivePersonal,
-		ReplyCategoryExternalPublic,
-		ReplyCategoryEscalationDecision,
-	}
-}
-
-// BotReplyPolicyCategories returns the five default bot categories.
-func BotReplyPolicyCategories() []string {
-	return []string{
-		ReplyCategoryBotNotification,
-		ReplyCategorySystemAlert,
-		ReplyCategoryWorkflowNotice,
-		ReplyCategoryAutomatedDigest,
-		ReplyCategoryBotCommand,
-	}
-}
-
-// DefaultReplyPolicyCategories returns a copy of the built-in server-side category-to-route table.
-func DefaultReplyPolicyCategories() map[string]string {
-	return map[string]string{
-		ReplyCategoryRoutineReply:       assistantwire.ReplyRouteOwnerDraft,
-		ReplyCategoryApprovalCommitment: assistantwire.ReplyRouteOwnerOnly,
-		ReplyCategorySensitivePersonal:  assistantwire.ReplyRouteOwnerOnly,
-		ReplyCategoryExternalPublic:     assistantwire.ReplyRouteOwnerOnly,
-		ReplyCategoryEscalationDecision: assistantwire.ReplyRouteOwnerOnly,
-		ReplyCategoryBotNotification:    assistantwire.ReplyRouteBot,
-		ReplyCategorySystemAlert:        assistantwire.ReplyRouteBot,
-		ReplyCategoryWorkflowNotice:     assistantwire.ReplyRouteBot,
-		ReplyCategoryAutomatedDigest:    assistantwire.ReplyRouteBot,
-		ReplyCategoryBotCommand:         assistantwire.ReplyRouteBot,
-		ReplyCategoryNoReply:            assistantwire.ReplyRouteNoReply,
-	}
-}
-
-func cloneReplyPolicySnapshot(s *InboxReplyPolicySnapshot) *InboxReplyPolicySnapshot {
-	if s == nil {
-		return nil
-	}
-	c := *s
-	return &c
-}
-
-func sameReplyPolicyBinding(a, b *InboxReplyPolicySnapshot) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.Category == b.Category &&
-		a.Route == b.Route &&
-		a.ContentVersion == b.ContentVersion &&
-		a.PolicyRevision == b.PolicyRevision &&
-		a.Reviewed == b.Reviewed
-}
-
-// replyPolicySpec is the compiled, immutable server-side reply policy for one evaluation.
-type replyPolicySpec struct {
-	enabled                  bool
-	revision                 string
-	categories               map[string]string // normalized category -> raw route ("" marks conflicting duplicate keys invalid)
-	names                    []string          // sorted category names offered to the classifier
-	sources                  map[string]bool
-	requireIndependentReview bool
-	rules                    string
-	timeout                  time.Duration
-}
-
-func validReplyPolicyRoute(route string) bool { return inboxsend.ValidReplyPolicyRoute(route) }
-
-// compileReplyPolicy normalizes inbox.reply_policy and derives a deterministic effective policy revision.
-// Disabled or zero-value configuration returns an inactive spec so existing behavior stays byte-for-byte identical.
-func compileReplyPolicy(input any) replyPolicySpec {
-	cfg := replyPolicyConfigOf(input)
-	if cfg == nil || !cfg.Enabled || legacyReplyPolicyConfig(cfg) {
-		return replyPolicySpec{}
-	}
-	rev, cats, names, sources, rules, timeout := inboxsend.CompileReplyPolicyFields(*cfg, DefaultReplyPolicyCategories(), defaultReplyPolicyTimeout)
-	return replyPolicySpec{
-		enabled:                  true,
-		revision:                 rev,
-		categories:               cats,
-		names:                    names,
-		sources:                  sources,
-		requireIndependentReview: cfg.RequireIndependentReview,
-		rules:                    rules,
-		timeout:                  timeout,
-	}
-}
-
-// resolve maps a classifier-produced category name to a validated server route.
-// Unknown categories and invalid routes always fail closed.
-func (p replyPolicySpec) resolve(category string) (normCat, route string, err error) {
-	normCat = strings.ToLower(strings.TrimSpace(category))
-	if normCat == "" {
-		return "", "", errReplyPolicyUnknownCategory
-	}
-	raw, ok := p.categories[normCat]
-	if !ok {
-		return normCat, "", errReplyPolicyUnknownCategory
-	}
-	if !validReplyPolicyRoute(raw) {
-		return normCat, "", errReplyPolicyInvalidRoute
-	}
-	return normCat, raw, nil
-}
-
-func (p replyPolicySpec) appliesToItem(it *InboxItem) bool {
-	if !p.enabled || it == nil {
-		return false
-	}
-	if len(p.sources) == 0 {
-		return true
-	}
-	for _, source := range record.ReplyPolicySourceSet(it) {
-		if p.sources[source] {
-			return true
-		}
-	}
-	return false
-}
-
-// replyPolicyAllowsOwnerDraft checks whether snap authorizes owner-draft handling for the given content version
-// under the live policy. Every missing, errored, stale, unknown, invalid, or non-owner_draft state fails closed.
-func (p replyPolicySpec) allowsOwnerDraft(snap *InboxReplyPolicySnapshot, contentVersion string) error {
-	if !p.enabled {
-		return nil
-	}
-	if snap == nil {
-		return errReplyPolicyMissingSnapshot
-	}
-	if snap.Error != "" {
-		return fmt.Errorf("%w: %s", errReplyPolicyBlocked, snap.Error)
-	}
-	if contentVersion == "" || snap.ContentVersion != contentVersion || snap.PolicyRevision != p.revision {
-		return errReplyPolicyStaleSnapshot
-	}
-	normCat, route, err := p.resolve(snap.Category)
-	if err != nil {
-		return err
-	}
-	if snap.Category != normCat || snap.Route != route || route != assistantwire.ReplyRouteOwnerDraft {
-		return fmt.Errorf("%w: category %q routes to %q", errReplyPolicyBlocked, normCat, route)
-	}
-	if p.requireIndependentReview && !snap.Reviewed {
-		return fmt.Errorf("%w: independent review is required", errReplyPolicyMissingSnapshot)
-	}
-	return nil
-}
-
-// replyPolicyItemData holds the lock-free snapshot of an item passed to the classifier.
-type replyPolicyItemData struct {
-	id             string
-	title          string
-	sender         string
-	source         string
-	kind           string
-	context        string
-	contentVersion string
-	truncated      bool
-	sources        []string
-}
-
-func snapshotItemForReplyPolicyLocked(it *InboxItem) replyPolicyItemData {
-	return replyPolicyItemData{
-		id:             it.ID,
-		title:          it.Title,
-		sender:         it.Sender,
-		source:         it.Source,
-		kind:           it.Kind,
-		context:        it.Context,
-		contentVersion: record.ReplyPolicyContentVersion(it),
-		truncated:      record.ReplyPolicyContextTruncated(it),
-		sources:        record.ReplyPolicySourceSet(it),
-	}
-}
-
-func replyPolicyItemWithInstruction(item replyPolicyItemData, instruction *InboxChainEntry) replyPolicyItemData {
-	if instruction != nil {
-		item.context += "\n\nOwner draft instruction:\n" + instruction.Detail
-	}
-	return item
-}
-
-func strictReplyPolicyClassifierOutput(raw string) (category, reason string, err error) {
-	return inboxsend.StrictReplyPolicyClassifierOutput(raw)
-}
-
 // classifyReplyPolicy invokes the small-task classifier model to obtain a category name and maps it to a route
 // strictly on the server. A model-supplied route field is rejected and never used. Errors, timeouts, unknown
 // categories, and invalid routes fail closed.
-func (s *Service) classifyReplyPolicy(ctx context.Context, policy replyPolicySpec, item replyPolicyItemData, replyText string) (*InboxReplyPolicySnapshot, error) {
+func (s *Service) classifyReplyPolicy(ctx context.Context, policy record.ReplyPolicySpec, item record.ReplyPolicySubject, replyText string) (*InboxReplyPolicySnapshot, error) {
 	now := time.Now().UTC()
 	snap := &InboxReplyPolicySnapshot{
-		ContentVersion: item.contentVersion,
-		PolicyRevision: policy.revision,
+		ContentVersion: item.ContentVersion(),
+		PolicyRevision: policy.Revision(),
 		At:             now,
 	}
-	if !policy.enabled {
+	if !policy.Enabled() {
 		return nil, nil
 	}
-	if item.truncated {
+	if item.Truncated() {
 		// A partial input cannot authorize an owner draft. Persist a current, definitive owner-only result without
 		// asking the model to infer the missing suffix.
-		snap.Category, snap.Route, snap.Error = "unknown", assistantwire.ReplyRouteOwnerOnly, "reply context was truncated"
-		if route := policy.categories["unknown"]; validReplyPolicyRoute(route) {
-			snap.Route = route
-		}
-		return snap, fmt.Errorf("%w: reply context was truncated", errReplyPolicyBlocked)
+		snap.Category, snap.Route, snap.Error = "unknown", policy.FailedRoute(), "reply context was truncated"
+		return snap, fmt.Errorf("%w: reply context was truncated", record.ErrReplyPolicyBlocked)
 	}
-	if len(policy.names) == 0 {
+	categories, rules := policy.Offered()
+	if len(categories) == 0 {
 		snap.Error = "no categories configured"
-		return snap, errReplyPolicyUnknownCategory
+		return snap, record.ErrReplyPolicyUnknownCategory
 	}
 	hello := s.hello(ctx)
 	language := answerLanguage(hello.Locale)
 	system := prompts.RenderInboxReplyPolicy(prompts.InboxReplyPolicy{
 		Language:   language,
 		Owner:      inboxPromptOwner(hello),
-		Categories: policy.names,
-		Rules:      policy.rules,
+		Categories: categories,
+		Rules:      rules,
 	})
-	input := prompts.RenderInboxReplyPolicyInput(prompts.InboxReplyPolicyInput{
-		Language:  language,
-		Title:     item.title,
-		Sender:    item.sender,
-		Source:    item.source,
-		Kind:      item.kind,
-		Context:   item.context,
-		ReplyText: strings.TrimSpace(replyText),
-	})
-	cctx, cancel := context.WithTimeout(ctx, policy.timeout)
+	input := prompts.RenderInboxReplyPolicyInput(item.Input(language, replyText))
+	cctx, cancel := context.WithTimeout(ctx, policy.Timeout())
 	raw, err := s.inboxModelComplete(cctx, purposeTriage, prompts.RenderJSONOnly(system), input, 1024)
 	timedOut := errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	fail := func(message string, cause error) (*InboxReplyPolicySnapshot, error) {
 		// Persist a definitive non-draft route with the exact content/policy snapshot. Error remains non-empty so a
 		// later queue pass may retry, but no current or restarted gate can interpret the response as authorization.
-		snap.Category, snap.Route, snap.Error = "unknown", assistantwire.ReplyRouteOwnerOnly, message
-		if route := policy.categories["unknown"]; validReplyPolicyRoute(route) {
-			snap.Route = route
-		}
+		snap.Category, snap.Route, snap.Error = "unknown", policy.FailedRoute(), message
 		if cause != nil {
-			return snap, fmt.Errorf("%w: %s: %v", errReplyPolicyBlocked, message, cause)
+			return snap, fmt.Errorf("%w: %s: %v", record.ErrReplyPolicyBlocked, message, cause)
 		}
-		return snap, fmt.Errorf("%w: %s", errReplyPolicyBlocked, message)
+		return snap, fmt.Errorf("%w: %s", record.ErrReplyPolicyBlocked, message)
 	}
 	if err != nil {
 		if timedOut {
@@ -780,24 +253,24 @@ func (s *Service) classifyReplyPolicy(ctx context.Context, policy replyPolicySpe
 		}
 		return fail("classification failed", nil)
 	}
-	category, reason, err := strictReplyPolicyClassifierOutput(raw)
+	category, reason, err := inboxsend.StrictReplyPolicyClassifierOutput(raw)
 	if err != nil {
 		if category != "" {
 			// A route-only schema violation still has a useful diagnostic category. Preserve its server-resolved route in
 			// the durable failed attempt while Error keeps every authorization gate closed; all other malformed or
 			// ambiguous responses retain the generic unknown/owner-only snapshot.
-			normCat, route, resolveErr := policy.resolve(category)
+			normCat, route, resolveErr := policy.Resolve(category)
 			if resolveErr == nil && category == normCat {
 				snap.Category, snap.Route, snap.Reason = normCat, route, clip(oneLine(reason), 80)
 				snap.Error = "invalid classifier JSON"
-				return snap, fmt.Errorf("%w: invalid classifier JSON: %v", errReplyPolicyBlocked, err)
+				return snap, fmt.Errorf("%w: invalid classifier JSON: %v", record.ErrReplyPolicyBlocked, err)
 			}
 		}
 		return fail("invalid classifier JSON", err)
 	}
-	normCat, route, err := policy.resolve(category)
+	normCat, route, err := policy.Resolve(category)
 	if err == nil && category != normCat {
-		err = errReplyPolicyUnknownCategory
+		err = record.ErrReplyPolicyUnknownCategory
 	}
 	if err != nil {
 		return fail("invalid classifier category", err)
@@ -805,19 +278,19 @@ func (s *Service) classifyReplyPolicy(ctx context.Context, policy replyPolicySpe
 	snap.Category = normCat
 	snap.Reason = clip(oneLine(reason), 80)
 	snap.Route = route
-	if policy.requireIndependentReview {
-		reviewCtx, reviewCancel := context.WithTimeout(ctx, policy.timeout)
+	if policy.Reviewed() {
+		reviewCtx, reviewCancel := context.WithTimeout(ctx, policy.Timeout())
 		reviewRaw, reviewErr := s.inboxModelComplete(reviewCtx, purposeTriage,
 			prompts.RenderJSONOnly(system), input, 1024)
 		reviewCancel()
 		if reviewErr != nil {
 			return fail("independent review failed", nil)
 		}
-		reviewedCategory, _, parseErr := strictReplyPolicyClassifierOutput(reviewRaw)
+		reviewedCategory, _, parseErr := inboxsend.StrictReplyPolicyClassifierOutput(reviewRaw)
 		if parseErr != nil {
 			return fail("invalid independent review JSON", parseErr)
 		}
-		reviewedNorm, _, resolveErr := policy.resolve(reviewedCategory)
+		reviewedNorm, _, resolveErr := policy.Resolve(reviewedCategory)
 		if resolveErr != nil || reviewedCategory != reviewedNorm {
 			return fail("invalid independent review category", resolveErr)
 		}
@@ -832,7 +305,7 @@ func (s *Service) classifyReplyPolicy(ctx context.Context, policy replyPolicySpe
 // ---- Gate 1: Queue gate (before AI handling) ----
 
 // replyPolicyVisibilityFailSnapshot builds a durable fail-closed snapshot when visibility authorization cannot be read.
-func replyPolicyVisibilityFailSnapshot(policy replyPolicySpec, contentVersion string, err error) *InboxReplyPolicySnapshot {
+func replyPolicyVisibilityFailSnapshot(policy record.ReplyPolicySpec, contentVersion string, err error) *InboxReplyPolicySnapshot {
 	msg := ""
 	if err != nil {
 		msg = err.Error()
@@ -842,7 +315,7 @@ func replyPolicyVisibilityFailSnapshot(policy replyPolicySpec, contentVersion st
 	}
 	return &InboxReplyPolicySnapshot{
 		ContentVersion: contentVersion,
-		PolicyRevision: policy.revision,
+		PolicyRevision: policy.Revision(),
 		At:             time.Now().UTC(),
 		Category:       "unknown",
 		Route:          assistantwire.ReplyRouteOwnerOnly,
@@ -853,13 +326,13 @@ func replyPolicyVisibilityFailSnapshot(policy replyPolicySpec, contentVersion st
 // gateReplyPolicyQueue classifies open items eligible for AI handling (and already-queued items without a session)
 // whose reply-policy snapshot is missing, errored, or stale for the current content version or policy revision.
 // Called before escalateWithPolicy and startInboxAgents in handPass.
-func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySpec, since time.Time, only ...inboxMove) {
-	if !policy.enabled {
+func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy record.ReplyPolicySpec, since time.Time, only ...inboxMove) {
+	if !policy.Enabled() {
 		return
 	}
 	type queueItem struct {
 		it   *InboxItem
-		data replyPolicyItemData
+		data record.ReplyPolicySubject
 	}
 	b := &s.inbox
 	b.Hold()
@@ -871,7 +344,7 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 		if !b.needsReplyPolicyQueueCheckLocked(it, policy, since) {
 			continue
 		}
-		todo = append(todo, queueItem{it: it, data: snapshotItemForReplyPolicyLocked(it)})
+		todo = append(todo, queueItem{it: it, data: record.ReplyPolicySubjectOf(it)})
 	}
 	b.Release()
 	if len(todo) == 0 {
@@ -885,7 +358,7 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 		}
 		var snap *InboxReplyPolicySnapshot
 		if visibilityErr != nil {
-			snap = replyPolicyVisibilityFailSnapshot(policy, entry.data.contentVersion, visibilityErr)
+			snap = replyPolicyVisibilityFailSnapshot(policy, entry.data.ContentVersion(), visibilityErr)
 		} else {
 			snap, _ = s.classifyReplyPolicy(ctx, policy, entry.data, "")
 		}
@@ -893,8 +366,8 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 			return
 		}
 		b.Hold()
-		it := b.Held().Items()[entry.data.id]
-		if it != nil && !it.VisibilityExcluded && it.Open() && record.ReplyPolicyContentVersion(it) == entry.data.contentVersion {
+		it := b.Held().Items()[entry.data.ID()]
+		if it != nil && !it.VisibilityExcluded && it.Open() && record.ReplyPolicyContentVersion(it) == entry.data.ContentVersion() {
 			w := ledger.BeginWrite(it)
 			it.ReplyPolicy = snap
 			b.Settle(w)
@@ -907,11 +380,11 @@ func (s *Service) gateReplyPolicyQueue(ctx context.Context, policy replyPolicySp
 
 // needsReplyPolicyQueueCheckLocked reports whether it is an escalation or queued-start candidate that needs a fresh
 // reply-policy classification. Caller holds b.mu.
-func (b *inboxBook) needsReplyPolicyQueueCheckLocked(it *InboxItem, policy replyPolicySpec, since time.Time) bool {
-	if it.VisibilityExcluded || !policy.appliesToItem(it) || !it.Open() || it.Context == "" {
+func (b *inboxBook) needsReplyPolicyQueueCheckLocked(it *InboxItem, policy record.ReplyPolicySpec, since time.Time) bool {
+	if it.VisibilityExcluded || !policy.AppliesTo(it) || !it.Open() || it.Context == "" {
 		return false
 	}
-	if it.ReplyPolicy != nil && it.ReplyPolicy.Error == "" && !replyPolicyCompiledPendingLocked(it, policy) {
+	if it.ReplyPolicy != nil && it.ReplyPolicy.Error == "" && !record.CompiledReplyPolicyPending(it, policy) {
 		return false // already has a non-error classification for this exact content and policy revision
 	}
 	if record.ReplyPolicyContextTruncated(it) {
@@ -937,42 +410,24 @@ func (b *inboxBook) needsReplyPolicyQueueCheckLocked(it *InboxItem, policy reply
 	return true
 }
 
-func replyPolicyCompiledPendingLocked(it *InboxItem, policy replyPolicySpec) bool {
-	s := it.ReplyPolicy
-	if s == nil {
-		return inboxreconcile.CompiledReplyPolicyPending(policy.appliesToItem(it), false, "", "", "", "", "", false, false)
-	}
-	return inboxreconcile.CompiledReplyPolicyPending(policy.appliesToItem(it), true,
-		s.ContentVersion, record.ReplyPolicyContentVersion(it), s.PolicyRevision, policy.revision, s.Error, policy.requireIndependentReview, s.Reviewed)
-}
-
-// replyPolicyAllowsQueueLocked is Gate 1's enforcement check in escalateWithPolicy and startInboxAgents.
-// Caller holds b.mu.
-func replyPolicyAllowsQueueLocked(it *InboxItem, policy replyPolicySpec) bool {
-	if !policy.appliesToItem(it) {
-		return true
-	}
-	return policy.allowsOwnerDraft(it.ReplyPolicy, record.ReplyPolicyContentVersion(it)) == nil
-}
-
 // ---- Gate 2: Suggestion gate (when accepting an owner reply suggestion) ----
 
 // gateReplyPolicySuggestion enforces inbox.reply_policy before accepting a reply suggestion (inbox_suggest /
 // inbox_draft). Fails closed on any non-owner_draft category, unknown category, invalid route, classification
 // failure/timeout, or stale snapshot.
-func (s *Service) gateReplyPolicySuggestion(ctx context.Context, policy replyPolicySpec, item replyPolicyItemData, existing *InboxReplyPolicySnapshot, replyText string) (*InboxReplyPolicySnapshot, error) {
-	if !policy.enabled {
+func (s *Service) gateReplyPolicySuggestion(ctx context.Context, policy record.ReplyPolicySpec, item record.ReplyPolicySubject, existing *InboxReplyPolicySnapshot, replyText string) (*InboxReplyPolicySnapshot, error) {
+	if !policy.Enabled() {
 		return nil, nil
 	}
-	if existing == nil && len(policy.sources) > 0 && len(item.sources) > 1 {
+	if existing == nil && policy.Scoped() && item.Merged() {
 		// A policy that newly applies through retained member text needs an item classification first; a generated-text
 		// response must not silently double as authorization for content whose source scope just changed.
-		return nil, errReplyPolicyMissingSnapshot
+		return nil, record.ErrReplyPolicyMissingSnapshot
 	}
 	// If the incoming item already has a fresh non-error classification that disallows owner drafts, fail closed at once.
 	if existing != nil && existing.Error == "" &&
-		existing.ContentVersion == item.contentVersion && existing.PolicyRevision == policy.revision {
-		if err := policy.allowsOwnerDraft(existing, item.contentVersion); err != nil {
+		existing.ContentVersion == item.ContentVersion() && existing.PolicyRevision == policy.Revision() {
+		if err := policy.AllowsOwnerDraft(existing, item.ContentVersion()); err != nil {
 			return existing, err
 		}
 	}
@@ -982,7 +437,7 @@ func (s *Service) gateReplyPolicySuggestion(ctx context.Context, policy replyPol
 	if err != nil {
 		return snap, err
 	}
-	if err := policy.allowsOwnerDraft(snap, item.contentVersion); err != nil {
+	if err := policy.AllowsOwnerDraft(snap, item.ContentVersion()); err != nil {
 		return snap, err
 	}
 	return snap, nil
@@ -1000,76 +455,19 @@ func replyPolicySuggestionErr(snap *InboxReplyPolicySnapshot, err error) error {
 
 // ---- Gate 3: Send gate (immediately before the confirmed sender call) ----
 
-// verifyReplyPolicySuggestionLocked checks that g has a valid, fresh, owner_draft reply-policy snapshot matching
-// the item's current content version and the live policy revision. Caller holds b.mu.
-func verifyReplyPolicySuggestionLocked(it *InboxItem, g *InboxSuggestion, a *InboxSuggestionAttempt, policy replyPolicySpec) error {
-	if !policy.appliesToItem(it) {
-		return nil
-	}
-	cv := record.ReplyPolicyContentVersion(it)
-	if err := policy.allowsOwnerDraft(g.ReplyPolicy, cv); err != nil {
-		return err
-	}
-	if !sameReplyPolicyBinding(g.ReplyPolicy, it.ReplyPolicy) {
-		return errReplyPolicyStaleSnapshot
-	}
-	if a != nil {
-		attemptSnap := &InboxReplyPolicySnapshot{
-			Category:       a.Category,
-			Route:          a.Route,
-			ContentVersion: a.ContentVersion,
-			PolicyRevision: a.PolicyRevision,
-			Reviewed:       a.Reviewed,
-		}
-		if err := policy.allowsOwnerDraft(attemptSnap, cv); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // gateReplyPolicySend performs Gate 3's final-text veto immediately before confirmation proceeds to sending.
 // It classifies the actual final text (original or owner-edited) under the live policy and fails closed on any
 // non-owner_draft route, unknown category, invalid route, error, or timeout.
-func (s *Service) gateReplyPolicySend(ctx context.Context, policy replyPolicySpec, item replyPolicyItemData, finalText string) (*InboxReplyPolicySnapshot, error) {
-	if !policy.enabled {
+func (s *Service) gateReplyPolicySend(ctx context.Context, policy record.ReplyPolicySpec, item record.ReplyPolicySubject, finalText string) (*InboxReplyPolicySnapshot, error) {
+	if !policy.Enabled() {
 		return nil, nil
 	}
 	snap, err := s.classifyReplyPolicy(ctx, policy, item, finalText)
 	if err != nil {
 		return snap, err
 	}
-	if err := policy.allowsOwnerDraft(snap, item.contentVersion); err != nil {
+	if err := policy.AllowsOwnerDraft(snap, item.ContentVersion()); err != nil {
 		return snap, err
 	}
 	return snap, nil
-}
-
-// verifyReplyPolicySendAttemptLocked is the synchronous pre-dispatch recheck immediately before the sender call
-// (and again under once.mu in replyInboxDoMode) to prevent stale policy revisions or content changes from sending.
-// Caller holds b.mu.
-func verifyReplyPolicySendAttemptLocked(it *InboxItem, a *InboxSuggestionAttempt, policy replyPolicySpec) error {
-	if !policy.appliesToItem(it) {
-		return nil
-	}
-	if a == nil {
-		return errReplyPolicyMissingSnapshot
-	}
-	cv := record.ReplyPolicyContentVersion(it)
-	attemptSnap := &InboxReplyPolicySnapshot{
-		Category:       a.Category,
-		Route:          a.Route,
-		ContentVersion: a.ContentVersion,
-		PolicyRevision: a.PolicyRevision,
-		Reviewed:       a.Reviewed,
-	}
-	if err := policy.allowsOwnerDraft(attemptSnap, cv); err != nil {
-		return err
-	}
-	// The final-text veto may legitimately classify an edited reply differently from its original card. Bind the frozen
-	// proposal to the item's authorization, while attemptSnap above independently authorizes the exact outgoing text.
-	if a.Proposal == nil || !sameReplyPolicyBinding(a.Proposal.ReplyPolicy, it.ReplyPolicy) {
-		return errReplyPolicyStaleSnapshot
-	}
-	return nil
 }

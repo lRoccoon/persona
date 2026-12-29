@@ -159,7 +159,7 @@ func TestSendQueuedNowClaudeInvalidatesMetaAndWatchesSettle(t *testing.T) {
 	n, _ := testNode(t)
 	n.hosts = host.NewRegistry(h)
 	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
-	seedLiveAgentsLocked(n, map[string]host.Agent{sidA: {Agent: "claude", PaneID: "orca:t1:l1", AgentStatus: proto.StatusWorking}})
+	seedLiveAgents(n, map[string]host.Agent{sidA: {Agent: "claude", PaneID: "orca:t1:l1", AgentStatus: proto.StatusWorking}})
 	ctx, cancel := context.WithCancel(context.Background())
 	n.firstPromptParent = ctx
 	t.Cleanup(func() {

@@ -799,9 +799,7 @@ func (n *Node) notRunningRefusal(ctx context.Context, id string) error {
 	if _, ok := h.(host.Launcher); ok && h.Kind() != host.Orca {
 		return nil
 	}
-	n.mu.Lock()
-	pane := n.panes.LastPane(id)
-	n.mu.Unlock()
+	pane := n.panes.View().LastPane(id)
 	if pane != "" {
 		if ph, ref := n.hosts.Pane(pane); ph != nil {
 			if _, err := ph.Agent(ctx, ref); err == nil {

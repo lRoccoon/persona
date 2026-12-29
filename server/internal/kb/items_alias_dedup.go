@@ -615,6 +615,9 @@ func (e *Engine) convergeHollowPair(kind, canonicalID, hollowID string, extra ..
 			st.invalidateItemAliases(next.Kind)
 		}
 		restoreWrittenEntity(after, &next)
+		if err := st.publishPrivateSummaryLocked(next.Kind, next.ID); err != nil {
+			return commit{}, err
+		}
 		removed := false
 		if hollow != nil {
 			pathHollow := st.entityPath(hollow.Kind, hollow.ID)
@@ -622,6 +625,9 @@ func (e *Engine) convergeHollowPair(kind, canonicalID, hollowID string, extra ..
 				return commit{}, err
 			}
 			st.itemMeta.drop(pathHollow)
+			if err := st.withdrawPrivateSummaryLocked(hollow.Kind, hollow.ID); err != nil {
+				return commit{}, err
+			}
 			st.bumpCountsVersion()
 			// Always invalidate after removing the hollow file, even when wrote is true:
 			// a concurrent canonicalAliasTargets scan runs without metaMu and may have

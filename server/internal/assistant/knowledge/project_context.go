@@ -16,6 +16,14 @@ type WorkspaceProvider interface {
 	WorkspacePublications(context.Context) ([]kbwire.WorkspacePublication, error)
 }
 
+// ProjectWorkspaces returns the current shared publications for an authorized direction read.
+func (c *Component) ProjectWorkspaces(ctx context.Context, project string, allowed bool) []kbwire.WorkspaceContext {
+	if !allowed || project == "" {
+		return nil
+	}
+	return projectContext(ctx, c.workspaces, project)
+}
+
 // projectContext builds a new allowlist for each read. Ignore failures and
 // ambiguous duplicate rows, including an older publication beside a rebind.
 func projectContext(ctx context.Context, provider WorkspaceProvider, project string) []kbwire.WorkspaceContext {

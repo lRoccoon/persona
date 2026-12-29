@@ -542,7 +542,8 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		for i, g := range list {
 			gm := g
 			gm.To = target
-			if gm.Kind == sigReview && gm.Recipient != "" && gm.Recipient != target {
+			if gm.Recipient != "" && gm.Recipient != target && (gm.Kind == sigReview ||
+				gm.Kind == sigFailed && target == here.BackgroundSupervisor && s.independentFollowup(here, g)) {
 				gm.Recipient = target
 			}
 			if _, already := deliveredSnap[supervisequeue.SignalKey(gm.id(), gm.Key)]; already ||
@@ -665,9 +666,14 @@ func (s *Service) noteToldSignals(ctx context.Context, to string, msg relayMsg, 
 	relayID := relayMsgID(to, msg)
 	for _, g := range signals {
 		if g.Kind == sigFailed && !g.Remedying && s.isBackground(ctx, to) && s.independentFollowup(s.settings(ctx), g) {
-			s.supervise.mu.Lock()
-			s.supervise.retryReceipts.Record(to, relayID, g.Todo, g.failedGeneration())
-			s.supervise.mu.Unlock()
+			if t, ok := s.todoNow(g.Todo); ok && t.failedStart() && !t.DoneAt.After(g.failedGeneration()) {
+				if g.To == to {
+					s.rememberLegacyBackground(to, []superviseSignal{g})
+				}
+				s.supervise.mu.Lock()
+				s.supervise.retryReceipts.Record(to, relayID, g.Todo, *t.DoneAt)
+				s.supervise.mu.Unlock()
+			}
 		}
 		g.Detail, g.Ask, g.DriftCheck, g.ExternalSource, g.BreakerNote, g.TaskResultID = "", "", "", "", "", ""
 		g.Evidence, g.Cards, g.Decision, g.Breaker, g.Deliveries, g.Rewound, g.Untold = nil, nil, nil, nil, nil, time.Time{}, false

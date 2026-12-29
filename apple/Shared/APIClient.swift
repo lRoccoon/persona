@@ -4705,31 +4705,6 @@ nonisolated struct OddIsNil<Value: Codable & Equatable & Sendable>: Codable, Equ
     }
 }
 
-/// Decodes an optional/omitted/null `Bool` capability flag as `false` so legacy hubs and cached Codable snapshots
-/// decode without migration (#31269).
-@propertyWrapper
-nonisolated struct DefaultFalse: Codable, Equatable, Sendable {
-    var wrappedValue: Bool
-
-    init(wrappedValue: Bool = false) {
-        self.wrappedValue = wrappedValue
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() {
-            wrappedValue = false
-        } else {
-            wrappedValue = try c.decode(Bool.self)
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.singleValueContainer()
-        try c.encode(wrappedValue)
-    }
-}
-
 nonisolated extension KeyedDecodingContainer {
     func decode(_ type: DefaultEmptyPins.Type, forKey key: Key) throws -> DefaultEmptyPins {
         try decodeIfPresent(type, forKey: key) ?? DefaultEmptyPins()
@@ -4737,10 +4712,6 @@ nonisolated extension KeyedDecodingContainer {
 
     func decode<Value>(_ type: OddIsNil<Value>.Type, forKey key: Key) throws -> OddIsNil<Value> {
         try decodeIfPresent(type, forKey: key) ?? OddIsNil()
-    }
-
-    func decode(_ type: DefaultFalse.Type, forKey key: Key) throws -> DefaultFalse {
-        try decodeIfPresent(type, forKey: key) ?? DefaultFalse()
     }
 }
 

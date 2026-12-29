@@ -328,9 +328,9 @@ func TestGoldenMemoryHandOff(t *testing.T) {
 		f := newFakeHub()
 		f.hello.Locale = locale
 		s := newTestService(t, f)
-		golden(t, "memory_handoff."+locale, s.renderMemoryEntries(ctx, a))
+		golden(t, "memory_handoff."+locale, memoryapp.RenderEntries(a.Entries, answerLanguage(s.hello(ctx).Locale)))
 	}
-	if got := newTestService(t, newFakeHub()).renderMemoryEntries(ctx, assembled{}); got != "" {
+	if got := memoryapp.RenderEntries(nil, answerLanguage(newTestService(t, newFakeHub()).hello(ctx).Locale)); got != "" {
 		t.Errorf("no entries = %q", got)
 	}
 }

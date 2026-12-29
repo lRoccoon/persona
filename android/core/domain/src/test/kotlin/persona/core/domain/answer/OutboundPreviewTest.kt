@@ -179,6 +179,147 @@ class OutboundPreviewTest {
     }
 
     @Test
+    fun emptyReplyPreviewProjectionYieldsNullReplyAndNotVisible() {
+        val card = Interaction(
+            id = "empty-reply", kind = "permission", toolName = "lark_send", outwardWrite = true,
+            messagePreview = MessagePreview(body = "Hello", replyPreview = MessagePreviewReply()),
+        )
+        val empty = card.outboundPreviewSummary()
+        assertNull(empty.replyPreview)
+        assertFalse(empty.replyVisible)
+        val blanks = listOf(
+            MessagePreviewReply(sender = "   ", text = "   "),
+            MessagePreviewReply(sender = null, text = "   "),
+            MessagePreviewReply(sender = "\t", text = null),
+        )
+        for (reply in blanks) {
+            val summary = card.copy(messagePreview = card.messagePreview!!.copy(replyPreview = reply)).outboundPreviewSummary()
+            assertNull("blank reply must have no reply preview", summary.replyPreview)
+            assertFalse(summary.replyVisible)
+        }
+        val present = listOf(
+            MessagePreviewReply(sender = "Ops", text = null),
+            MessagePreviewReply(sender = null, text = "Quoted text"),
+            MessagePreviewReply(sender = "Ops", text = "Quoted text"),
+        )
+        for (reply in present) {
+            val summary = card.copy(messagePreview = card.messagePreview!!.copy(replyPreview = reply)).outboundPreviewSummary()
+            assertNotNull(summary.replyPreview)
+            assertTrue(summary.replyVisible)
+        }
+    }
+
+    @Test
+    fun previewAndEditableTextKeepEditableBodyMetadataAndDualDigestBinding() {
+        val editable = "Edited outbound body"
+        val card = Interaction(
+            id = "both", kind = "permission", toolName = "lark_send", outwardWrite = true,
+            editableText = editable,
+            draftSha256 = OutboundDraftHash.sha256Hex(editable),
+            messagePreview = MessagePreview(
+                targetName = "Ops room", subject = "Release", body = "Server preview body",
+                mentions = listOf("Alice"), attachments = listOf("report.pdf"),
+                replyPreview = MessagePreviewReply(sender = "Ops", text = "Quoted original"),
+                channel = "message_send",
+            ),
+        )
+        val summary = card.outboundPreviewSummary()
+        assertEquals(editable, summary.body)
+        assertEquals(OutboundBodySource.EditableText, summary.bodySource)
+        assertEquals("Ops room", summary.targetText)
+        assertEquals("Release", summary.subject)
+        assertEquals(listOf("Alice"), summary.mentions)
+        assertEquals(listOf("report.pdf"), summary.attachments)
+        assertEquals("Ops: Quoted original", summary.replyPreview)
+        val allowed = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), AnswerContext())
+        assertTrue(allowed.allowed)
+        assertEquals(OutboundDraftHash.sha256Hex(editable), allowed.resolution?.approvedTextSha256)
+        val edited = "Edited again"
+        val editedResult = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(editedText = edited), AnswerContext())
+        assertTrue(editedResult.allowed)
+        assertEquals(edited, editedResult.resolution?.editedText)
+        assertEquals(OutboundDraftHash.sha256Hex(edited), editedResult.resolution?.approvedTextSha256)
+        assertEquals(card.draftSha256, OutboundDraftHash.sha256Hex(editable))
+    }
+
+    @Test
+    fun alwaysAndOwnerReplyFailClosedWithoutCanonicalOutboundBody() {
+        val cards = listOf(
+            Interaction(
+                id = "always-outward-flag", machineId = "m1", sessionId = "s1", kind = "permission",
+                toolName = "lark_send", outwardWrite = true, alwaysHonored = true,
+            ),
+            Interaction(
+                id = "always-bodyless-preview", machineId = "m1", sessionId = "s1", kind = "permission",
+                toolName = "lark_send", alwaysHonored = true,
+                messagePreview = MessagePreview(targetName = "Ops room"),
+            ),
+            Interaction(
+                id = "always-blank-editable", machineId = "m1", sessionId = "s1", kind = "permission",
+                toolName = "message_send", outwardWrite = true, alwaysHonored = true, editableText = "   ",
+            ),
+        )
+        for (card in cards) {
+            assertTrue(card.isOutboundCard)
+            assertFalse(card.hasCanonicalOutboundBody)
+            for (action in listOf(AnswerAction.Allow, AnswerAction.Always)) {
+                assertFalse(
+                    "$action must fail closed without a canonical body (${card.id})",
+                    AnswerBuilder.build(card, action, AnswerDraft(), AnswerContext()).allowed,
+                )
+            }
+            val proposal = card.copy(
+                ownerProposal = true, approvalBatchId = "batch-1", ownerApprovalPhrases = listOf("approve"),
+            )
+            assertFalse(
+                "OwnerReply must fail closed without a canonical body (${card.id})",
+                AnswerBuilder.build(proposal, AnswerAction.OwnerReply, AnswerDraft(), AnswerContext()).allowed,
+            )
+        }
+        // A canonical editable body still resolves Always; a non-outbound card is unaffected.
+        val editable = cards[0].copy(editableText = "Draft body")
+        assertTrue(AnswerBuilder.build(editable, AnswerAction.Always, AnswerDraft(), AnswerContext()).allowed)
+        val local = Interaction(
+            id = "local-read", machineId = "m1", sessionId = "s1", kind = "permission",
+            toolName = "Read", alwaysHonored = true,
+        )
+        assertFalse(local.isOutboundCard)
+        assertTrue(AnswerBuilder.build(local, AnswerAction.Always, AnswerDraft(), AnswerContext()).allowed)
+    }
+
+    @Test
+    fun whitespaceOnlyPreviewBodyIsNotCanonicalAndFailShut() {
+        val card = Interaction(
+            id = "whitespace-preview-body", machineId = "m1", sessionId = "s1", kind = "permission",
+            toolName = "lark_send", outwardWrite = true, alwaysHonored = true,
+            messagePreview = MessagePreview(body = "  \n\t "),
+        )
+        assertFalse(card.hasCanonicalOutboundBody)
+        for (action in listOf(AnswerAction.Allow, AnswerAction.Always)) {
+            assertFalse(
+                "$action must fail shut when message_preview.body is only whitespace",
+                AnswerBuilder.build(card, action, AnswerDraft(), AnswerContext()).allowed,
+            )
+        }
+        val proposal = card.copy(
+            ownerProposal = true, approvalBatchId = "batch-1", ownerApprovalPhrases = listOf("approve"),
+        )
+        assertFalse(
+            "OwnerReply must fail shut when message_preview.body is only whitespace",
+            AnswerBuilder.build(proposal, AnswerAction.OwnerReply, AnswerDraft(), AnswerContext()).allowed,
+        )
+        // Blank preview body with valid editable text stays canonical through editable_text.
+        val editable = card.copy(editableText = "Draft body")
+        assertTrue(editable.hasCanonicalOutboundBody)
+        assertTrue(AnswerBuilder.build(editable, AnswerAction.Allow, AnswerDraft(), AnswerContext()).allowed)
+        assertTrue(AnswerBuilder.build(editable, AnswerAction.Always, AnswerDraft(), AnswerContext()).allowed)
+        val editableProposal = editable.copy(
+            ownerProposal = true, approvalBatchId = "batch-2", ownerApprovalPhrases = listOf("approve"),
+        )
+        assertTrue(AnswerBuilder.build(editableProposal, AnswerAction.OwnerReply, AnswerDraft(), AnswerContext()).allowed)
+    }
+
+    @Test
     fun previewAbsentWithoutEditableTextFailsClosedEvenWithRequiresReview() {
         val card = Interaction(id = "absent", kind = "permission", toolName = "mail_send", outwardWrite = true, requiresReview = true)
         val preview = card.outboundPreviewSummary()

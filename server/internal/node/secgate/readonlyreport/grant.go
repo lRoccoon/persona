@@ -24,6 +24,9 @@ const (
 	StatusLive    = "live"
 	StatusPending = "pending"
 	StatusDead    = "dead"
+	// StatusUnresolved: it depends on a Codex row that was not resolved for this check, so nothing is known of the grant
+	// and nothing ended. The caller resolves the rows again and asks again.
+	StatusUnresolved = "unresolved"
 )
 
 type grant struct {
@@ -41,8 +44,13 @@ type grant struct {
 // opened with a private 0600 store path (OpenShared), bound grants survive
 // resident node hot restarts and in-place upgrades while preserving strict
 // PeerTrusted, ownership, TTL and live-session checks.
+//
+// Its methods that the pane book calls under its own lock (PaneGrants, Check) change the grants in memory and leave the
+// file to a Save after that lock; the others save what they change.
 type Registry struct {
 	mu        sync.Mutex
+	saveMu    sync.Mutex // one write of the grant file at a time; taken before mu
+	unsaved   bool       // the grants changed since they were last written (Save)
 	epoch     string
 	grants    map[string]*grant
 	shared    bool
@@ -190,15 +198,21 @@ func (r *Registry) Issue(binary string) (string, error) {
 
 // Bind binds token to pane and session. waiting keeps the ready channel open
 // until a waiting row is attached to its thread, preserving the terminal waiting
-// start order. Binding revokes any other grant for the same pane or session.
+// start order. Binding revokes any other grant for the same pane or session. The
+// caller saves it.
 func (r *Registry) Bind(token, pane, session string, waiting bool) bool {
-	return r.BindWithGrace(token, pane, session, waiting, 0)
+	return r.bind(token, pane, session, waiting, 0)
 }
 
 // BindWithGrace behaves like Bind and optionally grants a bounded startup
 // liveness window (used when Herdr restores a Codex pane before the host
 // snapshot observes the restarted process).
 func (r *Registry) BindWithGrace(token, pane, session string, waiting bool, grace time.Duration) bool {
+	defer r.Save()
+	return r.bind(token, pane, session, waiting, grace)
+}
+
+func (r *Registry) bind(token, pane, session string, waiting bool, grace time.Duration) bool {
 	if token == "" || pane == "" || session == "" {
 		return false
 	}
@@ -234,6 +248,7 @@ func (r *Registry) MarkVerified(token string) {
 	if r == nil || token == "" {
 		return
 	}
+	defer r.Save()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if g, ok := r.grants[token]; ok && !g.verified {
@@ -258,13 +273,17 @@ func (r *Registry) Verified(token string) bool {
 
 // RebindPane moves grants bound to pane/oldSession to newSession when a waiting
 // row attaches to its real thread, keeping any other grant for the pane or new
-// session from surviving.
-func (r *Registry) RebindPane(pane, oldSession, newSession string) {
+// session from surviving, unless life is over (nil: whoever asks). The caller saves
+// it.
+func (r *Registry) RebindPane(pane, oldSession, newSession string, life Life) {
 	if r == nil || pane == "" || oldSession == "" || newSession == "" {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if over(life) {
+		return
+	}
 	changed := false
 	for token, g := range r.grants {
 		if g.pane != pane || g.session != oldSession {
@@ -304,18 +323,31 @@ func (r *Registry) Revoke(token string) {
 	if r == nil {
 		return
 	}
+	defer r.Save()
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.revokeLocked(token) {
 		r.persistLocked()
 	}
-	r.mu.Unlock()
 }
 
-func (r *Registry) RevokePane(pane string) {
+// Life is the context of the connection that judges the grants by its own view. The connections of a resident process
+// share one registry, and a replaced one's ends before its successor serves: once it is over, that view is old. It is
+// asked under the registry's lock, so a grant that the successor bound is never judged by it.
+type Life interface{ Err() error }
+
+func over(life Life) bool { return life != nil && life.Err() != nil }
+
+// RevokePane ends the grants of pane, unless life is over (nil: whoever asks). The caller saves it.
+func (r *Registry) RevokePane(pane string, life Life) {
 	if r == nil || pane == "" {
 		return
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if over(life) {
+		return
+	}
 	changed := false
 	for token, g := range r.grants {
 		if g.pane == pane && r.revokeLocked(token) {
@@ -325,14 +357,15 @@ func (r *Registry) RevokePane(pane string) {
 	if changed {
 		r.persistLocked()
 	}
-	r.mu.Unlock()
 }
 
 func (r *Registry) RevokeSession(session string) {
 	if r == nil || session == "" {
 		return
 	}
+	defer r.Save()
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	changed := false
 	for token, g := range r.grants {
 		if g.session == session && r.revokeLocked(token) {
@@ -342,7 +375,6 @@ func (r *Registry) RevokeSession(session string) {
 	if changed {
 		r.persistLocked()
 	}
-	r.mu.Unlock()
 }
 
 // RevokeAll drops every in-memory grant, closes the issued binaries it holds
@@ -353,14 +385,20 @@ func (r *Registry) RevokeAll() int {
 	if r == nil {
 		return 0
 	}
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	st, unsaved := r.takeUnsavedLocked() // before the grants go: the file keeps them
 	count := len(r.grants)
 	for token := range r.grants {
 		r.revokeLocked(token)
 	}
 	r.grants = nil
 	r.releaseHeldLocked()
+	r.mu.Unlock()
+	if unsaved {
+		r.write(st)
+	}
 	return count
 }
 
@@ -375,16 +413,17 @@ func (r *Registry) RevokeAllOwned() int {
 }
 
 // Prune drops bound grants whose session is no longer live (or whose TTL has
-// expired) once p is ready.
-func (r *Registry) Prune(p Presence) {
+// expired) once p is ready, unless life is over (nil: whoever asks). The caller
+// saves it.
+func (r *Registry) Prune(p Presence, life Life) {
 	if r == nil || (p.hostReady == nil && !p.ready) {
 		return
 	}
 	r.mu.Lock()
-	if r.pruneLocked(p) {
+	defer r.mu.Unlock()
+	if !over(life) && r.pruneLocked(p) {
 		r.persistLocked()
 	}
-	r.mu.Unlock()
 }
 
 // grantLive is sessionLive for a grant, with its TTL and startup window.
@@ -431,7 +470,7 @@ func (r *Registry) pruneLocked(p Presence) bool {
 // Check looks up token and verifies its bound session against p. A dead or
 // expired grant is revoked; an unbound grant is live for discovery and waits
 // on ready for calls; a pending registry (state still loading or no host
-// snapshot yet) is not revoked.
+// snapshot yet) and an unresolved row do not revoke. The caller saves it.
 func (r *Registry) Check(token string, p Presence) (GrantView, string) {
 	if r == nil {
 		return GrantView{}, StatusMissing
@@ -455,7 +494,11 @@ func (r *Registry) Check(token string, p Presence) (GrantView, string) {
 	if !p.ReadyFor(g.pane) {
 		return view, StatusPending
 	}
-	if live, _ := r.grantLive(g, p, now); !live {
+	live, known := r.grantLive(g, p, now)
+	if !known {
+		return view, StatusUnresolved
+	}
+	if !live {
 		r.revokeLocked(token)
 		r.persistLocked()
 		return view, StatusDead

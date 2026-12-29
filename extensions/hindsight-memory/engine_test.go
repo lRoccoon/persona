@@ -77,6 +77,8 @@ type fakeHindsight struct {
 	createHTTPError, retainHTTPError          int
 	operationHTTPError                        int
 	retainContext                             string
+	observations                              [][]string
+	retainTimestamp                           string
 	submissions                               int
 	retainStarted                             chan struct{}
 }
@@ -137,7 +139,9 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			OperationID string `json:"operation_id"`
 			Async       bool   `json:"async"`
 			Items       []struct {
-				DocumentID string            `json:"document_id"`
+				DocumentID string `json:"document_id"`
+				Timestamp  string
+				Scopes     [][]string        `json:"observation_scopes"`
 				Context    string            `json:"context"`
 				Content    string            `json:"content"`
 				Tags       []string          `json:"tags"`
@@ -159,6 +163,8 @@ func (f *fakeHindsight) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			item := p.Items[0]
 			f.retainContext = item.Context
+			f.observations = item.Scopes
+			f.retainTimestamp = item.Timestamp
 			for id, unit := range b.units {
 				if unit.DocumentID == item.DocumentID {
 					delete(b.units, id)
@@ -408,7 +414,9 @@ func TestHindsightBankAndScopeIsolation(t *testing.T) {
 func TestHindsightRecallCollapsesConsolidatedFacts(t *testing.T) {
 	f, e := newFake(t)
 	retain := func(source, project, text string) providerMemory {
-		r := retainComplete(t, e, fixtureRetain("default", source, project, text, 1))
+		p := fixtureRetain("default", source, project, text, 1)
+		p.Source.ID, p.Source.Segment = "thread", source
+		r := retainComplete(t, e, p)
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for _, m := range f.banks[r.BankID].units {
@@ -480,7 +488,7 @@ func TestHindsightRecallCollapsesConsolidatedFacts(t *testing.T) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for i, refs := range [][]string{{"world", "other"}, {"other"}} {
+	for i, refs := range [][]string{{"thread"}, {"thread"}} {
 		got := page.Entries[3+i]
 		if !got.Observation || got.SourceRef != refs[0] || !slices.Equal(got.SourceRefs, refs) {
 			t.Fatalf("observation provenance: %+v", got)
@@ -499,11 +507,15 @@ func TestRetainContextReachesProvider(t *testing.T) {
 	f, e := newFake(t)
 	p := fixtureRetain("alpha", "source", "atlas", "VIOLET-731", 1)
 	p.Context = "Project summary: Planning"
+	p.Timestamp = "2026-01-01T17:52:00+05:45"
 	if _, err := e.retain(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.retainTimestamp != p.Timestamp {
+		t.Fatal(f.retainTimestamp)
+	}
 	if f.retainContext != p.Context {
 		t.Fatal(f.retainContext)
 	}

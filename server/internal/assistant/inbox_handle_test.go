@@ -42,7 +42,7 @@ func TestInboxSuggestionRejectsSupersededProcessingTurn(t *testing.T) {
 	deliver := func() string {
 		t.Helper()
 		h.Service.inbox.Hold()
-		h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages, Text: "A new message"}, true, time.Now())
+		it.Tell(inboxNote{Name: prompts.NoteNewMessages, Text: "A new message"}, true, time.Now())
 		h.Service.inbox.Release()
 		h.Service.deliverNotes(t.Context(), it)
 		h.Service.inbox.Hold()
@@ -590,7 +590,7 @@ func TestInboxConversationResumes(t *testing.T) {
 	// Its conversation is gone (the machine answers without it): a waking note starts a new one, with where it got to.
 	it.Recap = "已经查到合入了"
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: "再看看分支"}, true, time.Now())
+	it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: "再看看分支"}, true, time.Now())
 	h.Service.inbox.Release()
 	h.f.setSessions("server")
 	h.f.mu.Lock()
@@ -732,7 +732,7 @@ func TestInboxForgottenItemsDropTheirDeliveryLocks(t *testing.T) {
 		it.Agent = &InboxAgent{State: AgentRunning, MachineID: "server", SessionID: fmt.Sprintf("s%d", i), Task: "查 1013 是否合入"}
 		h.Service.inbox.Hold()
 		h.Service.inbox.look().Items()[it.ID] = it
-		h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: "再看看分支"}, false, time.Now())
+		it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: "再看看分支"}, false, time.Now())
 		h.Service.inbox.Release()
 		h.Service.deliverNotes(ctx, it)
 		items = append(items, it)
@@ -770,7 +770,7 @@ func TestInboxForgottenItemsDropTheirDeliveryLocks(t *testing.T) {
 	sentCount := func() int { h.f.mu.Lock(); defer h.f.mu.Unlock(); return len(h.f.agentSent) }
 	sent := sentCount()
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(items[0], inboxNote{Name: prompts.NoteInstructed, Text: "迟到的一条"}, false, time.Now())
+	items[0].Tell(inboxNote{Name: prompts.NoteInstructed, Text: "迟到的一条"}, false, time.Now())
 	h.Service.inbox.Release()
 	h.Service.deliverNotes(ctx, items[0])
 	if got, now := tellingLocks(h), sentCount(); got != 0 || now != sent {

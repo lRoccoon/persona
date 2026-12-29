@@ -231,12 +231,13 @@ func TestAdmissionQueueClaimRecoverableAndExpiry(t *testing.T) {
 }
 
 func TestIndependentRetryLeavesPromptsAndSignInToOwner(t *testing.T) {
-	for _, code := range []string{proto.CodeAgentStartStalled, proto.CodeShellWaiting, proto.CodeLauncherMissing, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn} {
+	for _, code := range []string{proto.CodeAgentStartStalled, proto.CodeShellWaiting, proto.CodeLauncherMissing, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
+		proto.CodeCodexInvalidConfigModel, proto.CodeModelNotOffered, proto.CodeLauncherIncompatible, proto.TurnErrorModelRoute, "readonly_unsupported", "bad_request", "cancelled", "newer_peer_refusal", ""} {
 		if ReviewerCanRetry(code, nil) {
 			t.Errorf("reviewer may repeat %q", code)
 		}
 	}
-	if ReviewerCanRetry("", map[string]string{"reason": "hooks_review"}) || !ReviewerCanRetry("temporarily_unavailable", nil) {
+	if ReviewerCanRetry("temporarily_unavailable", map[string]string{"reason": "hooks_review"}) || !ReviewerCanRetry("temporarily_unavailable", nil) || !ReviewerCanRetry(proto.TurnErrorUpstreamUnavailable, nil) {
 		t.Fatal("the review boundary lost the distinction between a prompt and a transient failure")
 	}
 }

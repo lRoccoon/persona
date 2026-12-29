@@ -21,6 +21,7 @@ import (
 )
 
 type config struct {
+	DocumentOnly      bool     `json:"document_only_observations"`
 	Endpoint          string   `json:"endpoint"`
 	Enabled           bool     `json:"enabled"`
 	AllowWrites       bool     `json:"allow_writes"`
@@ -101,8 +102,10 @@ func normalizeConfig(c config, key string) (config, error) {
 }
 
 type hindsightClient struct {
-	base, key string
-	http      *http.Client
+	// Captured with the endpoint so an open bank keeps one configuration.
+	documentOnly bool
+	base, key    string
+	http         *http.Client
 }
 
 func newClient(ctx context.Context, c config, key string, client *http.Client) *hindsightClient {
@@ -118,7 +121,7 @@ func newClient(ctx context.Context, c config, key string, client *http.Client) *
 	if u, err := url.Parse(base); err == nil {
 		base = dialURL(ctx, u, &copy).String()
 	}
-	return &hindsightClient{base: base, key: key, http: &copy}
+	return &hindsightClient{documentOnly: c.DocumentOnly, base: base, key: key, http: &copy}
 }
 
 // dialURL routes a loopback HTTP endpoint through Persona's egress proxy when

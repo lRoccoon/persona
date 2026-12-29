@@ -35,7 +35,7 @@ func TestCodexRewindPreservesNativePaneOperations(t *testing.T) {
 				n.mu.Unlock()
 			}
 			n.mu.Lock()
-			seedLiveAgentLocked(n, remoteRaw, host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: n.home, AgentStatus: proto.StatusWorking})
+			seedLiveAgent(n, remoteRaw, host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: n.home, AgentStatus: proto.StatusWorking})
 			n.mu.Unlock()
 			rows := n.sessionList(context.Background(), false)
 			row := byID(decodeSessions(t, rows))[remoteRaw]

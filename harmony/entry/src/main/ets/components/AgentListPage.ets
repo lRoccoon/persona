@@ -3469,6 +3469,24 @@ export struct AgentListPage {
     .backgroundColor(Colors.sheetBackground)
   }
 
+  private showsEmptyCatalogUnavailable(): boolean {
+    return this.workspace.groupingMode === 'repo' &&
+      this.projectCatalog.partial &&
+      !this.projectCatalog.loading &&
+      !this.projectCatalog.projects.length &&
+      !this.workspace.loading &&
+      !this.workspace.awaitingSource() &&
+      !this.workspace.currentHubOnly &&
+      !this.workspace.hasRows() &&
+      !this.workspace.unpinnedRows.length &&
+      !this.workspace.search.trim() &&
+      this.workspace.quickFilter === 'all' &&
+      this.shownQuickFilters.every((key: string) => key === 'all') &&
+      !this.workspace.machineFilter &&
+      !this.batchSelection.active &&
+      !this.searchVisible();
+  }
+
   @Builder filters() {
     if (!this.rail) Column({ space: this.compactRoot && this.searchVisible() ? 20 : 6 }) {
       if (this.searchVisible()) {
@@ -3550,10 +3568,13 @@ export struct AgentListPage {
             })
             .hitTestBehavior(HitTestMode.None)
             .accessibilityLevel('no')
-        }.layoutWeight(1).height(this.quickHeight())
+        }.layoutWeight(this.showsEmptyCatalogUnavailable() ? 0 : 1)
+          .height(this.showsEmptyCatalogUnavailable() ? 0 : this.quickHeight())
+          .visibility(this.showsEmptyCatalogUnavailable() ? Visibility.None : Visibility.Visible)
         if (this.compactRoot && (this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'pinned' ||
           this.directoryPlacement.visibility.get('core/agents.directory-filters') === 'more' && this.agentFiltersRevealed)) {
           Divider().vertical(true).strokeWidth(0.75).height(24*this.quickHeight()/44).color(Colors.divider)
+            .visibility(this.showsEmptyCatalogUnavailable() ? Visibility.None : Visibility.Visible)
         }
         if (!this.rail) {
           Button({ type: ButtonType.Capsule }) {
@@ -3565,16 +3586,19 @@ export struct AgentListPage {
               .fontColor(this.batchSelection.active ? Colors.onAction : Colors.link)
               .maxLines(1)
           }
-          .constraintSize({ minHeight: Tokens.controlBar })
-          .padding({ left: Tokens.spaceS, right: Tokens.spaceS })
-          .margin({ left: 2 })
+          .constraintSize({ minHeight: this.showsEmptyCatalogUnavailable() ? 0 : Tokens.controlBar })
+          .padding(this.showsEmptyCatalogUnavailable() ? 0 : { left: Tokens.spaceS, right: Tokens.spaceS })
+          .margin({ left: this.showsEmptyCatalogUnavailable() ? 0 : 2 })
           .backgroundColor(this.batchSelection.active ? Colors.action : Color.Transparent)
           .accessibilityText(tr('batch_select_toggle'))
+          .visibility(this.showsEmptyCatalogUnavailable() ? Visibility.None : Visibility.Visible)
           .onClick(() => this.toggleAgentBatchMode())
           .id('agents.toolbar.select')
         }
         this.filterControl()
-      }.width('100%').height(this.quickHeight()).borderRadius(this.compactRoot ? Tokens.radiusCapsule : 0).clip(this.compactRoot)
+      }.width(this.showsEmptyCatalogUnavailable() ? 'auto' : '100%')
+        .alignSelf(this.showsEmptyCatalogUnavailable() ? ItemAlign.End : ItemAlign.Auto)
+        .height(this.quickHeight()).borderRadius(this.compactRoot ? Tokens.radiusCapsule : 0).clip(this.compactRoot)
         .backgroundColor(this.compactRoot ? Colors.surface : Color.Transparent)
         .shadow(this.compactRoot ? PhoneStyle.cardElevation(this.environment.dark) : { radius: 0, color: Color.Transparent })
         .outlineWidth(this.compactRoot ? 0.5 : 0).outlineColor(Colors.divider).outlineRadius(Tokens.radiusCapsule)

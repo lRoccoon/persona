@@ -103,9 +103,9 @@ fun Interaction.degradeOutboundPreview(): Interaction {
     )
 }
 
-/** True when a canonical outgoing body exists (`message_preview.body` or non-blank `editable_text`). */
+/** True when a canonical outgoing body exists (non-blank `message_preview.body` or non-blank `editable_text`). */
 val Interaction.hasCanonicalOutboundBody: Boolean
-    get() = messagePreview?.body != null || hasNonBlankEditableText
+    get() = !messagePreview?.body.isNullOrBlank() || hasNonBlankEditableText
 
 /** Derived wire preview state; `absent` when no canonical preview body exists. */
 val Interaction.outboundPreviewState: OutboundPreviewState
@@ -140,8 +140,8 @@ fun Interaction.outboundPreviewSummary(): OutboundPreviewSummary {
     val reply = preview?.replyPreview?.let { value ->
         listOfNotNull(
             value.sender?.trim()?.takeIf(String::isNotEmpty),
-            value.text?.takeIf(String::isNotEmpty),
-        ).joinToString(": ")
+            value.text?.trim()?.takeIf(String::isNotEmpty),
+        ).joinToString(": ").takeIf(String::isNotEmpty)
     }
     return OutboundPreviewSummary(
         targetName = preview?.targetName,

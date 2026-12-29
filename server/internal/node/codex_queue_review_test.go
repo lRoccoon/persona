@@ -26,7 +26,7 @@ func TestCodexSendNowWithoutAppServerOwnerIsUnsupported(t *testing.T) {
 	// sendQueuedNow codex branch rather than falling into the Claude key path.
 	n := &Node{
 		hosts: host.NewRegistry(&bareHost{kind: host.Orca}),
-		panes: panes.PaneBookWithRows(map[string]host.Agent{"cx1": {Agent: "codex", PaneID: "orca:t9:l1"}}, nil),
+		panes: panes.SeededForTest(nil, map[string]host.Agent{"cx1": {Agent: "codex", PaneID: "orca:t9:l1"}}, nil),
 	}
 	err := n.sendQueuedNow(context.Background(), "cx1")
 	if err == nil || rpcCode(err) != "send_now_unsupported" {
@@ -39,7 +39,7 @@ func TestCodexSendNowWithoutAppServerOwnerIsUnsupported(t *testing.T) {
 	}
 
 	// Unknown agents stay on the original hard refusal.
-	n2 := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"x1": {Agent: "some-other-cli"}}, nil)}
+	n2 := &Node{panes: panes.SeededForTest(nil, map[string]host.Agent{"x1": {Agent: "some-other-cli"}}, nil)}
 	if err := n2.sendQueuedNow(context.Background(), "x1"); err == nil || rpcCode(err) != "send_now_unsupported" {
 		t.Fatalf("unknown agent must stay unsupported, got %v", err)
 	}

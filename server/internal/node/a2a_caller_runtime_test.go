@@ -288,7 +288,6 @@ func TestA2AAgentCallerManagedCodexAndSpoofRejection(t *testing.T) {
 	n.codices.threads[threadAmbig] = codexSource{home: legacyHome, thread: threadAmbig}
 	n.codices.threads[pubAmbigCustom] = codexSource{home: customHome, thread: threadAmbig}
 
-	n.mu.Lock()
 	n.panes = boundPanes(map[string]string{
 		"w1:p1": threadLegacy,
 		"w2:p2": pubCustom,
@@ -296,10 +295,9 @@ func TestA2AAgentCallerManagedCodexAndSpoofRejection(t *testing.T) {
 		"w4:p4": threadUnindex,
 		"w9:p9": "another-agent",
 	})
-	seedLiveAgentsLocked(n, map[string]host.Agent{
+	seedLiveAgents(n, map[string]host.Agent{
 		threadUnindex: {PaneID: "w4:p4", Agent: "codex"},
 	})
-	n.mu.Unlock()
 
 	parents := map[int]int{
 		// 1. Shared app-server daemon Codex (no pane, CODEX_THREAD_ID in env).
@@ -678,7 +676,7 @@ func TestA2AAgentCallerEmptyEnvPanePIDFallbackAndBoundaries(t *testing.T) {
 		"w8:p8": asstID,
 		"w9:p9": "another-agent",
 	})
-	seedLiveAgentsLocked(n, map[string]host.Agent{
+	seedLiveAgents(n, map[string]host.Agent{
 		threadLegacy:    {PaneID: "w1:p1", Agent: "codex", ForegroundPID: 3100},
 		"another-agent": {PaneID: "w9:p9", Agent: "claude", ForegroundPID: 3900},
 		asstID:          {PaneID: "w8:p8", Agent: "codex", ForegroundPID: 3800},
@@ -857,7 +855,7 @@ func TestHarmonyCodexCaller(t *testing.T) {
 	const thread = "01a22c63-1111-7111-8111-111111111111"
 	const other = "01a22c63-2222-7222-8222-222222222222"
 	const pane = "w1:p1"
-	n := &Node{hosts: herdrHosts(&herdr.Client{}), panes: panes.PaneBookWithRows(map[string]host.Agent{
+	n := &Node{hosts: herdrHosts(&herdr.Client{}), panes: panes.SeededForTest(nil, map[string]host.Agent{
 		thread: {Agent: "codex", PaneID: pane},
 	}, nil)}
 	n.codices = newCodexRegistry()
@@ -880,7 +878,7 @@ func TestHarmonyCodexCaller(t *testing.T) {
 		}
 	}
 	if id := n.harmonyCodexCaller(pane, thread, "", func(string) bool {
-		deleteLiveAgentLocked(n, thread)
+		deleteLiveAgent(n, thread)
 		return true
 	}); id != "" {
 		t.Fatal("accepted a stale pane")

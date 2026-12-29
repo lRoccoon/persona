@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -110,10 +112,10 @@ func TestInboxRecordOfferedConversationCanWriteBack(t *testing.T) {
 		t.Fatal("recording twice changed the processing state or wrote two hand-offs")
 	}
 	h.Service.inbox.Hold()
-	_, from, err := h.Service.inbox.handedItem(it.ID, want.SessionID)
+	from, refusal := record.HandedTo(it, it.ID, want.SessionID)
 	h.Service.inbox.Release()
-	if err != nil || from == nil || *from != want {
-		t.Fatalf("write-back from the offered conversation: %+v, %v", from, err)
+	if refusal != "" || from == nil || *from != want {
+		t.Fatalf("write-back from the offered conversation: %+v, %v", from, refusal)
 	}
 }
 
@@ -540,17 +542,17 @@ func TestInboxRecordHandoffOnAFiledItem(t *testing.T) {
 // chain entry (the de-duplication is per session, not per kind).
 func TestInboxRecordHandoffKeepsTheLatest(t *testing.T) {
 	h, _, it := handoffHub(t)
-	for i := range handoffsMax + 2 {
+	for i := range ledger.HandoffsMax + 2 {
 		session := "latest-" + string(rune('a'+i))
 		mustRecordSessionHandoff(t, h, it.ID,
 			recordedHandoffBody("server", session, "conversation", "第几次", "20000000-0000-4000-8000-00000000010"+string(rune('0'+i))))
 	}
 	h.Service.inbox.Hold()
 	defer h.Service.inbox.Release()
-	if len(it.Handoffs) != handoffsMax {
+	if len(it.Handoffs) != ledger.HandoffsMax {
 		t.Fatalf("%d hand-offs kept", len(it.Handoffs))
 	}
-	if last := it.Handoffs[len(it.Handoffs)-1].SessionID; last != "latest-"+string(rune('a'+handoffsMax+1)) {
+	if last := it.Handoffs[len(it.Handoffs)-1].SessionID; last != "latest-"+string(rune('a'+ledger.HandoffsMax+1)) {
 		t.Fatalf("the latest hand-off is %q", last)
 	}
 	entries := 0
@@ -559,8 +561,8 @@ func TestInboxRecordHandoffKeepsTheLatest(t *testing.T) {
 			entries++
 		}
 	}
-	if entries != handoffsMax+2 {
-		t.Fatalf("%d chain entries for %d sessions", entries, handoffsMax+2)
+	if entries != ledger.HandoffsMax+2 {
+		t.Fatalf("%d chain entries for %d sessions", entries, ledger.HandoffsMax+2)
 	}
 }
 

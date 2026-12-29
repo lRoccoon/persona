@@ -334,6 +334,9 @@ func (e *Engine) forgetSourceWithIndex(source string, archiveSources []string, u
 			}
 			if kind == KindDoc || kind == KindMeeting || kind == KindEvent {
 				e.Store.itemMeta.drop(path)
+				if err := e.Store.withdrawPrivateSummaryLocked(kind, id); err != nil {
+					return out, err
+				}
 			}
 		}
 	}

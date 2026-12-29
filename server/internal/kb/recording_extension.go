@@ -98,7 +98,7 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 		return RecordingWriteResult{}, badRecording("idempotency_key reused with different content")
 	}
 	if same && !restoringTrimmed {
-		return RecordingWriteResult{ID: recordingwire.ID(id), Revision: r.Revision, Unchanged: true, MinutesVersion: r.MinutesVersion}, nil
+		return RecordingWriteResult{ID: recordingwire.ID(id), Revision: r.Revision, Unchanged: true, MinutesVersion: r.MinutesVersion}, st.publishPrivateSummary(KindRecording, id)
 	}
 	if !exists {
 		r = &Recording{ID: recordingwire.ID(id)}
@@ -168,13 +168,16 @@ func (e *Engine) PutExtensionRecording(w RecordingWrite, extension string, now t
 	if m != nil && r.MinutesState == "" && r.Chars == 0 {
 		r.MinutesState = MinutesReady // minutes without a transcript: they are all there will be
 	}
-	if err := st.commitRecording(r, segs); err != nil {
+	if err := st.saveRecording(r, segs); err != nil {
 		return RecordingWriteResult{ID: recordingwire.ID(id)}, err
 	}
 	if m != nil {
 		if err := st.putExtensionMinutes(id, m); err != nil {
 			return RecordingWriteResult{ID: recordingwire.ID(id)}, err
 		}
+	}
+	if err := st.publishPrivateSummary(KindRecording, id); err != nil {
+		return RecordingWriteResult{ID: recordingwire.ID(id)}, err
 	}
 	for _, slug := range link {
 		if p, ok := st.Project(slug); ok && p.Live() && !slices.Contains(p.Excluded["items"], recRef) && !slices.Contains(p.Items, recRef) {

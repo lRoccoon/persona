@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/setupservice"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -322,23 +323,12 @@ func (e *setupEnv) isInsideContainer() bool {
 }
 
 func (e *setupEnv) hasAgents() bool {
-	if e.getenv("PERSONA_LOCAL_NODE") == "0" || e.isInsideContainer() {
-		return false
-	}
-	return e.hasProgram("herdr") || e.hasProgram("claude")
+	return setupservice.HasAgents(e.getenv, e.lookPath, e.home, nil)
 }
 
 // hasProgram: on PATH, or where the node looks besides (install.sh's has_herdr).
 func (e *setupEnv) hasProgram(name string) bool {
-	if _, err := e.lookPath(name); err == nil {
-		return true
-	}
-	for _, d := range []string{filepath.Join(e.home, ".local", "bin"), filepath.Join(e.home, "bin"), "/opt/homebrew/bin", "/usr/local/bin"} {
-		if fi, err := os.Stat(filepath.Join(d, name)); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
-			return true
-		}
-	}
-	return false
+	return setupservice.HasProgram(name, e.lookPath, e.home, nil)
 }
 
 // fillMissing adds what src has and dst does not, into nested objects too; nothing dst has is changed.

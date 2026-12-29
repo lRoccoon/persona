@@ -34,7 +34,7 @@ export function useFullText(item: Item | undefined, mid: string | undefined, sid
     if (pending.current?.key === key) return pending.current.promise;
     setStatus({ key, state: "loading" });
     const promise = fullItem(mid, sid, item.id).then((it) => {
-      if (item.input_generation !== it.input_generation || item.input_generation && item.id !== it.id ||
+      if (item.input_generation && (item.input_generation !== it.input_generation || item.id !== it.id) ||
           item.source_fingerprint && item.source_fingerprint !== it.source_fingerprint) throw new Error(t("chat-fulltext.failed"));
       const text = it.text ?? "";
       const taskDetail = it.task?.detail;

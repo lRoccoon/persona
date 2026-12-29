@@ -155,9 +155,7 @@ func (n *Node) liveSessionInWorkspace(cwd string) (proto.Session, bool) {
 			}
 		}
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for sid, a := range n.panes.Agents() {
+	for sid, a := range n.panes.View().Agents() {
 		if a.AgentStatus == proto.StatusOffline {
 			continue
 		}
@@ -311,7 +309,7 @@ func (n *Node) settleSessionStart(ctx context.Context, method string, p *session
 			return nil, release, err
 		}
 	}
-	if t := n.codexAttachedThread(p.SessionID); t != "" { // the thread a waiting Codex became since the client looked
+	if t := n.panes.View().Attached(p.SessionID); t != "" { // the thread a waiting Codex became since the client looked
 		p.SessionID, params = t, codexask.WithSessionID(params, t)
 	}
 	params = n.resolveCallAliases(method, p, params)

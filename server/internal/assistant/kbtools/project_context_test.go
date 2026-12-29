@@ -43,7 +43,10 @@ func TestWorkspaceKBGetCaller(t *testing.T) {
 		}
 	}
 	read(ctx, "", true)
-	read(ctx, "summary", false)
+	read(ctx, "compact", true)
+	for _, section := range []string{"summary", "meta", "log", "messages", "memory"} {
+		read(ctx, section, false)
+	}
 	for _, denied := range []context.Context{
 		t.Context(), WithMemoryPersonal(ctx, false), requestrole.WithNotOwner(ctx, true),
 		kbrel.WithCaller(ctx, kbrel.Caller{Known: true, Guest: true}),
@@ -51,10 +54,12 @@ func TestWorkspaceKBGetCaller(t *testing.T) {
 		WithScope(ctx, NewScope([]string{"park"}, nil, nil)),
 	} {
 		read(denied, "", false)
+		read(denied, "compact", false)
 	}
 	h.outward = true
 	read(ctx, "", false)
-	if reader.calls != 1 {
+	read(ctx, "compact", false)
+	if reader.calls != 2 {
 		t.Fatalf("provider called %d times", reader.calls)
 	}
 }

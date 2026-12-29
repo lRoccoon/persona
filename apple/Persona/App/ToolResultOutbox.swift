@@ -22,12 +22,10 @@ extension LiveConnection: ToolResultLink {
     /// Per group: results of calls still waiting; more would be calls the hub has long given up on.
     static let most = 16
 
-    private struct Held {
-        var callID: String
-        var message: [String: Any]
-        var at: Date
-    }
-    private var held: [String: [Held]] = [:]
+    private var queue = OutboxQueueEngine.BoundedQueue<String, String, [String: Any]>(
+        limitPerGroup: ToolResultOutbox.most,
+        ttl: ToolResultOutbox.hubWait
+    )
 
     /// Sends the result now if `link` can, else keeps it for `flush`.
     func send(_ message: [String: Any], callID: String, group: String, on link: (any ToolResultLink)?, now: Date = .now) {
@@ -35,23 +33,20 @@ extension LiveConnection: ToolResultLink {
             link.send(message)
             return
         }
-        var list = held[group, default: []].filter { $0.callID != callID }
-        list.append(Held(callID: callID, message: message, at: now))
-        if list.count > Self.most { list.removeFirst(list.count - Self.most) }
-        held[group] = list
+        queue.enqueue(message, id: callID, group: group, at: now)
     }
 
     /// The group connected: what it kept goes out, oldest first, except what the hub no longer waits for.
     func flush(group: String, on link: any ToolResultLink, now: Date = .now) {
-        guard link.canSend, let list = held.removeValue(forKey: group) else { return }
-        for h in list where now.timeIntervalSince(h.at) < Self.hubWait { link.send(h.message) }
+        guard link.canSend else { return }
+        for message in queue.drain(group: group, at: now) { link.send(message) }
     }
 
     /// A group forgotten: its results have nowhere to go.
     func forget(groups: Set<String>) {
-        for g in groups { held[g] = nil }
+        queue.forget(groups: groups)
     }
 
     /// How many results a group keeps (the tests).
-    func count(_ group: String) -> Int { held[group]?.count ?? 0 }
+    func count(_ group: String) -> Int { queue.count(group: group) }
 }

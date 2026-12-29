@@ -29,7 +29,7 @@ func TestUpdateInventoryRefusesPartialHostSuccess(t *testing.T) {
 	good := &inventoryHost{bareHost: bareHost{kind: host.Herdr}}
 	bad := &inventoryHost{bareHost: bareHost{kind: host.Orca}, snapshotErr: failure, listErr: failure}
 	n.hosts = host.NewRegistry(good, bad)
-	n.hostBook.AcceptAnswer(host.Orca, 1, []host.Agent{{Agent: "claude", AgentStatus: "idle"}}, nil)
+	seedHostAnswer(n, host.Orca, 1, []host.Agent{{Agent: "claude", AgentStatus: "idle"}}, nil)
 	if err := n.refreshHosts(context.Background()); err != nil {
 		t.Fatalf("display refresh lost its tolerant behavior: %v", err)
 	}

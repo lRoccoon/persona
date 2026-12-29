@@ -83,7 +83,7 @@ func TestInboxWakeSlotsMissingChatRecoveryCarriesDeferredWake(t *testing.T) {
 	const informational = "Synthetic informational reply"
 	h.Service.inbox.Hold()
 	it.Recap = "Synthetic recovery recap"
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteSent, Text: informational}, false, time.Now())
+	it.Tell(inboxNote{Name: prompts.NoteSent, Text: informational}, false, time.Now())
 	h.Service.inbox.Release()
 	h.f.setSessions("server")
 	h.f.mu.Lock()
@@ -184,7 +184,7 @@ func TestInboxWakeSlotsNonWakingRepliesPreserveDeferredWork(t *testing.T) {
 			wakeSlotsBypassTestFillCapacity(t, h)
 			held := inboxNote{Name: prompts.NoteSelfRead}
 			h.Service.inbox.Hold()
-			h.Service.inbox.queueInboxWake(it, held, false, time.Now())
+			it.QueueWake(held, false, time.Now())
 			h.Service.inbox.Release()
 
 			code, out := tc.act(t, h, it)
@@ -221,7 +221,7 @@ func TestInboxWakeSlotsSourceAdmissionSkipsTerminalDueCheck(t *testing.T) {
 	queued.Agent = &InboxAgent{State: AgentQueued, Task: "Inspect the synthetic queued matter", Of: queued.Last}
 	h.Service.inbox.Hold()
 	h.Service.inbox.look().Items()[queued.ID] = queued
-	h.Service.inbox.queueInboxWake(it, inboxNote{Name: prompts.NoteSelfRead}, false, now)
+	it.QueueWake(inboxNote{Name: prompts.NoteSelfRead}, false, now)
 	beforeKinds := append([]string(nil), chainKinds(it)...)
 	h.Service.inbox.Release()
 
@@ -382,7 +382,7 @@ func TestInboxWakeSlotsStaleDeferredStopDoesNotWakeConfirmedAgent(t *testing.T) 
 	state := it.Handling.State
 	wake := it.Agent.Wake
 	wakeSlot := it.Agent.WakeSlot
-	running := h.Service.inbox.inboxRunning()
+	running := h.Service.inbox.RunningLocked()
 	h.Service.inbox.Release()
 	if state != HandlingAgent || wake || wakeSlot || running != 0 {
 		t.Fatalf("stale Agent A consumed B's handling or a capacity slot: handling %q, wake %v, wake_slot %v, running %d", state, wake, wakeSlot, running)

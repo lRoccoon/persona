@@ -217,7 +217,7 @@ func inboxHoldsAdded(then, now map[string]int) []string {
 }
 
 // inboxHoldMost is how many functions the list had when the ledger left the root. Lower it with the list; never raise it.
-const inboxHoldMost = 187
+const inboxHoldMost = 110
 
 func TestInboxLedgerStaysWithItsOwner(t *testing.T) {
 	const fix = "the ledger decides what of an item is kept: call it, or give it the operation (docs/plans/plan-inbox-vertical-slice.md)"
@@ -345,16 +345,13 @@ func inboxLedgerImportAllowed(rel string) bool {
 // call self-locking named operations and value-snapshot queries (see inboxLedgerHoldEntry); the transitional lock
 // entries are reserved for the root shell and the ledger itself.
 var inboxLedgerAllowedPackages = []string{
+	"internal/assistant/inbox/bulkretry",
 	"internal/assistant/inbox/ledger",
 	"internal/assistant/inbox/sending",
 	"internal/assistant/inbox/assist",
 	"internal/assistant/inbox/source",
 	"internal/assistant/task/inboxlink",
 }
-
-// inboxLedgerHeldOutside came to main holding the items before this check did. It goes with step 7 of #43790 (handling
-// conversations). Never add a second one.
-const inboxLedgerHeldOutside = "internal/assistant/inbox/bulkretry/retry.go"
 
 // inboxLedgerHoldEntry reports a method name that takes the items' lock, hands out the held book, or requires the
 // caller to already hold it. The root and the ledger itself use these until their flows move; allowed importers must
@@ -547,12 +544,6 @@ func TestInboxLedgerStaysOutOfSubpackages(t *testing.T) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == inboxLedgerHeldOutside {
-			if len(inboxLedgerHoldCalls("internal/assistant/inbox/sending/x.go", f)) == 0 {
-				t.Errorf("%s holds the items no more: drop inboxLedgerHeldOutside", rel)
-			}
-			return nil
-		}
 		if inboxLedgerSubpackageImports(rel, f) {
 			t.Errorf("%s imports %s: only the root shell and %s's named operations may be reached; add the package to the allowlist only after its flow uses operations, not holds", rel, inboxLedgerPath, strings.Join(inboxLedgerAllowedPackages, ", "))
 		}

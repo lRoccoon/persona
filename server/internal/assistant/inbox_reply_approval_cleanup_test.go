@@ -51,7 +51,7 @@ func TestInboxReplyApprovalStaleCleanupRemovesOnlyItsWarning(t *testing.T) {
 					legacyNote = strings.TrimSuffix(it.Agent.Note, "\n"+explanation)
 				}
 				s.inbox.Release()
-				s.clearStaleReplyApprovals(ctx)
+				s.inbox.OverdueReplies(ctx, time.Time{})
 				s.inbox.Hold()
 				if it.ReplyApproval != nil || it.Urgent || it.Reason != "Original reason" {
 					t.Error("stale reminder kept its receipt or urgency")
@@ -72,7 +72,7 @@ func TestInboxReplyApprovalStaleCleanupRemovesOnlyItsWarning(t *testing.T) {
 				}
 				before, _ := json.Marshal(it)
 				s.inbox.Release()
-				s.clearStaleReplyApprovals(ctx)
+				s.inbox.OverdueReplies(ctx, time.Time{})
 				s.inbox.Hold()
 				after, _ := json.Marshal(it)
 				s.inbox.Release()
@@ -112,7 +112,7 @@ func TestInboxReplyApprovalStaleCleanupFailureProtectsNotesAndChain(t *testing.T
 				s.inbox.Release()
 				done := make(chan struct{})
 				go func() {
-					s.clearStaleReplyApprovals(context.Background())
+					s.inbox.OverdueReplies(context.Background(), time.Time{})
 					close(done)
 				}()
 				approvalAwaitWrite(t, st)
@@ -152,7 +152,7 @@ func TestInboxReplyApprovalStaleCleanupFailureProtectsNotesAndChain(t *testing.T
 					t.Errorf("failed cleanup damaged its old row or a newer mutation:\nwant %s\n got %s", want, got)
 				}
 				if change == "unchanged" {
-					s.clearStaleReplyApprovals(context.Background())
+					s.inbox.OverdueReplies(context.Background(), time.Time{})
 					if it.ReplyApproval != nil || len(it.Chain) != remaining {
 						t.Error("cleanup retry left its receipt or chain")
 					}
@@ -205,7 +205,7 @@ func TestInboxReplyApprovalStaleCleanupSurvivesRestart(t *testing.T) {
 				recovered.Suggestion.Version = 2
 			}
 			restarted.inbox.Release()
-			restarted.clearStaleReplyApprovals(ctx)
+			restarted.inbox.OverdueReplies(ctx, time.Time{})
 			next, _ := newQuietServiceOn(t, database)
 			holdDigest(next)
 			if err := next.inboxReady(ctx); err != nil {
@@ -257,7 +257,7 @@ func TestInboxReplyApprovalStaleCleanupPreservesUnownedText(t *testing.T) {
 			}
 			before, _ := json.Marshal(it.Chain)
 			s.inbox.Release()
-			s.clearStaleReplyApprovals(context.Background())
+			s.inbox.OverdueReplies(context.Background(), time.Time{})
 			s.inbox.Hold()
 			got := record.CurrentSuggestion(it).Note
 			after, _ := json.Marshal(it.Chain)
@@ -280,7 +280,7 @@ func TestInboxReplyApprovalStaleCleanupPreservesUnrelatedAgentNote(t *testing.T)
 	s.inbox.Hold()
 	it.Suggestion.Version = 2
 	s.inbox.Release()
-	s.clearStaleReplyApprovals(context.Background())
+	s.inbox.OverdueReplies(context.Background(), time.Time{})
 	s.inbox.Hold()
 	defer s.inbox.Release()
 	if it.Agent.Note != note || it.Suggestion.Note != "Original note" {

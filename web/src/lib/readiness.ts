@@ -166,13 +166,21 @@ export const PROVIDERS_PATH = "/settings?tab=models#settings-providers";
 /** Settings › Models › By use, at the model configuration (the main chat's use is its first row). */
 export const MODEL_CONFIG_PATH = "/settings?tab=models#settings-model-config";
 
+/** Whether `launcher` names a custom/configured provider rather than the built-in default `claude` CLI. */
+function customProviderLauncher(launcher?: string): string | undefined {
+  const trimmed = launcher?.trim();
+  return trimmed && trimmed.toLowerCase() !== "claude" ? trimmed : undefined;
+}
+
 /**
  * What a button does: a help topic to open in place (add_computer too: the page that owns `onHelp` opens the add flow
- * instead where the hub has it), or done here (a page opened, a check run). `launcher` is the step's, for "Change the key";
+ * instead where the hub has it), or done here (a page opened, a check run). `launcher` is the step's, for "Change the key"
+ * or fixing an existing custom provider; `code` drops the launcher when the step itself says it is missing (`claude_missing`,
+ * `launcher_missing`) so "Connect a model" opens the Add Provider wizard instead of a 404 detail dialog.
  * `onConfirm` opens the confirm screen of a computer waiting to be confirmed (without it: the machines page);
  * `onPickModel` opens the chat's own model panel for `pick_model`, false when it has none.
  */
-export function runAction(id: string, o: { launcher?: string; onHelp: (topic: HelpTopic) => void; onConfirm?: () => void; onPickModel?: () => boolean }): void {
+export function runAction(id: string, o: { launcher?: string; code?: string; onHelp: (topic: HelpTopic) => void; onConfirm?: () => void; onPickModel?: () => boolean }): void {
   switch (id) {
     case "add_computer":
     case "wake_computer":
@@ -181,10 +189,14 @@ export function runAction(id: string, o: { launcher?: string; onHelp: (topic: He
       return o.onHelp(id);
     case "confirm_computer":
       return o.onConfirm ? o.onConfirm() : navigate("/machines");
-    case "connect_model":
-      return navigate(providersPath(o.launcher?.trim() || undefined));
+    case "connect_model": {
+      // Built-in `claude` has no editable API key (and returns 404 when uninstalled), and missing-launcher steps
+      // explicitly mean the launcher is absent; both open the Add Provider wizard (`?add=1`).
+      const target = o.code === "claude_missing" || o.code === "launcher_missing" ? undefined : customProviderLauncher(o.launcher);
+      return navigate(providersPath(target));
+    }
     case "edit_provider":
-      return navigate(o.launcher ? providersPath(o.launcher) : PROVIDERS_PATH);
+      return navigate(o.launcher?.trim() ? providersPath(o.launcher.trim()) : PROVIDERS_PATH);
     case "main_chat_model": // the Main chat purpose of the model configuration: pick one of the machine's launchers
       return navigate(MODEL_CONFIG_PATH);
     case "pick_model": // a model the chat can't run (turnErrorFix): another one in its own panel, never a new provider

@@ -13,6 +13,8 @@ import (
 const (
 	SuggestionSending = "sending"
 	SuggestionUnknown = "unknown"
+	SuggestionFailed  = "failed"
+	SuggestionSent    = "sent"
 )
 
 type InboxReplyApproval struct {
@@ -146,4 +148,18 @@ func SuggestionReplyTarget(it *InboxItem) string {
 
 func ReplySuggestionTargetChanged(it *InboxItem, g *InboxSuggestion) bool {
 	return g.Kind == SuggestReply && g.SourceOf != "" && g.SourceOf != SuggestionReplyTarget(it)
+}
+
+// AnswerOnlyMay reports whether an answer-only device (the watch) may confirm g with text: only a reply or a conclusion,
+// as text that asks no Agent. known is false when the words that ask one could not be read.
+func AnswerOnlyMay(g *InboxSuggestion, text string, known bool, prefixes []string) bool {
+	return g != nil && g.Kind != SuggestAgent && g.Kind != SuggestTodo && g.Kind != SuggestHandoff && !g.Handback && len(g.Changes) == 0 &&
+		known && !assistantwire.AsksAgentWith(text, prefixes)
+}
+
+// ExactTarget reports whether the item stands for one exact message and it is the one a client expects; uid and version
+// are nil when the client does not say.
+func (it *InboxItem) ExactTarget(uid *uint32, version *string) bool {
+	t := MailTargetOf(it.Mail)
+	return t != nil && (uid == nil || *uid == t.UID) && (version == nil || *version == t.Version)
 }

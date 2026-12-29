@@ -82,16 +82,6 @@ func NewRecoveryEvent(taskID, title, legacyInboxItem string, eventAt time.Time) 
 	}
 }
 
-// IsTaskProgressToken reports whether token names a non-terminal progress signal ("blocked" or "needs_owner").
-func IsTaskProgressToken(token string) bool {
-	switch strings.ToLower(strings.TrimSpace(token)) {
-	case "blocked", "needs_owner":
-		return true
-	default:
-		return false
-	}
-}
-
 // NewTodoTerminalEvent builds a TerminalEvent directly from raw Todo fields, picking the canonical
 // terminal timestamp and summary consistently across live hooks and handPass recovery.
 func NewTodoTerminalEvent(
@@ -819,17 +809,6 @@ func ShouldSelfHealItem(
 	return chk.Decide().IsSelfHealToWaiting()
 }
 
-// FindTaskEventMark locates the first task-event mark matching pred.
-func FindTaskEventMark[M any](marks []M, match func(M) bool) (M, bool) {
-	for _, m := range marks {
-		if match(m) {
-			return m, true
-		}
-	}
-	var zero M
-	return zero, false
-}
-
 // InstantFromPtr converts an optional *time.Time into an instant.Instant (zero when nil or zero).
 func InstantFromPtr(at *time.Time) instant.Instant {
 	var zero instant.Instant
@@ -837,50 +816,6 @@ func InstantFromPtr(at *time.Time) instant.Instant {
 		return zero
 	}
 	return instant.At(*at)
-}
-
-// MergeTaskEventMark combines a new key and/or wake timestamp with a prior mark so key updates
-// preserve any prior WakeAt and wake stamps preserve any prior dedup Key.
-func MergeTaskEventMark(prevKey string, prevWake *time.Time, key string, wakeAt *time.Time) (string, *time.Time) {
-	if key == "" && wakeAt != nil {
-		key = prevKey
-	}
-	if wakeAt == nil && prevWake != nil {
-		t := *prevWake
-		wakeAt = &t
-	}
-	return key, wakeAt
-}
-
-// UpsertTaskEventMark replaces any existing mark matching pred, builds the updated mark from the prior value
-// (or nil when absent), appends it at the tail, and enforces maxMarks FIFO retention.
-func UpsertTaskEventMark[M any](marks []M, maxMarks int, match func(M) bool, build func(prev *M) M) []M {
-	var prev *M
-	kept := make([]M, 0, len(marks)+1)
-	for _, m := range marks {
-		if match(m) {
-			if prev == nil {
-				cp := m
-				prev = &cp
-			}
-			continue
-		}
-		kept = append(kept, m)
-	}
-	kept = append(kept, build(prev))
-	if maxMarks > 0 && len(kept) > maxMarks {
-		kept = append([]M(nil), kept[len(kept)-maxMarks:]...)
-	}
-	return kept
-}
-
-// DeleteTaskEventMark removes marks matching pred and returns nil when empty.
-func DeleteTaskEventMark[M any](marks []M, match func(M) bool) []M {
-	marks = slices.DeleteFunc(marks, match)
-	if len(marks) == 0 {
-		return nil
-	}
-	return marks
 }
 
 // QueueDeferredTaskEventNote coalesces an incoming deferred task-event note in place against an existing

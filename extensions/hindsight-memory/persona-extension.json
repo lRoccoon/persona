@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "hindsight-memory",
   "name": "Hindsight 记忆",
-  "version": "0.1.20",
+  "version": "0.1.23",
   "icon": "assets/icon.png",
   "description": "将明确授权的项目记忆连接到自管 Hindsight 服务，支持隔离检索和实验性记忆生命周期操作。默认关闭，凭据由 Persona 管理。",
   "publisher": "nwverse",
@@ -20,7 +20,7 @@
   "activation_events": ["on_startup"],
   "settings_check": true,
   "contributes": {
-    "memory_sources": [{"id": "hindsight-memory", "name": "Hindsight 记忆", "methods": ["retain"]}]
+    "memory_sources": [{"id": "hindsight-memory", "name": "Hindsight 记忆", "methods": ["retain", "experimental_supersede"]}]
   },
   "configuration": {
     "type": "object",
@@ -31,6 +31,7 @@
       "owner_id": {"type": "string", "title": "所有者命名空间", "description": "为本安装选择唯一、稳定、不含个人信息的标识。"},
       "dataset_id": {"type": "string", "title": "兼容读取数据集", "description": "旧版项目读取使用的已授权数据集标识。", "default": "default"},
       "bank_prefix": {"type": "string", "title": "Bank 前缀", "description": "最多 24 个小写字母、数字或连字符。", "default": "persona"},
+      "document_only_observations": {"type": "boolean", "default": false, "title": "仅在单篇文档内归纳", "description": "开启后，新写入按文档分别归纳，召回时隐藏跨文档归纳。已有记录和访问权限保持不变。"},
       "recall_rerank_prune": {"type": "boolean", "default": true, "title": "过滤无关记忆", "description": "默认开启。配置了决策模型时，由模型剔除对当前问题没有帮助的记忆。"},
       "recall_min_score": {"type": "number", "minimum": 0, "title": "最低召回分数（可选）", "description": "仅保留最终分数达到此值的记忆。不同模型的分数范围不同，留空不设下限。"},
       "timeout_seconds": {"type": "integer", "title": "操作超时（秒）", "description": "异步操作的单次等待上限，超时保留待处理回执。", "default": 120, "minimum": 1, "maximum": 600}

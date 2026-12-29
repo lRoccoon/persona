@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/node/agyswarm"
 )
 
@@ -141,22 +142,20 @@ func (n *Node) agyRootKnownFor(conversation string) string {
 
 func (n *Node) agyScanRoots() bool {
 	var reported []agy.ReportedPane
-	n.mu.Lock()
-	for _, agents := range n.hostBook.AllAgents() {
-		for _, a := range agents {
-			if a.Agent != agyAgent || a.PaneID == "" {
-				continue
-			}
-			herdr, hook := n.agyHerdrReportedLocked(a), n.agyHookReportedLocked(a.PaneID)
-			if validID(herdr) {
-				reported = append(reported, agy.NewReportedPane(a.PaneID, herdr))
-			}
-			if validID(hook) && hook != herdr {
-				reported = append(reported, agy.NewReportedPane(a.PaneID, hook))
-			}
+	v := n.panes.View()
+	for a := range v.HostAgents() {
+		if a.Agent != agyAgent || a.PaneID == "" {
+			continue
+		}
+		pair := v.AgyReported(panebind.PaneRow(a))
+		herdr, hook := pair.Herdr(), pair.Hook()
+		if validID(herdr) {
+			reported = append(reported, agy.NewReportedPane(a.PaneID, herdr))
+		}
+		if validID(hook) && hook != herdr {
+			reported = append(reported, agy.NewReportedPane(a.PaneID, hook))
 		}
 	}
-	n.mu.Unlock()
 	if len(reported) == 0 {
 		return false
 	}

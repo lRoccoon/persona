@@ -68,13 +68,24 @@ const OUTLINE_ITEMS = {
   counts: { all: 1, unread: 1, read: 0, active_blocked: 0, cleared: 0 },
 };
 
-const INBOX_ITEM_ROW = {
+type InboxLink = "handling" | "chain" | "both";
+
+const INBOX_ITEM_BASE = {
   id: INBOX_ITEM, source: "connector", kind: "dm", account: "account", account_name: "Account",
   title: "Launch planning", preview: "Synthetic preview", count: 1, updated_at: AT, tier: "action", version: "v1",
-  handling: { state: "done", machine_id: MACHINE, session_id: DIRECTION },
-  chain: [{ id: "link-1", kind: "session", text: "Handed to the direction",
-    link: { type: "session", machine_id: MACHINE, session_id: DIRECTION } }],
 };
+
+/** The Inbox item linked to `direction`'s persistent conversation through handling, its chain, or both. */
+function inboxItem(direction: string, link: InboxLink) {
+  return {
+    ...INBOX_ITEM_BASE,
+    ...(link === "chain" ? {} : { handling: { state: "done", machine_id: MACHINE, session_id: direction } }),
+    ...(link === "handling" ? {} : {
+      chain: [{ id: "link-1", kind: "session", text: "Handed to the direction",
+        link: { type: "session", machine_id: MACHINE, session_id: direction } }],
+    }),
+  };
+}
 
 function placements() {
   const ids = [
@@ -102,23 +113,25 @@ const itemsFor = (sid: string) => [
 interface HubOptions {
   outline?: typeof OUTLINE_EMPTY | typeof OUTLINE_ITEMS;
   direction?: string;
+  inboxLink?: InboxLink;
 }
 
-function hub({ outline = OUTLINE_EMPTY, direction = DIRECTION }: HubOptions = {}) {
+function hub({ outline = OUTLINE_EMPTY, direction = DIRECTION, inboxLink = "both" }: HubOptions = {}) {
   const state = { inboxLists: 0 };
+  const inboxRow = inboxItem(direction, inboxLink);
   const sessionById = new Map(Object.values(SESSIONS).map((row) => [row.session_id, row]));
   const options: OpenAppOptions = {
     features: ["ui_placements_v1", "assistant_new_segment"],
     hello: { ui_placements_owner: OWNER },
     storage: { "persona.labs.direction_outline": "1" },
-    inboxItems: [INBOX_ITEM_ROW],
+    inboxItems: [inboxRow],
     api: ({ path, method }) => {
       if (path === "/assistant") return { body: ASSISTANT };
       if (path === "/managers") return { body: { default: "assistant", managers: [{ id: "assistant", name: "Persona", online: true, builtin: true, default: true, inbox_unread_needs_you: 0, inbox_has_open_handoffs: false }] } };
       if (path === "/sessions") return { body: { sessions: Object.values(SESSIONS) } };
       if (path === "/inbox" && method === "GET") {
         state.inboxLists++;
-        return { body: { items: [INBOX_ITEM_ROW] } };
+        return { body: { items: [inboxRow] } };
       }
       if (path === "/navigation/placements") return { body: placements() };
       if (path === "/assistant/overview-outline") return { body: { ...outline, direction_id: direction } };
@@ -279,13 +292,27 @@ test.describe("conversation sub-bars", () => {
     await expectUnifiedStack(page, [{ name: "hand-off way back", selector: "[data-handoff-back]" }]);
   });
 
-  test("a direction linked to an Inbox item only through its handling shows no way back and reads no list", async ({ openApp, page }) => {
-    const { options, state } = hub({ direction: LEGACY_DIRECTION });
-    await openApp({ ...options, viewport: { width: 1280, height: 860 }, path: `/persona/${LEGACY_DIRECTION}?machine=${MACHINE}` });
-    await sectionRow(page);
-    await expect(page.locator('[data-pinned-outline="closed"]')).toBeVisible();
-    await expect(page.locator("[data-inbox-back]")).toHaveCount(0);
-    await page.waitForTimeout(600);
-    expect(state.inboxLists).toBe(0);
-  });
+  for (const link of ["handling", "chain"] as const) {
+    test(`a direction linked to an Inbox item only through its ${link} shows no way back and reads no list`, async ({ openApp, page }) => {
+      const { options, state } = hub({ direction: LEGACY_DIRECTION, inboxLink: link });
+      await openApp({ ...options, viewport: { width: 1280, height: 860 }, path: `/persona/${LEGACY_DIRECTION}?machine=${MACHINE}` });
+      await sectionRow(page);
+      await expect(page.locator('[data-pinned-outline="closed"]')).toBeVisible();
+      await expect(page.locator("[data-inbox-back]")).toHaveCount(0);
+      await page.waitForTimeout(600);
+      expect(state.inboxLists).toBe(0);
+
+      // Load the Inbox so its linked item is in memory, then return to the direction without a reload.
+      await page.evaluate(() => { history.pushState(null, "", "/inbox"); dispatchEvent(new PopStateEvent("popstate")); });
+      await expect(page.getByText(INBOX_ITEM_BASE.title).first()).toBeVisible();
+      state.inboxLists = 0;
+      await page.evaluate((to) => { history.pushState(null, "", to); dispatchEvent(new PopStateEvent("popstate")); },
+        `/persona/${LEGACY_DIRECTION}?machine=${MACHINE}`);
+      await sectionRow(page);
+      await expect(page.locator('[data-pinned-outline="closed"]')).toBeVisible();
+      await expect(page.locator("[data-inbox-back]")).toHaveCount(0);
+      await page.waitForTimeout(600);
+      expect(state.inboxLists).toBe(0);
+    });
+  }
 });

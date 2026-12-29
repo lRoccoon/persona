@@ -346,10 +346,8 @@ func TestCodexStartGoalTextFallbackNotTypedIntoAReplacedPane(t *testing.T) {
 	s := decodeSessions(t, []any{res["session"]})[0]
 	<-typed // the native command is in; its rollout wait is running
 	// Before the fallback would type, the pane hosts another session (an engine switch, a replacement agent).
-	n.mu.Lock()
-	deleteLiveAgentLocked(n, s.SessionID)
-	seedLiveAgentLocked(n, "another-session", host.Agent{PaneID: "w1:p2"})
-	n.mu.Unlock()
+	deleteLiveAgent(n, s.SessionID)
+	seedLiveAgent(n, "another-session", host.Agent{PaneID: "w1:p2"})
 	n.firstWait.Wait()
 	got := f.trace("agent.prompt")
 	if len(got) != 1 || !strings.Contains(got[0], `"/goal `+goal+`"`) {

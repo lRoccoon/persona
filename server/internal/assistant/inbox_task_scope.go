@@ -46,15 +46,3 @@ func (s *Service) scopeInboxTasks(sc inboxScope, tasks []prompts.InboxTask) []pr
 		return ok && sc.repo != "" && taskOfRepo(t, sc.repo), t.Title + "\n" + t.Notes, ok
 	})
 }
-
-func inboxTaskLinkEligible(it *InboxItem) bool {
-	c := it.Connector
-	if c == nil {
-		return taskapp.InboxTaskLinkEligible(it.Source, it.Kind, "", false, nil)
-	}
-	return taskapp.InboxTaskLinkEligible(it.Source, it.Kind, c.Thread, c.OwnerPromise != nil, func(fn func(string, string)) {
-		for _, tag := range c.Tags {
-			fn(tag.Key, tag.Value)
-		}
-	})
-}

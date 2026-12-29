@@ -6,8 +6,7 @@ import PersonaWire
 nonisolated enum ComputerSteps {
     /// A tool operates a Mac: the assistant's, or Cua Driver's own MCP.
     static func isComputerTool(_ name: String) -> Bool {
-        let base = ToolPresentation.baseName(name)
-        return base == "computer_run" || base == "computer_state" || isCuaTool(name)
+        ChatComputerCall.isComputerTool(name)
     }
 
     /// The Mac a tool call operates: the one computer_* names (by id or name, in the chat's group of hubs), or the
@@ -23,8 +22,7 @@ nonisolated enum ComputerSteps {
     }
 
     static func isCuaTool(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        return lower.hasPrefix("mcp__cua") || lower.contains("cua-driver") || lower.contains("cua_driver")
+        ChatComputerCall.isCuaTool(name)
     }
 
     /// The whole call in a line: "Click AC → 6 → × → 7 → =", "Type “hello” → press return", "Look at Calculator", "Run script: …".
@@ -175,20 +173,24 @@ nonisolated struct ComputerActivity: Hashable, Sendable {
     /// Showing at now: running, or ended a moment ago.
     func shown(at now: Date) -> Bool { running || now.timeIntervalSince(at) < Self.lingers }
 
+    /// Resolves a pre-derived `ChatComputerCall` from `ChatStore`'s async `blocks` pipeline against known machines (O(1),
+    /// no transcript scan in view `body`).
+    static func from(_ call: ChatComputerCall, chat: MachineRef, machines: [Machine]) -> ComputerActivity? {
+        guard let ref = ComputerSteps.machine(call.toolName, input: call.toolInput, chat: chat, machines: machines) else { return nil }
+        return ComputerActivity(
+            machine: ref,
+            machineName: machines.first { $0.ref == ref }?.name ?? ref.id,
+            step: ComputerSteps.describe(call.toolName, input: call.toolInput),
+            running: call.running,
+            at: call.at ?? .now,
+            toolUseID: call.toolUseID
+        )
+    }
+
     /// The chat's latest computer tool call in items, looked for among the newest `window` items; nil when there is
     /// none or its Mac is not known.
     static func latest(in items: [Item], chat: MachineRef, machines: [Machine], window: Int = 300) -> ComputerActivity? {
-        var resultAt: [String: Date] = [:]
-        for item in items.suffix(window).reversed() {
-            if item.kind == .toolResult, let id = item.toolUseID { resultAt[id] = item.ts ?? .distantPast }
-            guard item.kind == .toolUse, let name = item.toolName, ComputerSteps.isComputerTool(name), let id = item.toolUseID else { continue }
-            let input = item.toolInput ?? .object([:])
-            guard let ref = ComputerSteps.machine(name, input: input, chat: chat, machines: machines) else { return nil }
-            let done = resultAt[id]
-            return ComputerActivity(machine: ref, machineName: machines.first { $0.ref == ref }?.name ?? ref.id,
-                                    step: ComputerSteps.describe(name, input: input), running: done == nil,
-                                    at: done ?? item.ts ?? .now, toolUseID: id)
-        }
-        return nil
+        guard let call = ChatComputerCall.latest(in: items, window: window) else { return nil }
+        return from(call, chat: chat, machines: machines)
     }
 }

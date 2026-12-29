@@ -744,9 +744,7 @@ func (d w122GuestDeps) RuntimeRunsAlone(id string) (alone bool) {
 	return alone
 }
 func (d w122GuestDeps) TerminalsStarted() bool {
-	d.n.mu.Lock()
-	defer d.n.mu.Unlock()
-	return d.n.panes.LastPanesKnown() == false
+	return d.n.panes.View().LastPanesKnown() == false
 }
 func (d w122GuestDeps) RefreshHosts(ctx context.Context) error { return d.n.refreshHosts(ctx) }
 func (d w122GuestDeps) LocalLineRoots(line []int) ([]int, map[int]string) {
@@ -857,12 +855,11 @@ func (d w122GuestDeps) StateSessionIDs() []string {
 	return d.n.state.sessionIDs()
 }
 func (d w122GuestDeps) NodeSessionIDs() (agents, codexWaiting []string) {
-	d.n.mu.Lock()
-	defer d.n.mu.Unlock()
-	for id := range d.n.panes.Agents() {
+	v := d.n.panes.View()
+	for id := range v.Agents() {
 		agents = append(agents, id)
 	}
-	for _, w := range d.n.panes.Waits() {
+	for _, w := range v.Waits() {
 		codexWaiting = append(codexWaiting, w.ID())
 	}
 	return agents, codexWaiting

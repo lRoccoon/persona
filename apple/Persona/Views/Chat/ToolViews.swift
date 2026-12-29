@@ -7,9 +7,7 @@ import PersonaWire
 /// How each Claude Code tool is named and summarized in the chat.
 enum ToolPresentation {
     nonisolated static func baseName(_ raw: String) -> String {
-        let name = HubNaming.canonicalMCPTool(raw)
-        if name.hasPrefix("mcp__") { return name.split(separator: "__").last.map(String.init) ?? name }
-        return name
+        HubNaming.baseToolName(raw)
     }
 
     static func symbol(_ name: String) -> String {

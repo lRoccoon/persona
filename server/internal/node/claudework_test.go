@@ -97,7 +97,7 @@ func TestClaudeStatusOverTheHost(t *testing.T) {
 func TestAgentCarriesClaudeStatus(t *testing.T) {
 	id := "00000099-0000-4000-8000-000000000000"
 	n := &Node{paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{},
-		panes: panes.PaneBookWithRows(map[string]host.Agent{id: {Agent: "claude", AgentStatus: proto.StatusDone, RawTitle: "◓ fix"}}, nil)}
+		panes: panes.SeededForTest(nil, map[string]host.Agent{id: {Agent: "claude", AgentStatus: proto.StatusDone, RawTitle: "◓ fix"}}, nil)}
 	if a, ok := n.agent(id); !ok || a.AgentStatus != proto.StatusWorking {
 		t.Fatalf("agent: %+v %v, want working", a, ok)
 	}

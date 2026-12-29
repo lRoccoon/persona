@@ -23,7 +23,7 @@ import { ownRow } from "../../lib/folded-rows";
 import { useComposition } from "../../lib/ime";
 import { machineWithHub } from "../../lib/mesh";
 import { plainMarkdown } from "../../lib/plain-markdown";
-import { openPaletteWith } from "../../lib/palette";
+import { openPaletteWith } from "../../lib/palette-state";
 import { href, type Route } from "../../lib/router";
 import { draftLine, rowLine } from "../../lib/row-line";
 import { useLeftDraft } from "../../lib/drafts";

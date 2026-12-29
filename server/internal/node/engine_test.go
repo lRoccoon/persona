@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -373,7 +374,7 @@ func TestEngineSwitchDropsAnOldRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(release)
-	if err := <-done; !errors.Is(err, errEngineChanged) {
+	if err := <-done; !errors.Is(err, panes.ErrEngineChanged) {
 		t.Errorf("old refresh = %v", err)
 	}
 	if _, ok := n.agent(sidA); ok {

@@ -244,7 +244,7 @@ func (n *Node) ownedCodexAssistantDir(cwd string, manager *string, pass *codexLi
 
 func (n *Node) codexAssistantOwnedElsewhere(id string, src codexSource) bool {
 	n.mu.Lock()
-	_, agent := n.panes.AgentOK(id)
+	_, agent := n.panes.View().AgentOK(id)
 	proc := n.processes.Has(id)
 	cachedPath := n.paths[id]
 	n.mu.Unlock()

@@ -212,33 +212,36 @@ func (r *Registry) restoreBinaryLocked(rec persistedGrant) (binaryIdentity, bool
 	return id, true
 }
 
-func (r *Registry) persistLocked() {
-	if r.storePath == "" {
+// persistLocked has the next Save write the grants as they are then.
+func (r *Registry) persistLocked() { r.unsaved = r.storePath != "" }
+
+// Save writes the grants down if any changed since they were last written. It returns once every change made before the
+// call is written, by itself or by a Save already under way. No caller holds the registry's lock, and none should hold
+// another that a reader waits for: it writes a file.
+func (r *Registry) Save() {
+	if r == nil {
 		return
 	}
-	dir := filepath.Dir(r.storePath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		r.logPersist("readonlyreport: create grant dir: %v", err)
-		return
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
+	r.mu.Lock()
+	st, unsaved := r.takeUnsavedLocked()
+	r.mu.Unlock()
+	if unsaved {
+		r.write(st)
 	}
-	dirInfo, err := os.Lstat(dir)
-	if err != nil {
-		r.logPersist("readonlyreport: stat grant dir: %v", err)
-		return
+}
+
+// takeUnsavedLocked is what is to be written, if anything is; it counts as written from here on.
+func (r *Registry) takeUnsavedLocked() (st persistedState, unsaved bool) {
+	if !r.unsaved {
+		return st, false
 	}
-	if err := checkPrivateDirOwner(dir, dirInfo); err != nil {
-		r.logPersist("readonlyreport: refuse persisting grants: %v", err)
-		return
-	}
-	if curInfo, err := os.Lstat(r.storePath); err == nil {
-		if err := checkPrivateFileOwner(r.storePath, curInfo); err != nil {
-			r.logPersist("readonlyreport: refuse overwriting unsafe grant file: %v", err)
-			return
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		r.logPersist("readonlyreport: stat grant file: %v", err)
-		return
-	}
+	r.unsaved = false
+	return r.persistedLocked(), true
+}
+
+func (r *Registry) persistedLocked() persistedState {
 	now := r.nowTime()
 	st := persistedState{Version: persistVersion, Grants: []persistedGrant{}}
 	for token, g := range r.grants {
@@ -270,6 +273,34 @@ func (r *Registry) persistLocked() {
 			IssuedAt:     issuedAt.Unix(),
 			ExpiresAt:    expiresAt.Unix(),
 		})
+	}
+	return st
+}
+
+// write replaces the grant file with st. The caller holds saveMu, so an older table never comes after a newer one.
+func (r *Registry) write(st persistedState) {
+	dir := filepath.Dir(r.storePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		r.logPersist("readonlyreport: create grant dir: %v", err)
+		return
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		r.logPersist("readonlyreport: stat grant dir: %v", err)
+		return
+	}
+	if err := checkPrivateDirOwner(dir, dirInfo); err != nil {
+		r.logPersist("readonlyreport: refuse persisting grants: %v", err)
+		return
+	}
+	if curInfo, err := os.Lstat(r.storePath); err == nil {
+		if err := checkPrivateFileOwner(r.storePath, curInfo); err != nil {
+			r.logPersist("readonlyreport: refuse overwriting unsafe grant file: %v", err)
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		r.logPersist("readonlyreport: stat grant file: %v", err)
+		return
 	}
 	data, err := json.Marshal(st)
 	if err != nil {

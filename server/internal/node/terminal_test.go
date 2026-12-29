@@ -58,7 +58,7 @@ type termEvent struct {
 }
 
 func TestTerminalWatchStreamsFramesAndStartsOver(t *testing.T) {
-	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), state: newState(),
+	n := &Node{panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)})}
 	// A host pane may have been resumed from the assistant's working directory.
 	n.state.put("s1", sessionState{Cwd: filepath.Join(t.TempDir(), ".persona", "assistant")})
@@ -117,7 +117,7 @@ func TestTerminalWatchStreamsFramesAndStartsOver(t *testing.T) {
 }
 
 func TestTerminalWatchNeedsARunningSession(t *testing.T) {
-	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: newState(),
+	n := &Node{panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: fakeObserveHerdr(t)})}
 	if _, err := n.terminalWatch(context.Background(), "gone", nil); err == nil {
 		t.Fatal("watched a session that is not running")
@@ -161,7 +161,7 @@ esac
 func controlNode(t *testing.T, bin string) (*Node, *rpc.Peer, func() []termEvent) {
 	t.Helper()
 	classic.ControlSupport.Set(bin, true)
-	n := &Node{panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), state: newState(),
+	n := &Node{panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil), state: newState(),
 		hosts: herdrHosts(&herdr.Client{Bin: bin})}
 	ctx, cancel := context.WithCancel(context.Background())
 	n2hR, n2hW := io.Pipe()

@@ -53,7 +53,7 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 		out.Status = "closed"
 		return out, http.StatusConflict, nil
 	}
-	if !inboxTaskLinkEligible(it) {
+	if !it.TaskLinkEligible() {
 		out.Status, out.Method = "excluded", "policy"
 		if it.Agent == nil || it.Agent.TodoID == "" {
 			b.Release()
@@ -121,7 +121,7 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 		return out, http.StatusConflict, nil
 	}
 	b.Hold()
-	if b.Held().Items()[id] != it || it.Last != snapshot.Last || !it.Open() || !inboxTaskLinkEligible(it) {
+	if b.Held().Items()[id] != it || it.Last != snapshot.Last || !it.Open() || !it.TaskLinkEligible() {
 		b.Release()
 		out.Status = "changed"
 		return out, http.StatusConflict, nil
@@ -144,7 +144,7 @@ func (s *Service) recheckInboxTask(ctx context.Context, id string) (inboxTaskLin
 	}
 	confirmed := srcKind != links.SourceKindJudge() || preserved
 	b.Hold()
-	if b.Held().Items()[id] != it || it.Last != snapshot.Last || !it.Open() || !inboxTaskLinkEligible(it) {
+	if b.Held().Items()[id] != it || it.Last != snapshot.Last || !it.Open() || !it.TaskLinkEligible() {
 		b.Release()
 		out.Status = "changed"
 		return out, http.StatusConflict, nil

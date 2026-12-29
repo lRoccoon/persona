@@ -51,7 +51,7 @@ nonisolated enum ModelSettingsOwner: Equatable, Sendable {
     private(set) var resettingPurposeID: String? = nil
     private(set) var error: String?
     private(set) var conflict = false
-    var draft = ModelBinding()
+    var draft: ModelBinding = .empty
     struct CandidateRow: Identifiable {
         let id = UUID()
         var choice: ModelCandidateSelection.Choice
@@ -60,14 +60,15 @@ nonisolated enum ModelSettingsOwner: Equatable, Sendable {
     var candidateRows: [CandidateRow] = []
     private(set) var candidateProviders: [ModelProvider] = []
     private(set) var providerOptionLabels: [String: String] = [:]
-    @ObservationIgnored private let deps: Deps
+    @ObservationIgnored private let customDeps: Deps?
+    @ObservationIgnored private lazy var deps: Deps = customDeps ?? .live
     @ObservationIgnored private var loadedPurposeID: String?
     @ObservationIgnored private(set) var requestAPI: APIClient?
     /// Whose model settings the page edits (`ModelSettingsOwner`); its page sets it before the first request, which keeps
     /// the client (`requestAPI`).
     @ObservationIgnored var owner: ModelSettingsOwner = .current
 
-    init(deps: Deps = .live) { self.deps = deps }
+    init(deps: Deps? = nil) { self.customDeps = deps }
 
     var dirty: Bool { purpose.map { draft != $0.override || candidateChange != nil } ?? false }
 

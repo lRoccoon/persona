@@ -667,10 +667,8 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 			if n.pendingSwitch(sidA) != nil || n.switches().inFlight(sidA) {
 				t.Error("the switch still waits, or is left under way")
 			}
-			n.mu.Lock()
-			bound, guarded := n.panes.Session("w1:p1"), n.panes.Starting("w1:p1")
-			n.mu.Unlock()
-			if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded || n.readonlyRegistry().Has(token) {
+			bound, guarded := n.panes.View().Session("w1:p1"), n.panes.View().Starting("w1:p1")
+			if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded || n.readonlyReports.Make().Has(token) {
 				t.Fatalf("the pane is still the old session's (bound %q, record %q) or open to a guess (%v)", bound, st.Pane, guarded)
 			}
 			row := proto.Session{SessionID: sidA} // listed as switching while the thread is looked for: it may yet make a session (#33523)
@@ -754,8 +752,8 @@ func TestLateLookEndingLeavesTheNextStartItsPane(t *testing.T) {
 	id := <-started
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if w := n.panes.Wait("w1:p1"); w == nil || w.ID() != id || n.panes.Starting("w1:p1") {
-		t.Errorf("the start answered %q; the pane has row %v, still being opened %v", id, w, n.panes.Starting("w1:p1"))
+	if w := n.panes.View().Wait("w1:p1"); w == nil || w.ID() != id || n.panes.View().Starting("w1:p1") {
+		t.Errorf("the start answered %q; the pane has row %v, still being opened %v", id, w, n.panes.View().Starting("w1:p1"))
 	}
 }
 
@@ -1307,9 +1305,7 @@ func TestTookUpAgain(t *testing.T) {
 	if !n.tookUpAgain(sidA, left) {
 		t.Error("a session that runs, with a switch picked since, counts as not taken up")
 	}
-	n.mu.Lock()
-	deleteLiveAgentLocked(n, sidA)
-	n.mu.Unlock()
+	deleteLiveAgent(n, sidA)
 	if !n.tookUpAgain(sidA, left) {
 		t.Error("a switch picked since does not count")
 	}

@@ -52,15 +52,13 @@ func (n *Node) joinCodexPanes(ctx context.Context) {
 	if n == nil || ctx.Err() != nil || n.codices == nil {
 		return
 	}
-	n.mu.Lock()
 	var ids []string
-	for id, a := range n.panes.Agents() {
+	for id, a := range n.panes.View().Agents() {
 		// A botmux pane alone does not trigger a join because botmux delivers its own messages.
 		if a.Agent == "codex" && a.PaneID != "" && host.ParsePane(a.PaneID).Kind != host.Botmux {
 			ids = append(ids, id)
 		}
 	}
-	n.mu.Unlock()
 	n.codices.mu.Lock()
 	remotes := slices.Collect(maps.Values(n.codices.remotes))
 	n.codices.mu.Unlock()

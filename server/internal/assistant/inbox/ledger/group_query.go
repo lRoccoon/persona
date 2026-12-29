@@ -19,7 +19,7 @@ func (b *Book) ExternalGroups(q inboxview.GroupQuery, now time.Time, cfg *assist
 	var rows []inboxview.GroupRow
 	for _, it := range b.items {
 		if it == nil || it.MergedInto != "" || duplicates.Hidden(it.ID) ||
-			!b.VisibilityAllowedLocked(it, cfg, providerAllowed) {
+			!b.visibilityAllowedLocked(it, cfg, providerAllowed) {
 			continue
 		}
 		if !q.AllSources() && it.Connector != nil {

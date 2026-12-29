@@ -46,6 +46,7 @@ struct AgentsScrollReturn: Encodable, Equatable {
 }
 
 struct AgentsScrollValue: Encodable, Equatable {
+    static let empty = AgentsScrollValue()
     var now: AgentsScrollPlace?
     /// Where it was the frame before a page was pushed over the list.
     var left: AgentsScrollPlace?
@@ -53,7 +54,7 @@ struct AgentsScrollValue: Encodable, Equatable {
 }
 
 @Observable @MainActor final class AgentsScrollSampler {
-    var value = AgentsScrollValue()
+    var value: AgentsScrollValue = .empty
 }
 
 private struct SamplerHost: UIViewControllerRepresentable {

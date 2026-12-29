@@ -67,11 +67,19 @@ actor LarkOutboxStore {
         return LarkOutboxSnapshot(draft: saved.draft,
             attachments: saved.attachments.map(attachment),
             items: saved.items.map { item in
+                let attempted = item.attempted ?? true
+                let state: LarkOutgoing.State = if item.state == .sending {
+                    switch OutboxQueueEngine.recoverSending(attempted: attempted, policy: .unconfirmedIfAttempted) {
+                    case .waiting: .failed(String(localized: "Not sent yet. Tap to retry"))
+                    case .unconfirmed: .unconfirmed
+                    }
+                } else {
+                    item.state
+                }
                 var o = LarkOutgoing(id: item.id, text: item.text, encrypted: item.encrypted, at: item.at,
-                             state: item.state == .sending
-                                ? (item.attempted == false ? .failed(String(localized: "Not sent yet. Tap to retry")) : .unconfirmed) : item.state,
+                             state: state,
                              replyTo: item.replyTo, thread: item.thread, threadRoot: item.threadRoot,
-                             attachment: item.attachment.map(attachment), messageID: item.messageID, attempted: item.attempted ?? true, mentions: item.mentions ?? [])
+                             attachment: item.attachment.map(attachment), messageID: item.messageID, attempted: attempted, mentions: item.mentions ?? [])
                 o.firstAt = item.firstAt
                 o.mode = item.mode
                 o.prepared = item.prepared

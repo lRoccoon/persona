@@ -53,8 +53,8 @@ func (w *Write) Undone() bool { return w.undone }
 // Superseded says that the row was not replaced because another writer had changed it.
 func (w *Write) Superseded() bool { return w.superseded }
 
-// UnderReview says that the item was under an outside review when the change began.
-func (w *Write) UnderReview() bool { return w.review != nil }
+// underReview says that the item was under an outside review when the change began.
+func (w *Write) underReview() bool { return w.review != nil }
 
 // Unchanged says that the item's stored form is still the one the change left. Under b.mu.
 func (w *Write) Unchanged() bool { return bytes.Equal(record.StateOf(w.it), w.applied) }
@@ -85,14 +85,14 @@ func (b *Book) Settle(w *Write) {
 
 // holds says the item is still the one this change left. Under b.mu.
 func (b *Book) Holds(w *Write) bool {
-	return b.HoldsState(w.it, w.gen, w.applied)
+	return b.holdsState(w.it, w.gen, w.applied)
 }
 
 // restore gives the item back what it held before the change; an item the change created is forgotten. Pointers whose value did not change are kept, as are the agent and handling records
 // themselves (copied into), so code holding them (deliverNotes compares it.Agent) still finds them. Under b.mu.
 func (b *Book) Restore(w *Write) {
 	if w.prev == nil {
-		b.Unpublish(w.it.ID)
+		b.unpublish(w.it.ID)
 		return
 	}
 	var p record.InboxItem
@@ -144,7 +144,7 @@ func (b *Book) UndoWrites(ws []*Write, what string) func(failed map[string]bool)
 				b.Restore(w)
 				w.undone = true
 				b.core.Logf("inbox: %s: %s could not be saved; it is undone and comes again on the next pass", w.it.ID, what)
-			} else if w.saved != nil && !failed[w.it.ID] && b.IsCurrent(w.it) { // its row was written
+			} else if w.saved != nil && !failed[w.it.ID] && b.isCurrent(w.it) { // its row was written
 				w.saved()
 			}
 		}

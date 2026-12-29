@@ -2011,7 +2011,7 @@ func handledHub(t *testing.T) (*inboxHub, *extensionLark, *InboxItem) {
 	h.Service.inbox.escalate(now.Add(-time.Hour), now)
 	h.Service.inbox.Hold()
 	it.Agent.State, it.Agent.MachineID, it.Agent.SessionID, it.Agent.Pending, it.Agent.Wake = AgentRunning, "server", "s1", nil, false
-	h.Service.inbox.noteHandling(it, "server", "s1")
+	h.Service.inbox.NoteHandlingLocked(it, "server", "s1")
 	it.SetHandling(HandlingLooking, "", now)
 	h.Service.inbox.Release()
 	h.f.setSessions("server", proto.Session{SessionID: "s1", Status: proto.StatusWorking})
@@ -2039,7 +2039,7 @@ func suggestTool(t *testing.T, h *inboxHub, args string) (string, error) {
 func inboxTestProcessingTurn(h *inboxHub, session string) string {
 	h.Service.inbox.Hold()
 	defer h.Service.inbox.Release()
-	if it := h.Service.inbox.itemOfAgent(session); it != nil {
+	if it := itemOfAgent(h, session); it != nil {
 		return it.Agent.ProcessingTurn
 	}
 	return ""

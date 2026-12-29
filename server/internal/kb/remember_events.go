@@ -45,10 +45,11 @@ func (e *Engine) PublishRemember(docID string) error {
 	if len(body) == 0 || len(body) > kbwire.RetainContentMost {
 		return errors.New("memory_remember document body is empty or too large")
 	}
-	at := item.ModifiedAt.UTC()
+	at := item.ModifiedAt
 	if at.IsZero() {
-		at = time.Now().UTC()
+		at = time.Now()
 	}
+	at = at.In(e.Store.Zone())
 	revision := fmt.Sprintf("%020d", item.Revision)
 	ref := kbwire.DurableSourceRef{
 		Kind: kbwire.SourceRemember, DocID: kbwire.DocID(item.ID), Revision: item.Revision,

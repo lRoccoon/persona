@@ -12,11 +12,15 @@ final class WatchPetPack {
     private(set) var manifest: WatchPetManifest?
     @ObservationIgnored private var fetching = false
     @ObservationIgnored private var fetched = false
+    @ObservationIgnored private var loadedStored = false
 
     private static let directory = URL.cachesDirectory.appending(path: "pet", directoryHint: .isDirectory)
     private static let manifestFile = directory.appending(path: "pet.json")
 
-    init() {
+    /// Loads any cached pet manifest once after launch instead of blocking `WatchModel.init` (P3/P10).
+    func loadStoredIfNeeded() {
+        guard !loadedStored else { return }
+        loadedStored = true
         guard let data = try? Data(contentsOf: Self.manifestFile),
               let saved = try? JSONDecoder().decode(WatchPetManifest.self, from: data),
               saved.isUsable, Self.allThere(saved) else { return }

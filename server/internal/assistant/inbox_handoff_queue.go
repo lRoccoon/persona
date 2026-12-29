@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
-	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -41,12 +40,9 @@ func (s *Service) queueInboxHandoff(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, err)
 		return
 	}
-	s.inbox.Hold()
-	if it := s.inbox.Held().Items()[in.Item]; it != nil {
-		generation := it.ExternalReviewGen
+	if generation, ok := s.inbox.ReviewGeneration(in.Item); ok {
 		in.ReviewGeneration = &generation
 	}
-	s.inbox.Release()
 	if !s.admitInteractiveTurn(w, r, in.ClientID, interactiveTurnInput{Handoff: &in.queuedInboxHandoff}) {
 		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 	}
@@ -56,11 +52,8 @@ func (s *Service) validateQueuedHandoff(ctx context.Context, in queuedInboxHando
 	if err := s.inboxReady(ctx); err != nil {
 		return err
 	}
-	b := &s.inbox
-	b.Hold()
-	it := b.Held().Items()[in.Item]
-	b.Release()
-	if it == nil {
+	it, ok := s.inbox.Live(in.Item)
+	if !ok {
 		return ledger.ErrNoItem
 	}
 	if !in.Main {
@@ -69,23 +62,10 @@ func (s *Service) validateQueuedHandoff(ctx context.Context, in queuedInboxHando
 			return err
 		}
 		if !allowed {
-			return errCannotReply
+			return record.ErrCannotReply
 		}
 	}
-	b.Hold()
-	current := b.Held().Items()[in.Item] == it && it.MergedInto == "" && (in.Version == "" || in.Version == record.VersionOf(it))
-	processing, reviewActive, generation := in.Session != nil && it.Agent != nil && in.Session.SessionID == it.Agent.SessionID && s.sameMachine(in.Session.MachineID, it.Agent.MachineID), it.ExternalReview != nil, it.ExternalReviewGen
-	b.Release()
-	if processing {
-		return errCannotReply
-	}
-	if reviewActive || !inboxreconcile.ReviewGenerationMatches(generation, in.ReviewGeneration) {
-		return errStaleInboxTurn
-	}
-	if !current {
-		return errSuggestionStale
-	}
-	return nil
+	return handoffErr(s.inbox.QueuedHandoffRefusal(it, in.Session, in.ReviewGeneration, in.Version))
 }
 
 func (s *Service) deliverQueuedInboxHandoff(ctx context.Context, in queuedInboxHandoff, id string, device wireids.DeviceID) (interactiveTurnResult, error) {

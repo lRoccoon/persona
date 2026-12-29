@@ -58,9 +58,9 @@ function extractMethods(src, methodNames, bindings = {}) {
   return new Function(...Object.keys(bindings), `return ${cls}`)(...Object.values(bindings));
 }
 
-test('P1-1: Inbox splits filter choiceBar onto full-width row at >=1.25x compact, guards empty toolbar, refines folder bar & bottom scrim', () => {
+test('P1-1: Inbox splits filter choiceBar onto full-width row on compact phones, guards empty toolbar, refines folder bar & bottom scrim', () => {
   const src = readEts('components/InboxWorkspacePage.ets');
-  assert.match(src, /private splitFilterToolbar\(\): boolean \{\s*return this\.environment\.fontScale >= 1\.25 && \(this\.phoneList \|\| this\.listCompact\(\)\);/);
+  assert.match(src, /private splitFilterToolbar\(\): boolean \{\s*return this\.phoneList \|\| this\.listCompact\(\);/);
   assert.match(src, /private hasInboxToolbarChrome\(\): boolean \{\s*return !this\.splitFilterToolbar\(\) \|\| this\.inboxListControlShown\('core\/inbox\.filters'\) \|\| this\.hasInboxToolbarActions\(\);/);
   assert.match(src, /wrap:\s*this\.splitFilterToolbar\(\)\s*\?\s*FlexWrap\.Wrap\s*:\s*FlexWrap\.NoWrap[\s\S]*?if \(this\.splitFilterToolbar\(\)\) \{[\s\S]*?this\.choiceBar\(\)[\s\S]*?\.id\('inbox\.toolbar\.select'\)/);
   assert.equal((src.match(/\.id\('inbox\.toolbar\.select'\)/g) || []).length, 1, 'unique inbox.toolbar.select id');
@@ -75,8 +75,8 @@ test('P1-1: Inbox splits filter choiceBar onto full-width row at >=1.25x compact
 
   const scrimStart = src.indexOf('@Builder inboxBottomScrim()');
   const scrimBlock = src.slice(scrimStart, scrimStart + 300);
-  assert.match(scrimBlock, /scrimHeight:\s*14/);
-  assert.match(scrimBlock, /solidFraction:\s*0\b/);
+  assert.match(scrimBlock, /scrimHeight:\s*24/);
+  assert.match(scrimBlock, /solidFraction:\s*0\.2\b/);
   assert.doesNotMatch(src, /\.overlay\(/);
 });
 
@@ -116,15 +116,18 @@ test('P1-2: ShellPhoneNavigation budgets exact ConversationHeaderShortcuts dimen
           const segW = nav.peerSegmentWidth();
           const pillW = segW * 2 + 8;
 
-          // Compute exact worst-case rendered trailing controls width (ConversationHeaderShortcuts + New Chat).
+          // Compute exact rendered trailing controls width:
+          // slot 1 is compactPersonaMainMore() (peerActionSize + gap), extra slots are ConversationHeaderShortcuts (48vp / 8vp).
+          const extraShortcuts = Math.max(0, pinnedCount - 1);
           let shortcutsWidth = 0;
-          if (pinnedCount > 0) {
-            shortcutsWidth = pinnedCount * shortcutSize + (pinnedCount - 1) * shortcutGap;
+          if (extraShortcuts > 0) {
+            shortcutsWidth = extraShortcuts * shortcutSize + (extraShortcuts - 1) * shortcutGap;
             if (topics) shortcutsWidth += topicsDiam + shortcutGap;
           } else if (topics) {
             shortcutsWidth = topicsDiam;
           }
-          const renderedTrailing = shortcutsWidth > 0 ? shortcutsWidth + gap + action : action;
+          const moreWidth = pinnedCount > 0 ? action + gap : 0;
+          const renderedTrailing = (shortcutsWidth > 0 ? shortcutsWidth + gap : 0) + action + moreWidth;
           const trailingLeftEdge = inner - renderedTrailing;
 
           // Pill placement inside Row().padding(pad).justifyContent(FlexAlign.Center).
@@ -142,12 +145,12 @@ test('P1-2: ShellPhoneNavigation budgets exact ConversationHeaderShortcuts dimen
             `right overlap at w=${phoneWidth} scale=${fontScale} pinned=${pinnedCount} topics=${topics}: pillRight=${pillRightEdge} > ${trailingLeftEdge - gap}`
           );
 
-          if (phoneWidth === 360 && fontScale === 1.0 && pinnedCount === 0 && !topics) {
+          if (phoneWidth === 360 && fontScale === 1.0 && pinnedCount <= 1 && !topics) {
             assert.equal(fitsCentered, true, '360vp 1.0x standard centers cleanly');
-            assert.ok(segW >= 84, `360vp 1.0x pinned=0 topics=false segment width ${segW} must fit Assistant/Agents`);
-          }
-          if (phoneWidth === 360 && fontScale === 1.0 && pinnedCount === 1 && !topics) {
-            assert.ok(segW >= 84, `360vp 1.0x pinned=1 topics=false segment width ${segW} must fit Assistant/Agents`);
+            // placeButton uses 4vp horizontal padding on compact slabs (78 - 8 = 70vp inner text room,
+            // plenty for "Assistant" ~62.6vp & "Agents" ~44vp at 14.5fp with minFontSize 11.5 fallback)
+            // while keeping 0.0px centered cross-tab parity across Assistant <-> Agents on 360vp covers.
+            assert.ok(segW >= 78, `360vp 1.0x pinned=${pinnedCount} topics=false segment width ${segW} must fit Assistant/Agents`);
           }
         }
       }

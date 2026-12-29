@@ -31,29 +31,29 @@ const (
 const (
 	ChainMerged = record.ChainMerged // rows merged by hand, or split again (inbox_merge.go)
 
-	ChainHandling   = "handling"
+	ChainHandling   = record.ChainHandling
 	ChainSent       = record.ChainSent
 	ChainAgent      = record.ChainAgent
 	ChainConfirmed  = record.ChainConfirmed
 	ChainRejected   = record.ChainRejected
 	ChainInstructed = record.ChainInstructed
 
-	ChainFailed = "failed"
+	ChainFailed = record.ChainFailed
 
 	// Following up (docs/assistant/inbox.md "Following up"): drawn from text with a generic icon by apps from before.
-	ChainReopened     = "reopened"      // new messages reopened a handled event
-	ChainWaiting      = "waiting"       // the processing conversation waits on the other side, until a time to look again
-	ChainCheck        = "check"         // it was looked at again when that time came
-	ChainAgentStopped = "agent_stopped" // an Agent started for it stopped, with its last words
-	ChainReported     = "reported"      // a step the assistant or an Agent says it took, which the program did not see
+	ChainReopened     = record.ChainReopened     // new messages reopened a handled event
+	ChainWaiting      = record.ChainWaiting      // the processing conversation waits on the other side, until a time to look again
+	ChainCheck        = record.ChainCheck        // it was looked at again when that time came
+	ChainAgentStopped = record.ChainAgentStopped // an Agent started for it stopped, with its last words
+	ChainReported     = record.ChainReported     // a step the assistant or an Agent says it took, which the program did not see
 )
 
 // Where a chain entry's step happened (InboxChainEntry.Via): a source's id (the item's Source, or another source's),
 // or one of these. Absent on entries from before: the apps go by the kind.
 const (
-	ViaAgent = "agent" // an Agent session
+	ViaAgent = record.ViaAgent // an Agent session
 
-	ViaUser = "user" // the user, in Persona
+	ViaUser = record.ViaUser // the user, in Persona
 )
 
 // DoneByMuted is a done chain entry's By value for filing by a mute. It is not a done_by value: muted items keep done_by "read".
@@ -63,7 +63,6 @@ const (
 	chainMax         = record.ChainMax
 	chainMessagesMax = 10  // messages a received entry carries
 	chainMessageText = 200 // characters of one
-	recapMax         = 600
 )
 
 // Link types of a chain entry.
@@ -166,35 +165,6 @@ func (b *inboxBook) noteSelfReplied(it *InboxItem, at time.Time) {
 		Text: i18n.T(b.UserLang(), "assistant-inbox_chain.self_replied", i18n.Args{"source": b.sourceName(it.Source)}), Link: &InboxChainLink{Type: LinkSource}})
 }
 
-// noteSent records a message Persona sent for the item. Under b.mu.
-func (b *inboxBook) noteSent(it *InboxItem, at time.Time) {
-	key := inboxcontext.SentChainKey(it.Lark != nil, it.Mail != nil, it.Doc != nil || it.Moment != nil || it.Connector != nil)
-	b.ChainAdd(it, InboxChainEntry{Kind: ChainSent, At: at.UTC(), Text: i18n.T(b.UserLang(), "assistant-inbox_chain."+key), Link: sentLink(it)})
-	it.HandedDrafts, it.HandedCards = nil, nil // a draft handed the composer is the next send's at most, never a later one's (#28305)
-}
-
-// sentLink is where a sent message is: Feishu's at the end of the chat (where a reply lands), else the source.
-func sentLink(it *InboxItem) *InboxChainLink {
-	if it.Mail != nil && len(it.Mail.UIDs) > 0 {
-		return &InboxChainLink{Type: LinkSource, UID: it.Mail.UIDs[len(it.Mail.UIDs)-1]}
-	}
-	if it.Lark != nil && it.Last != "" {
-		return &InboxChainLink{Type: LinkSource, Position: it.Last}
-	}
-	return record.SourceLink(it)
-}
-
-// noteHandling records that a processing conversation took the item. Under b.mu.
-func (b *inboxBook) noteHandling(it *InboxItem, machineID, sessionID string, reused ...bool) {
-	if slices.ContainsFunc(it.Chain, func(e InboxChainEntry) bool {
-		return e.Kind == ChainHandling && inboxChainSession(e, machineID, sessionID)
-	}) {
-		return
-	}
-	b.ChainAdd(it, InboxChainEntry{Kind: ChainHandling, Detail: machineID, Text: i18n.T(b.UserLang(), inboxcontext.HandlingChainKey(reused)),
-		Link: &InboxChainLink{Type: LinkSession, MachineID: machineID, SessionID: sessionID}})
-}
-
 // InboxMention binds an exact @name in a reply suggestion or reply attempt to a verified external user ID.
 type InboxMention = connector.InboxMention
 
@@ -214,10 +184,10 @@ type InboxHandling = assistantwire.InboxHandling
 
 // Suggestion kinds.
 const (
-	SuggestAgent      = "agent"                  // an instruction for a new Agent
-	SuggestHandoff    = "handoff"                // hand off to an existing conversation (main, leader, or linked task) (#13562)
+	SuggestAgent      = record.SuggestAgent
+	SuggestHandoff    = record.SuggestHandoff
 	SuggestConclusion = record.SuggestConclusion // done: just read it
-	SuggestTodo       = "todo"                   // a to-do to add: Text its title, Due when (#6480)
+	SuggestTodo       = record.SuggestTodo
 )
 
 // InboxHandoff is the wire shape kept in assistantwire.

@@ -42,7 +42,9 @@ export const DEFAULT_HEARTBEAT_MS = 20000;
 export const DEFAULT_ASK_TIMEOUT_MS = 24000;
 export const DEFAULT_STABLE_CONNECTION_MS = 10000;
 export const MAX_PROMPT_CHARS = 8000;
-const MAX_SESSION_CONTEXTS = 64;
+export const MAX_SESSION_CONTEXTS = 64;
+export const DEFAULT_MAX_WS_PAYLOAD_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_MAX_WS_FRAGMENTS = 1024;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 export const RECORDING_OFF_MESSAGE = 'Meeting recording is off on this hub.';
 const HEALTH_INTAKE_ROUTE = '/api/v1/assistant/health/intake?space=health';
@@ -87,10 +89,19 @@ export class Rfc6455WebSocket {
     this._socket = null;
     this._req = null;
     this._closedEmitted = false;
+    this._protocolFailed = false;
     this._closeTimer = null;
     this._recvBuf = Buffer.alloc(0);
     this._fragOpcode = 0;
     this._fragChunks = [];
+    this._fragBytes = 0;
+    this._fragCount = 0;
+    this._maxPayloadBytes = Number.isInteger(options.maxPayloadBytes) && options.maxPayloadBytes > 0
+      ? options.maxPayloadBytes
+      : DEFAULT_MAX_WS_PAYLOAD_BYTES;
+    this._maxFragments = Number.isInteger(options.maxFragments) && options.maxFragments > 0
+      ? options.maxFragments
+      : DEFAULT_MAX_WS_FRAGMENTS;
 
     let parsed;
     try {
@@ -145,6 +156,10 @@ export class Rfc6455WebSocket {
     this._req = req;
 
     req.on('upgrade', (res, socket, head) => {
+      if (this._closedEmitted || this.readyState === 3) {
+        try { socket.destroy(); } catch (_) {}
+        return;
+      }
       const expectedAccept = createHash('sha1').update(`${secKey}${WS_GUID}`).digest('base64');
       const actualAccept = String(res.headers['sec-websocket-accept'] || '').trim();
       if (actualAccept !== expectedAccept) {
@@ -173,20 +188,21 @@ export class Rfc6455WebSocket {
       });
 
       this._emit('open', {});
-      if (head && head.length > 0) {
+      if (head && head.length > 0 && this.readyState === 1 && !this._closedEmitted) {
         this._onData(head);
       }
     });
 
     req.on('response', (res) => {
       res.resume();
+      if (this._closedEmitted || this.readyState === 3) return;
       const err = new Error(`WebSocket upgrade failed with HTTP ${res.statusCode}`);
       this._emit('error', err);
       this._emitClose(1006, err.message);
     });
 
     req.on('error', (err) => {
-      if (!this._socket) {
+      if (!this._socket && !this._closedEmitted && this.readyState !== 3) {
         this._emit('error', err);
         this._emitClose(1006, err?.message || 'socket error');
       }
@@ -226,11 +242,56 @@ export class Rfc6455WebSocket {
     if (this._closedEmitted) return;
     this._closedEmitted = true;
     this.readyState = 3; // CLOSED
+    this._recvBuf = Buffer.alloc(0);
+    this._fragOpcode = 0;
+    this._fragChunks = [];
+    this._fragBytes = 0;
+    this._fragCount = 0;
     if (this._closeTimer) {
       clearTimeout(this._closeTimer);
       this._closeTimer = null;
     }
     this._emit('close', { code, reason });
+  }
+
+  _failProtocol(code, reason) {
+    if (this._protocolFailed || this._closedEmitted) return;
+    this._protocolFailed = true;
+    this._recvBuf = Buffer.alloc(0);
+    this._fragOpcode = 0;
+    this._fragChunks = [];
+    this._fragBytes = 0;
+    this._fragCount = 0;
+    this._emit('error', new Error(reason));
+    if (this.readyState === 0) {
+      this.close(code, reason);
+      return;
+    }
+    this.readyState = 2; // CLOSING
+    this._pendingCloseCode = code;
+    this._pendingCloseReason = reason;
+    try {
+      const reasonBuf = Buffer.from(String(reason || ''), 'utf8').subarray(0, 123);
+      const body = Buffer.allocUnsafe(2 + reasonBuf.length);
+      body.writeUInt16BE(Number(code) || 1002, 0);
+      reasonBuf.copy(body, 2);
+      this._sendFrame(0x8, body);
+      const sock = this._socket;
+      if (sock && !sock.writableEnded) {
+        sock.end(() => {
+          try { sock.destroy(); } catch (_) {}
+        });
+      } else {
+        try { sock?.destroy(); } catch (_) {}
+      }
+    } catch (_) {
+      try { this._socket?.destroy(); } catch (_) {}
+    }
+    this._closeTimer = setTimeout(() => {
+      try { this._socket?.destroy(); } catch (_) {}
+      this._emitClose(code, reason);
+    }, 500);
+    if (typeof this._closeTimer.unref === 'function') this._closeTimer.unref();
   }
 
   _sendFrame(opcode, payloadBuf) {
@@ -271,7 +332,7 @@ export class Rfc6455WebSocket {
 
   ping(data = '') {
     if (this.readyState !== 1) return;
-    const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+    const buf = (Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8')).subarray(0, 125);
     this._sendFrame(0x9, buf);
   }
 
@@ -304,15 +365,26 @@ export class Rfc6455WebSocket {
   }
 
   _onData(chunk) {
-    this._recvBuf = this._recvBuf.length > 0 ? Buffer.concat([this._recvBuf, chunk]) : chunk;
-    while (this._recvBuf.length >= 2) {
+    if (this._protocolFailed || this._closedEmitted || this.readyState === 3) return;
+    this._recvBuf = this._recvBuf.length > 0 ? Buffer.concat([this._recvBuf, chunk]) : Buffer.from(chunk);
+    while (!this._protocolFailed && !this._closedEmitted && this.readyState !== 3 && this._recvBuf.length >= 2) {
       const b0 = this._recvBuf[0];
       const b1 = this._recvBuf[1];
       const fin = (b0 & 0x80) !== 0;
+      const rsv = b0 & 0x70;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
       let payloadLen = b1 & 0x7f;
       let offset = 2;
+
+      if (rsv !== 0) {
+        this._failProtocol(1002, 'Unexpected reserved WebSocket bits');
+        return;
+      }
+      if (opcode !== 0x0 && opcode !== 0x1 && opcode !== 0x2 && opcode !== 0x8 && opcode !== 0x9 && opcode !== 0xA) {
+        this._failProtocol(1002, `Unsupported WebSocket opcode: 0x${opcode.toString(16)}`);
+        return;
+      }
 
       if (payloadLen === 126) {
         if (this._recvBuf.length < 4) return;
@@ -320,22 +392,63 @@ export class Rfc6455WebSocket {
         offset = 4;
       } else if (payloadLen === 127) {
         if (this._recvBuf.length < 10) return;
-        payloadLen = Number(this._recvBuf.readBigUInt64BE(2));
+        const rawLen = this._recvBuf.readBigUInt64BE(2);
+        if (rawLen >= (1n << 63n)) {
+          this._failProtocol(1002, 'Invalid 64-bit WebSocket payload length');
+          return;
+        }
+        if (rawLen > BigInt(this._maxPayloadBytes)) {
+          this._failProtocol(1009, 'WebSocket frame exceeds maximum payload size');
+          return;
+        }
+        payloadLen = Number(rawLen);
         offset = 10;
       }
 
+      if (opcode >= 0x8 && (!fin || payloadLen > 125)) {
+        this._failProtocol(1002, 'Invalid WebSocket control frame');
+        return;
+      }
+      if (payloadLen > this._maxPayloadBytes) {
+        this._failProtocol(1009, 'WebSocket frame exceeds maximum payload size');
+        return;
+      }
+      if ((opcode === 0x1 || opcode === 0x2) && this._fragOpcode !== 0) {
+        this._failProtocol(1002, 'Unexpected data frame during fragmented message');
+        return;
+      }
+      if (opcode === 0x0 && this._fragOpcode === 0) {
+        this._failProtocol(1002, 'Unexpected WebSocket continuation frame');
+        return;
+      }
+      if (opcode === 0x0 && this._fragBytes + payloadLen > this._maxPayloadBytes) {
+        this._failProtocol(1009, 'Fragmented WebSocket message exceeds maximum payload size');
+        return;
+      }
+      if (opcode === 0x0 && this._fragCount >= this._maxFragments) {
+        this._failProtocol(1009, 'Fragmented WebSocket message exceeds maximum fragment count');
+        return;
+      }
+
       const maskLen = masked ? 4 : 0;
-      if (this._recvBuf.length < offset + maskLen + payloadLen) return;
+      const frameLen = offset + maskLen + payloadLen;
+      if (this._recvBuf.length < frameLen) return;
 
       const mask = masked ? this._recvBuf.subarray(offset, offset + 4) : null;
-      const payload = Buffer.from(this._recvBuf.subarray(offset + maskLen, offset + maskLen + payloadLen));
-      this._recvBuf = this._recvBuf.subarray(offset + maskLen + payloadLen);
+      const payload = Buffer.from(this._recvBuf.subarray(offset + maskLen, frameLen));
+      this._recvBuf = frameLen === this._recvBuf.length
+        ? Buffer.alloc(0)
+        : Buffer.from(this._recvBuf.subarray(frameLen));
 
       if (mask) {
         for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
       }
 
       if (opcode === 0x8) {
+        if (payload.length === 1) {
+          this._failProtocol(1002, 'Invalid WebSocket close frame payload');
+          return;
+        }
         let closeCode = 1005;
         let closeReason = '';
         if (payload.length >= 2) {
@@ -373,15 +486,23 @@ export class Rfc6455WebSocket {
           this._emit('message', { data: opcode === 0x1 ? payload.toString('utf8') : payload });
         } else {
           this._fragOpcode = opcode;
-          this._fragChunks = [payload];
+          this._fragChunks = payload.length > 0 ? [payload] : [];
+          this._fragBytes = payload.length;
+          this._fragCount = 1;
         }
       } else if (opcode === 0x0 && this._fragOpcode) {
-        this._fragChunks.push(payload);
+        this._fragCount++;
+        if (payload.length > 0) {
+          this._fragChunks.push(payload);
+          this._fragBytes += payload.length;
+        }
         if (fin) {
-          const full = Buffer.concat(this._fragChunks);
+          const full = this._fragChunks.length > 0 ? Buffer.concat(this._fragChunks) : Buffer.alloc(0);
           const msgOpcode = this._fragOpcode;
           this._fragOpcode = 0;
           this._fragChunks = [];
+          this._fragBytes = 0;
+          this._fragCount = 0;
           this._emit('message', { data: msgOpcode === 0x1 ? full.toString('utf8') : full });
         }
       }
@@ -843,14 +964,19 @@ export class PersonaHubClient {
     return { machineId, sessionId };
   }
 
-  async askPersona(question, { onChunk, isCancelled, onTarget, conversationId = '', machineId: existingMachineId = '' } = {}) {
+  async askPersona(question, { onChunk, isCancelled, onTarget, interrupt, conversationId = '', machineId: existingMachineId = '' } = {}) {
     let machineId = existingMachineId;
     let sessionId = conversationId;
     const usedCached = Boolean(machineId && sessionId);
+    if (isCancelled && isCancelled()) {
+      return { text: '', canceled: true, machineId, sessionId };
+    }
     if (!machineId || !sessionId) {
       ({ machineId, sessionId } = await this.resolveMainConversation());
     }
-    if (onTarget) onTarget({ machineId, sessionId });
+    if (isCancelled && isCancelled()) {
+      return { text: '', canceled: true, machineId, sessionId };
+    }
 
     const readBaseline = async (m, s) => {
       const baseItems = `/api/v1/sessions/${encodeURIComponent(m)}/${encodeURIComponent(s)}/items`;
@@ -867,6 +993,10 @@ export class PersonaHubClient {
     };
 
     let { baseItems, baselineSeq } = await readBaseline(machineId, sessionId);
+    if (isCancelled && isCancelled()) {
+      return { text: '', canceled: true, machineId, sessionId };
+    }
+    if (onTarget) onTarget({ machineId, sessionId });
     const opId = randomUUID();
     try {
       await this.request(
@@ -877,9 +1007,19 @@ export class PersonaHubClient {
       );
     } catch (err) {
       if (usedCached && err?.status === 404) {
+        if (onTarget) onTarget({ machineId: '', sessionId: '' });
+        if (isCancelled && isCancelled()) {
+          return { text: '', canceled: true, machineId, sessionId };
+        }
         ({ machineId, sessionId } = await this.resolveMainConversation());
-        if (onTarget) onTarget({ machineId, sessionId });
+        if (isCancelled && isCancelled()) {
+          return { text: '', canceled: true, machineId, sessionId };
+        }
         ({ baseItems, baselineSeq } = await readBaseline(machineId, sessionId));
+        if (isCancelled && isCancelled()) {
+          return { text: '', canceled: true, machineId, sessionId };
+        }
+        if (onTarget) onTarget({ machineId, sessionId });
         const retryOpId = randomUUID();
         await this.request(
           `/api/v1/sessions/${encodeURIComponent(machineId)}/${encodeURIComponent(sessionId)}/messages`,
@@ -892,38 +1032,73 @@ export class PersonaHubClient {
       }
     }
 
+    let interrupted = false;
+    const interruptOnce = async () => {
+      if (interrupted) return;
+      interrupted = true;
+      if (typeof interrupt === 'function') {
+        await interrupt(machineId, sessionId);
+      } else {
+        await this.interrupt(machineId, sessionId);
+      }
+    };
+
     const deadline = Date.now() + this.askTimeoutMs;
     let emitted = '';
-    while (Date.now() < deadline) {
-      if (isCancelled && isCancelled()) {
-        await this.interrupt(machineId, sessionId);
-        return { text: '', canceled: true, machineId, sessionId };
-      }
-      await new Promise((r) => setTimeout(r, 250));
-      if (isCancelled && isCancelled()) {
-        await this.interrupt(machineId, sessionId);
-        return { text: '', canceled: true, machineId, sessionId };
-      }
+    let streamDiverged = false;
+    const pollItems = async () => {
       const polled = await this.request(`${baseItems}?after_seq=${baselineSeq}&lines=80&fold_work=1&lazy_images=1`);
       const items = Array.isArray(polled.items) ? polled.items : [];
       const texts = items
         .filter((i) => i.seq > baselineSeq && i.kind === 'text' && i.role === 'assistant' && typeof i.text === 'string' && i.text.trim())
         .map((i) => i.text.trim());
       const combined = texts.join('\n\n');
-      if (combined.length > emitted.length) {
+      if (!combined || combined === emitted) return;
+      if (!streamDiverged && combined.startsWith(emitted)) {
         const delta = combined.slice(emitted.length);
         emitted = combined;
-        if (onChunk) onChunk(delta, false);
+        if (delta && onChunk) onChunk(delta, false);
+      } else {
+        streamDiverged = true;
+        emitted = combined;
+      }
+    };
+
+    while (Date.now() < deadline) {
+      if (isCancelled && isCancelled()) {
+        await interruptOnce();
+        return { text: '', canceled: true, machineId, sessionId };
+      }
+      await new Promise((r) => setTimeout(r, 250));
+      if (isCancelled && isCancelled()) {
+        await interruptOnce();
+        return { text: '', canceled: true, machineId, sessionId };
+      }
+      await pollItems();
+      if (isCancelled && isCancelled()) {
+        await interruptOnce();
+        return { text: '', canceled: true, machineId, sessionId };
       }
       const sessionsRes = await this.request('/api/v1/sessions');
       const live = (Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : []).find(
         (s) => (s.machine_id || s.machine) === machineId && (s.session_id || s.id) === sessionId
       );
       const stillWorking = live ? (live.state === 'working' || live.status === 'working') : false;
-      if (!stillWorking && emitted) {
-        if (onChunk) onChunk('', true);
-        return { text: emitted, canceled: false, machineId, sessionId };
+      if (!stillWorking) {
+        await pollItems();
+        if (isCancelled && isCancelled()) {
+          await interruptOnce();
+          return { text: '', canceled: true, machineId, sessionId };
+        }
+        if (emitted) {
+          if (onChunk) onChunk('', true);
+          return { text: emitted, canceled: false, machineId, sessionId };
+        }
       }
+    }
+    if (isCancelled && isCancelled()) {
+      await interruptOnce();
+      return { text: '', canceled: true, machineId, sessionId };
     }
     return {
       text: emitted || 'Sent to Persona. It is still thinking — open Persona to view progress.',
@@ -941,6 +1116,16 @@ function rememberSessionContext(sessionContexts, sessionKey, binding) {
   while (sessionContexts.size > MAX_SESSION_CONTEXTS) {
     const oldest = sessionContexts.keys().next().value;
     sessionContexts.delete(oldest);
+  }
+}
+
+function rememberSessionServer(sessionServerMap, sessionKey, serverId) {
+  if (!sessionKey || !serverId) return;
+  sessionServerMap.delete(sessionKey);
+  sessionServerMap.set(sessionKey, serverId);
+  while (sessionServerMap.size > MAX_SESSION_CONTEXTS) {
+    const oldest = sessionServerMap.keys().next().value;
+    sessionServerMap.delete(oldest);
   }
 }
 
@@ -1025,17 +1210,23 @@ function formatEnvelopedArtifactUpdate(id, taskId, parts, { append = false, last
   };
 }
 
+async function interruptHandleOnce(handle, hubClient) {
+  if (!handle || handle.interrupted || !handle.machineId || !handle.sessionId) return;
+  handle.interrupted = true;
+  await hubClient.interrupt(handle.machineId, handle.sessionId);
+}
+
 /** Handle one incoming JSON-RPC 2.0 frame (bare or unwrapped from Huawei OpenClaw envelope). */
 export async function handleOpenClawRpc(
   frame,
   hubClient,
   sendFrame,
   activeTasks = new Map(),
-  { enveloped = false, envelope = null, sessionContexts = new Map() } = {}
+  { enveloped = false, envelope = null, sessionContexts = new Map(), sessionServerMap = null } = {}
 ) {
   const id = frame?.id ?? null;
   const method = String(frame?.method || frame?.action || '');
-  const params = frame?.params || {};
+  const params = frame?.params && typeof frame.params === 'object' && !Array.isArray(frame.params) ? frame.params : {};
   const sessionKey = String(envelope?.sessionId || params.sessionId || frame?.sessionId || params.contextId || '');
 
   const emit = (rpcPayload, explicitTaskId = '') => {
@@ -1072,18 +1263,17 @@ export async function handleOpenClawRpc(
         result: { cleared: true, sessionId: sessionKey, status: { state: 'cleared' } }
       }, sessionKey);
     }
+    if (sessionKey && sessionServerMap) sessionServerMap.delete(sessionKey);
     return;
   }
 
   if (method === 'CancelTask' || method === 'tasks/cancel' || method === 'tasks_cancel') {
     const taskId = String(params.taskId || params.id || frame?.taskId || envelope?.taskId || '');
-    const active = activeTasks.get(taskId);
+    const active = taskId ? activeTasks.get(taskId) : undefined;
     if (active) {
       active.cancelled = true;
       activeTasks.delete(taskId);
-      if (active.machineId && active.sessionId) {
-        await hubClient.interrupt(active.machineId, active.sessionId);
-      }
+      await interruptHandleOnce(active, hubClient);
     }
     emit({
       jsonrpc: '2.0',
@@ -1113,8 +1303,12 @@ export async function handleOpenClawRpc(
     emit({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Empty message content' } }, taskId);
     return;
   }
+  if (activeTasks.has(taskId)) {
+    emit({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Task already in progress' } }, taskId);
+    return;
+  }
 
-  const stateHandle = { cancelled: false, machineId: '', sessionId: '' };
+  const stateHandle = { cancelled: false, interrupted: false, machineId: '', sessionId: '' };
   activeTasks.set(taskId, stateHandle);
 
   if (streaming) {
@@ -1160,9 +1354,10 @@ export async function handleOpenClawRpc(
         machineId: existing?.machineId || '',
         isCancelled: () => stateHandle.cancelled,
         onTarget: (target) => {
-          stateHandle.machineId = target.machineId;
-          stateHandle.sessionId = target.sessionId;
+          stateHandle.machineId = target?.machineId || '';
+          stateHandle.sessionId = target?.sessionId || '';
         },
+        interrupt: () => interruptHandleOnce(stateHandle, hubClient),
         onChunk: (delta, lastChunk) => {
           if (!streaming || stateHandle.cancelled || !delta) return;
           if (enveloped) {
@@ -1312,6 +1507,7 @@ export class OpenClawBridge {
     this.stopped = true;
     for (const handle of this.activeTasks.values()) handle.cancelled = true;
     this.activeTasks.clear();
+    this.sessionServerMap.clear();
     for (const serverState of this.servers.values()) {
       if (serverState.reconnectTimer) {
         clearTimeout(serverState.reconnectTimer);
@@ -1391,7 +1587,7 @@ export class OpenClawBridge {
 
       const sessionId = unwrapped.envelope?.sessionId || unwrapped.rpcFrame?.params?.sessionId || unwrapped.rpcFrame?.sessionId || '';
       if (sessionId) {
-        this.sessionServerMap.set(sessionId, serverState.id);
+        rememberSessionServer(this.sessionServerMap, sessionId, serverState.id);
       }
 
       const rpcMethod = unwrapped.rpcFrame?.method || unwrapped.rpcFrame?.action || 'unknown';
@@ -1430,7 +1626,8 @@ export class OpenClawBridge {
         {
           enveloped: unwrapped.enveloped,
           envelope: unwrapped.envelope,
-          sessionContexts: this.sessionContexts
+          sessionContexts: this.sessionContexts,
+          sessionServerMap: this.sessionServerMap
         }
       ).catch((err) => {
         this.logger.error(`[xiaoyi-openclaw] [${serverState.id}] rpc error:`, err?.message || err);

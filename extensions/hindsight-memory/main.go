@@ -254,7 +254,8 @@ func (e *engine) handleMemory(ctx context.Context, method string, raw json.RawMe
 	}
 	methods := ext.Methods{
 		"forget": safeMethod(e.forgetRPC), "retain": e.retainRPC, "recall": e.recallRPC,
-		"purge": safeMethod(e.purge), "receipt": safeMethod(e.operationReceipt),
+		"experimental_supersede": safeMethod(e.supersedeSummary),
+		"purge":                  safeMethod(e.purge), "receipt": safeMethod(e.operationReceipt),
 	}
 	return methods.For(contributionID)(ctx, method, raw)
 }

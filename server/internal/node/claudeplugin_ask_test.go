@@ -130,9 +130,7 @@ func TestNodeLeavesPluginAskWhenUnsure(t *testing.T) {
 			return "0d000000-0000-4000-8000-0000000000ff", theAsk()
 		},
 		"on Claude's agents list": func(_ *testing.T, n *Node, _ *fakeHC, _ *fakeAskKeeper, _ string) (string, string) {
-			n.mu.Lock()
-			setAgentsListMarkerLocked(n, sidA, true)
-			n.mu.Unlock()
+			setAgentsListMarker(n, sidA, true)
 			return sidA, theAsk()
 		},
 		"only Persona-started sessions shown": func(_ *testing.T, n *Node, _ *fakeHC, _ *fakeAskKeeper, _ string) (string, string) {
@@ -152,11 +150,9 @@ func TestNodeLeavesPluginAskWhenUnsure(t *testing.T) {
 			return sidA, theAsk()
 		},
 		"a terminal the node does not read": func(_ *testing.T, n *Node, _ *fakeHC, _ *fakeAskKeeper, _ string) (string, string) {
-			n.mu.Lock()
-			a := n.panes.Agent(sidA)
+			a := n.panes.View().Agent(sidA)
 			a.PaneID = "tmux:%3"
-			seedLiveAgentLocked(n, sidA, a)
-			n.mu.Unlock()
+			seedLiveAgent(n, sidA, a)
 			return sidA, theAsk()
 		},
 	}
@@ -222,9 +218,7 @@ func TestAnswersPluginAskFor(t *testing.T) {
 	if !answersPluginAsk(4242) {
 		t.Fatal("the serving node's session")
 	}
-	n.mu.Lock()
-	setAgentsListMarkerLocked(n, sidA, true)
-	n.mu.Unlock()
+	setAgentsListMarker(n, sidA, true)
 	if answersPluginAsk(4242) {
 		t.Fatal("a session on Claude's agents list, which the node does not answer in")
 	}

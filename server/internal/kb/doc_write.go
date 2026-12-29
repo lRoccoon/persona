@@ -104,7 +104,7 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 			Sensitive:  it.Sensitive,
 			Category:   it.Category,
 			ModifiedAt: it.ModifiedAt,
-		}, nil
+		}, st.publishPrivateSummary(KindDoc, id)
 	}
 	if !exists {
 		it = &Item{Kind: KindDoc, ID: id, Seen: now}
@@ -175,7 +175,7 @@ func (e *Engine) PutDoc(w DocWrite, writer, source string, now time.Time) (DocWr
 		Sensitive:  it.Sensitive,
 		Category:   it.Category,
 		ModifiedAt: it.ModifiedAt,
-	}, nil
+	}, st.publishPrivateSummary(KindDoc, id)
 }
 
 func revisionOf(it *Item) int64 {

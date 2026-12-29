@@ -152,7 +152,7 @@ func (s *Store) writeTopic(t *Topic, f topicFile, now time.Time) error {
 	if err := writeFile(s.path(KindTopic, t.Slug, topicPointsFile), append(raw, '\n')); err != nil {
 		return err
 	}
-	if err := s.writeTopicSummary(t, f.Points); err != nil {
+	if err := s.saveTopicSummary(t, f.Points); err != nil {
 		return err
 	}
 	t.Points = len(f.Points)
@@ -176,17 +176,30 @@ func (s *Store) writeTopic(t *Topic, f topicFile, now time.Time) error {
 			t.Importance, t.Relevance, t.TaggedAt = imp, rel, now
 		}
 	}
-	return s.putEntity(KindTopic, t.Slug, t, &t.Tagging, false)
+	if err := s.putEntity(KindTopic, t.Slug, t, &t.Tagging, false); err != nil {
+		return err
+	}
+	return s.publishPrivateSummary(KindTopic, t.Slug)
 }
 
 // writeTopicSummary writes summary.md from the points when it changes.
 func (s *Store) writeTopicSummary(t *Topic, points []TopicPoint) error {
+	if err := s.saveTopicSummary(t, points); err != nil {
+		return err
+	}
+	return s.publishPrivateSummary(KindTopic, t.Slug)
+}
+
+func (s *Store) saveTopicSummary(t *Topic, points []TopicPoint) error {
 	path := s.path(KindTopic, t.Slug, "summary.md")
 	next := topicSummary(t, points)
 	if old, _ := os.ReadFile(path); string(old) == next {
 		return nil
 	}
-	if err := writeFile(path, []byte(next)); err != nil {
+	s.metaMu.Lock()
+	err := writeFile(path, []byte(next))
+	s.metaMu.Unlock()
+	if err != nil {
 		return err
 	}
 	s.notify(KindTopic, t.Slug, "summary")
@@ -499,6 +512,9 @@ func (e *Engine) forgetTopicSourcesWithPurge(chats, projects []string, unindex f
 				}
 			}
 			if err := os.RemoveAll(s.path(KindTopic, t.Slug)); err != nil {
+				return removed, err
+			}
+			if err := s.publishPrivateSummary(KindTopic, t.Slug); err != nil {
 				return removed, err
 			}
 			removed = append(removed, t.Slug)

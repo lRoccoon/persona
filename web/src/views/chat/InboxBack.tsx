@@ -49,17 +49,22 @@ export function inboxBackLabel(item: Pick<InboxOrigin, "title">): string {
 export function InboxBack({ mid, sid, session }: { mid: string; sid: string; session: Session | undefined }) {
   const item = useInboxOrigin(mid, sid, session);
   const key = `${mid}/${sid}`;
-  const [dismissed, setDismissed] = useState<string | null>(() => dismissedItem(key) ?? null);
+  // The item each conversation dismissed during this mounted visit, so switching mid/sid never shares a dismissal.
+  const [dismissedHere, setDismissedHere] = useState<Record<string, string>>({});
   const from = inboxReturnTo(history.state);
   const fromItem = Boolean(item && from && sameItem(from, item));
-  if (!item || (!fromItem && dismissed === item.id)) return null;
+  if (!item) return null;
+  // ✕ hides the strip for this visit of this conversation and item, even when the visit started from the item
+  // itself. A direct reopen keeps the browser's dismissal; a fresh opening from the item or another item shows it.
+  if (dismissedHere[key] === item.id) return null;
+  if (!fromItem && dismissedItem(key) === item.id) return null;
   const back = () => {
     const from = inboxReturnTo(history.state);
     if (from && sameItem(from, item)) return history.back();
     navigate(itemRoute(item));
   };
   const dismiss = () => {
-    setDismissed(item.id);
+    setDismissedHere((all) => ({ ...all, [key]: item.id }));
     rememberDismissed(key, item.id);
   };
   return <BackStrip inbox label={inboxBackLabel(item)} dismissLabel={t("chat-backstrip.handoff_dismiss")} onBack={back} onDismiss={dismiss} />;

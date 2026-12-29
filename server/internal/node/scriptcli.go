@@ -41,9 +41,7 @@ const (
 // scriptSession is the session that runs in the caller's pane and its title; "" when no hook has told the node.
 func (n *Node) scriptSession(pane, cwd string) (id, title string) {
 	if pane != "" {
-		n.mu.Lock()
-		id = n.panes.Session(pane)
-		n.mu.Unlock()
+		id = n.panes.View().Session(pane)
 	}
 	if id != "" {
 		if p := n.transcriptPath(id); p != "" {

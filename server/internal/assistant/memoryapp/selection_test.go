@@ -215,3 +215,33 @@ func TestSelectHandoffRulesIgnoreByteBudgetButNotPolicy(t *testing.T) {
 		t.Fatalf("filtered sensitive ids = %v", sensitiveIDs)
 	}
 }
+
+// Loopback direction recall only removes the conversation-level history
+// gate; the per-entry sensitivity filter still drops entries carrying a
+// sensitive category.
+func TestSelectEntitiesDropsSensitiveEntryAfterLoopbackGate(t *testing.T) {
+	pool, ok, _ := FromWire(wire.MemoryEntry{
+		ID: "clean-rule", Text: "deployment checklist", Status: "active",
+	})
+	if !ok {
+		t.Fatal("invalid clean fixture")
+	}
+	sensitive, ok, _ := FromWire(wire.MemoryEntry{
+		ID: "finance-note", Text: "private billing detail", Categories: []string{"finance"}, Status: "active",
+	})
+	if !ok {
+		t.Fatal("invalid sensitive fixture")
+	}
+	scene := NewScene("", "", nil, "").WithCallerScene(wire.MemoryCallerSceneOwnerLeader)
+	asm := NewAssembly(scene, RoleRecall, "").WithSource("", true, nil, true)
+	infoFn := func(e proto.AssistantEntry) sceneuse.InfoUse {
+		return ExtensionInfoUse(e, true, func(string) ([]string, bool) { return nil, true }, func(c []string) ([]string, bool) { return c, true })
+	}
+	ruleFn := func(info sceneuse.InfoUse, sc sceneuse.Scene) sceneuse.UsageRule {
+		return sceneuse.BaseUsage(info, sc, sceneuse.Grant{})
+	}
+	got := SelectEntities([]Entry{pool, sensitive}, asm, infoFn, ruleFn)
+	if len(got) != 1 || got[0].ID() != "clean-rule" {
+		t.Fatalf("loopback gate must not bypass per-entry sensitivity: %+v", got)
+	}
+}

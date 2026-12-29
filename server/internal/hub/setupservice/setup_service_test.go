@@ -1,8 +1,11 @@
 package setupservice
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 )
 
 // The socket unit is hub-systemd.sh's (keep the two in step); FreeBind only with an address-bound listener.
@@ -45,5 +48,20 @@ func TestHubUnitsMatchHubSystemd(t *testing.T) {
 		if !strings.Contains(svc, line+"\n") {
 			t.Fatalf("no %q in:\n%s", line, svc)
 		}
+	}
+}
+
+func TestLaunchdJob(t *testing.T) {
+	job, ok := updateprogram.ParseLaunchdJob([]byte(`<plist version="1.0"><dict><key>Label</key><string>a.b</string><key>Program</key><string>/x/personad</string><key>RunAtLoad</key><true/></dict></plist>`))
+	if !ok || job.Label() != "a.b" || !slices.Equal(job.Args(), []string{"/x/personad"}) || job.Disabled() {
+		t.Fatalf("%+v %v", job, ok)
+	}
+	// Program is what runs; ProgramArguments[0] only names it.
+	job, ok = updateprogram.ParseLaunchdJob([]byte(`<plist version="1.0"><dict><key>Program</key><string>/x/persona-hub</string><key>ProgramArguments</key><array><string>/x/personad</string><string>hub</string></array><key>Disabled</key><true/></dict></plist>`))
+	if !ok || !slices.Equal(job.Args(), []string{"/x/persona-hub", "hub"}) || !job.Disabled() {
+		t.Fatalf("%+v %v", job, ok)
+	}
+	if _, ok := updateprogram.ParseLaunchdJob([]byte("bplist00")); ok {
+		t.Fatal("binary plist parsed")
 	}
 }

@@ -33,7 +33,7 @@ func TestWorkerReportQueueReplaysThroughScopedNode(t *testing.T) {
 	prev := nodeLineage
 	nodeLineage = func() []int { return nil }
 	t.Cleanup(func() { nodeLineage = prev })
-	seedLiveAgentLocked(n, "worker-session", host.Agent{PaneID: "worker-pane", ForegroundPID: os.Getpid()})
+	seedLiveAgent(n, "worker-session", host.Agent{PaneID: "worker-pane", ForegroundPID: os.Getpid()})
 	n.stateReady = make(chan struct{})
 	close(n.stateReady)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -108,7 +108,7 @@ func TestBoundWorkerReportSurvivesReconnect(t *testing.T) {
 	}
 	n, hub := runtimeNode(t)
 	const session = "50000000-0000-4000-8000-000000000001"
-	seedLiveAgentsLocked(n, map[string]host.Agent{session: {Agent: "codex", PaneID: "w1:p1"}})
+	seedLiveAgents(n, map[string]host.Agent{session: {Agent: "codex", PaneID: "w1:p1"}})
 	n.state.Sessions[session] = sessionState{TodoCreationID: "todo_example"}
 	token := bindReadonlyReport(t, n, "w1:p1", session)
 	calls := make(chan json.RawMessage, 3)
@@ -201,7 +201,7 @@ func TestBoundWorkerReportRejectsChangedScope(t *testing.T) {
 		t.Fatal("initial report was not accepted")
 	}
 	n.mu.Lock()
-	n.panes.Bind(n.paneGrantsLocked(), "w1:p1", "50000000-0000-4000-8000-000000000002")
+	n.panes.Bind(n.paneGrants(), "w1:p1", "50000000-0000-4000-8000-000000000002")
 	n.mu.Unlock()
 	if err := nodeclient.ReplayReports(t.Context(), n.replayWorkerReport); err != nil {
 		t.Fatal(err)

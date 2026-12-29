@@ -356,9 +356,7 @@ func daemonPane(t *testing.T) (*Node, *remoteFixture, *codexRemote, *fakeHub) {
 	if id := n.registerCodex(home, remoteRaw, ""); id != remoteRaw {
 		t.Fatalf("registered as %q", id)
 	}
-	n.mu.Lock()
-	seedLiveAgentLocked(n, remoteRaw, host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: home, AgentStatus: proto.StatusIdle})
-	n.mu.Unlock()
+	seedLiveAgent(n, remoteRaw, host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: home, AgentStatus: proto.StatusIdle})
 	return n, f, c, fh
 }
 

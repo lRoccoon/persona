@@ -2147,7 +2147,9 @@ left out. New saves retain the visible message text, title, author, and original
 If a user message was shortened for the chat page, Star fetches the full text blocks and applies the same
 user-message formatting before deciding which characters to save and how many were left out.
 Edits and deletion of the original do not change the snapshot. The browser asks for identifiers alone
-to mark the chats and show the sidebar count. It reads snapshot text while the Starred page is open,
+to mark the chats and show the sidebar count. An older index can omit the time and role of a numeric input. When that input is visible,
+Web can read that conversation's saves once per index refresh to recover the metadata by saved ID and
+discard the text. A bare position never marks a user input. It reads snapshot text for display while the Starred page is open,
 refreshing on reconnect, after a write, and on notifications from the selected assistant. An older hub
 or assistant hides Star from the menus and explains the missing capability if someone opens `/starred`
 directly. The protocol is in `docs/protocol/protocol.md` ("REST (App → hub)").

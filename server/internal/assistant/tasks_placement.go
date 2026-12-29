@@ -779,8 +779,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			background = strings.TrimSpace(background + "\n\n" + decisions)
 		}
 	}
-	// Carry approved memory only after the owner confirmed this plan.
-	carried := s.handOffMemory(ctx, *t, m.ID)
+	handoffTask := *t
+	handoffTask.Goal = contract.Goal
+	carried := s.handOffMemory(ctx, handoffTask, m.ID)
 	if memory := carried.dispatch.Slot(); memory != "" {
 		background = strings.TrimSpace(background + "\n\n" + memory)
 		noteCtx, todoID := context.WithoutCancel(ctx), t.TodoID

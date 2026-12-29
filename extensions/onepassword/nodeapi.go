@@ -11,6 +11,7 @@ import (
 
 	op "github.com/1password/onepassword-sdk-go"
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // nodeCaller calls a method of the program on a computer: the hub's nodes.call, or a fake in tests.
@@ -18,7 +19,7 @@ type nodeCaller func(ctx context.Context, machine, method string, params, out an
 
 func hubNodeCaller(hub *ext.Hub) nodeCaller {
 	return func(ctx context.Context, machine, method string, params, out any) error {
-		return hub.Call(ctx, "nodes.call", map[string]any{"machine": machine, "method": method, "params": params}, out)
+		return hub.NodesCall(ctx, wire.HubMachineID(machine), method, params, out)
 	}
 }
 
@@ -94,6 +95,9 @@ func opCode(err error) string {
 // opWords are the title and guide the page and the secret provider give for an error of op on a computer that needs
 // the user (op missing, no account, locked or not approved, the computer offline); ok is false for any other error.
 func opWords(t *texts, err error) (title, guide string, ok bool) {
+	if ext.IsNodeOffline(err) {
+		return t.opOffline, t.opOfflineGuide, true
+	}
 	switch opCode(err) {
 	case codeMissing:
 		return t.opMissing, t.opMissingGuide, true
@@ -103,8 +107,6 @@ func opWords(t *texts, err error) (title, guide string, ok bool) {
 		return t.opLocked, t.opLockedGuide, true
 	case codeAuthorizationRequired:
 		return t.opAuthorizationRequired, t.opAuthorizationRequiredGuide, true
-	case "offline":
-		return t.opOffline, t.opOfflineGuide, true
 	}
 	return "", "", false
 }

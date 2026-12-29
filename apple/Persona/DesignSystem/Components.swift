@@ -107,7 +107,7 @@ struct RowStateMark: View {
     }
 }
 
-/// Machine glyph inside a soft tinted squircle with the state dot in the corner.
+/// Machine glyph inside a soft tinted squircle with the state dot in the corner. Thin wrapper over `AgentAvatarSurface`.
 struct SessionAvatar: View {
     var machine: Machine?
     var state: AgentState
@@ -119,22 +119,22 @@ struct SessionAvatar: View {
 
     var body: some View {
         let tint: Color = state == .idle || state == .offline || state == .unknown ? .secondary : state.color
-        ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                .fill(Theme.Fill.chip)
-                .frame(width: size, height: size)
-                .overlay {
-                    ThemedIcon(symbol ?? machine?.symbol ?? Theme.Icon.terminal)
-                        .font(.system(size: size * 0.42, weight: .medium))
-                        .foregroundStyle(tint)
-                }
-            if dot, state != .offline {
-                StatusDot(state: state, size: size * 0.24)
-                    .padding(2.5)
-                    .background(Circle().fill(Color(.systemBackground)))
-                    .offset(x: 3, y: 3)
-            }
-        }
+        AgentAvatarSurface(
+            content: .symbol(name: symbol ?? machine?.symbol ?? Theme.Icon.terminal, tint: tint),
+            side: size,
+            scaledFrame: false,
+            backdrop: .squircle,
+            statusOverlay: dot && state != .offline
+                ? .init(
+                    status: CodingAgentAvatar.Status(state: state, size: size * 0.24, waiting: false, justFinished: false),
+                    alignment: .bottomTrailing,
+                    ringColor: Color(.systemBackground),
+                    ringPadding: Theme.Size.ruleWide,
+                    offset: CGSize(width: Theme.Size.bar, height: Theme.Size.bar),
+                    decorative: false
+                )
+                : nil
+        )
     }
 }
 

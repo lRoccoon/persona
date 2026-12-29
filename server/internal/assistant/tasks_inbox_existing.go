@@ -114,7 +114,7 @@ func (s *Service) linkExistingTaskInbox(ctx context.Context, conversation string
 	for _, ref := range activeAgents {
 		seen := false
 		for _, entry := range it.Chain {
-			if inboxChainSession(entry, ref.MachineID, ref.SessionID) {
+			if entry.LinksTo(ref.MachineID, ref.SessionID) {
 				if entry.Kind == ChainAgent {
 					seen = true
 				} else if entry.Kind == ChainAgentStopped {

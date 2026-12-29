@@ -211,7 +211,7 @@ func TestModelRefusalSessionRow(t *testing.T) {
 	lines := []string{nodeRefusalPrompt, nodeRefusalFallback, nodeRefusalError}
 	writeLines(t, path, lines)
 	n := rewindNode(t, newClaudeSim(simPrompt{"run the checks", noCode}), "claude", proto.StatusIdle)
-	seedLiveAgentsLocked(n, map[string]host.Agent{id: n.panes.Agent("s1")})
+	seedLiveAgents(n, map[string]host.Agent{id: n.panes.View().Agent("s1")})
 	n.paths, n.metas, n.bgScans = map[string]string{id: path}, map[string]quickMeta{}, map[string]*bgScan{}
 	n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
 	row := func() proto.Session {
@@ -276,7 +276,7 @@ func TestModelRefusalNodeOutputsLeaveNothingHidden(t *testing.T) {
 	path := filepath.Join(t.TempDir(), id+".jsonl")
 	writeLines(t, path, []string{nodeRefusalPrompt, refusal, nodeRefusalError})
 	n := rewindNode(t, newClaudeSim(simPrompt{"run the checks", noCode}), "claude", proto.StatusIdle)
-	seedLiveAgentsLocked(n, map[string]host.Agent{id: n.panes.Agent("s1")})
+	seedLiveAgents(n, map[string]host.Agent{id: n.panes.View().Agent("s1")})
 	n.paths, n.metas, n.bgScans = map[string]string{id: path}, map[string]quickMeta{}, map[string]*bgScan{}
 	n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
 	clean := func(what string, v any) []byte {

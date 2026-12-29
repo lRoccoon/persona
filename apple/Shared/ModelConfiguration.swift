@@ -3,6 +3,7 @@ import PersonaWire
 
 /// The hub owns the purpose catalog and inheritance; clients edit only supported fields.
 nonisolated struct ModelBinding: Codable, Hashable, Sendable {
+    static let empty = ModelBinding()
     var provider: String?
     var model: String?
     var effort: String?

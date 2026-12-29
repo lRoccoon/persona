@@ -371,30 +371,24 @@ struct ChatView: View {
     #if DEBUG || PERF_SIGNPOST
     private static let printsChanges = UserDefaults.standard.bool(forKey: "showPerfChanges")
     #endif
-    /// The latest time this chat's model operated a Mac (#1343): shown with its running work, kept for the live screen.
+    /// The latest time this chat's model operated a Mac (#1343): pre-derived in `ChatStore`'s async `blocks` pipeline
+    /// so `ChatView.body` never scans `store.items` (P4/P5, #48751).
     private var computerActivity: ComputerActivity? {
-        ComputerActivity.latest(in: store.items, chat: shownKey.machineRef, machines: model.namedMachines)
+        guard let call = store.latestComputerCall else { return nil }
+        return ComputerActivity.from(call, chat: shownKey.machineRef, machines: model.namedMachines)
     }
     private var session: Session? { model.session(key) }
     /// This chat's side sessions (#7944, `AppModel.sides(of:)`): an Agents chat of its own only, never a hosted one (a
     /// task's sheet, a side's own page).
     private var sides: SideSessions { style == .dev && host == nil ? model.sides(of: key) : SideSessions() }
-    /// The pane of a Codex opened with no first message (Session.awaitingFirstMessage): once its first message goes in,
-    /// from here or its terminal, its row goes and the thread's comes in that pane, and the page follows it there.
-    @State private var codexWaitingPane: String?
-    /// The waiting row the pane was noted for: the page follows only while it still shows that row (not after moving to
-    /// another session, whose page a thread in that pane must not take over).
-    @State private var codexWaitingID: String?
-    private var codexThread: SessionKey? {
-        guard let pane = codexWaitingPane, codexWaitingID == key.sessionID else { return nil }
-        return model.sessionsByMachine[key.machineRef]?.first {
-            $0.paneID == pane && $0.sessionID != key.sessionID && $0.isCodex && $0.awaitingFirstMessage != true && $0.state.isLive
-        }?.key
-    }
     /// The manager the links tapped here read through: the session's, else (a conversation not listed yet) the inbox
     /// item's it was opened from or the one the Persona page shows it for; nil for the default's.
     private var linkManager: String? {
         model.linkManager(session?.manager ?? itemManager ?? (style == .assistant ? model.assistantManagerID : nil), group: key.group)
+    }
+    /// Unobserved live manager lookup for action closures (`handlers`) invoked on user tap.
+    private var linkManagerNow: String? {
+        model.linkManager(model.latest(key)?.manager ?? itemManager ?? (style == .assistant ? model.assistantManagerID : nil), group: key.group)
     }
     /// The manager this conversation's feed is read from and its cards answer to (`AppModel.feedManager`): its own,
     /// whichever assistant the page shows. nil for the default's and with one manager: that client names none (and
@@ -420,23 +414,10 @@ struct ChatView: View {
         Dictionary(subagents.compactMap { a in a.toolUseID.map { ($0, a) } }, uniquingKeysWith: { a, _ in a })
     }
     private var sessionWorks: Bool { session?.state == .working || session?.state == .needsYou }
-    /// Resolve the transcript once per change. Only an older node's task call needs the session checklist.
-    private var latestPlan: ChatPlan? {
-        if scratch.planSource?.key != shownKey || scratch.planSource?.version != store.version {
-            scratch.planSource = (shownKey, store.version, ChatPlan.newest(in: store.items))
-            scratch.sessionPlan = nil
-        }
-        guard let source = scratch.planSource?.source else { return nil }
-        switch source {
-        case .transcript(let plan): return plan
-        case .session:
-            let checklist = session?.checklist
-            if let memo = scratch.sessionPlan, memo.checklist == checklist { return memo.plan }
-            let plan = source.resolve(checklist)
-            scratch.sessionPlan = (checklist, plan)
-            return plan
-        }
-    }
+    /// Derived incrementally inside `ChatStore`'s async `blocks` pipeline (and synced once per checklist change for
+    /// older-node `.session` sources via `ChatSessionPlanDriver`) so `ChatView.body` never scans `store.items`,
+    /// re-maps checklist items, or mutates scratch state (P4/P5, #48751).
+    private var latestPlan: ChatPlan? { store.latestPlan }
     /// The subagents the running exchange waits on (its work line says so).
     private var agentsWorking: AgentsWorking? { AgentsWorking.of(subagents, tasks: model.chat(key).tasks) }
     private var status: SessionStatus {
@@ -460,7 +441,6 @@ struct ChatView: View {
         // keeps `chatLifecycle` + `chatActivity` + `chatPresentation` + `chatSurface` + `paneContent` + `chatPane`
         // live on the main thread stack simultaneously (#6735, `MainPagesStackTests`). Every stage wraps the same
         // static SwiftUI view tree in `AnyView`, preserving view identity and state.
-        let _ = syncChatHandlers()
         let stage0 = buildSwipeablePanes()
         let stage1 = applyChatSurface(stage0)
         let stage2 = applyChatPresentation(stage1)
@@ -476,11 +456,35 @@ struct ChatView: View {
             .stackSegment()
     }
 
+    private struct ChatHandlerSyncKey: Hashable {
+        var key: SessionKey
+        var shownKey: SessionKey
+        var style: ChatStyle
+        var hasHost: Bool
+        var itemManager: String?
+        var backgroundActivity: Bool
+        var taskDetailByValue: Bool
+        var splitPushID: ObjectIdentifier?
+    }
+
+    private var handlerSyncKey: ChatHandlerSyncKey {
+        ChatHandlerSyncKey(
+            key: key,
+            shownKey: shownKey,
+            style: style,
+            hasHost: host != nil,
+            itemManager: itemManager,
+            backgroundActivity: backgroundActivity,
+            taskDetailByValue: taskDetailByValue,
+            splitPushID: splitPush.map(ObjectIdentifier.init)
+        )
+    }
+
     @inline(never) private func syncChatHandlers() {
         actions.set(handlers)
         overviewUI.setHandlers(
             openOutput: { t in
-                if let out = t.outputFile { file = FileRef(group: key.group, machineID: key.machineID, path: out, cwd: session?.cwd) }
+                if let out = t.outputFile { file = FileRef(group: key.group, machineID: key.machineID, path: out, cwd: model.latest(key)?.cwd) }
             },
             showInChat: { target in
                 showSubagentInChat(target)
@@ -537,6 +541,7 @@ struct ChatView: View {
             .stackSegment()
             .overlay { if liftHost == nil { MessageLiftLayer(menu: menu) } }
             .devScreen(style == .assistant ? "assistant-chat" : "chat")
+            .onChange(of: handlerSyncKey, initial: true) { _, _ in syncChatHandlers() }
             .onAppear { liftHost?.menu = menu }
             .onDisappear { if liftHost?.menu === menu { liftHost?.menu = nil } }
             .codexTakeoverDialogs(coordinator: takeoverCoordinator) { adopted in
@@ -703,25 +708,6 @@ struct ChatView: View {
         }
     }
 
-    /// The folds holding the Workflow call of a run the hub lists (`WorkflowRun.foldsHoldingCalls`), on the main
-    /// agent's chat. Nothing to look through for a chat without runs.
-    private var workflowFolds: [Item] {
-        guard viewing == nil, let runs = session?.workflows, !runs.isEmpty else { return [] }
-        return WorkflowRun.foldsHoldingCalls(store.items, runs: runs)
-    }
-
-    /// Fetches them; one that did not come (the hub restarting, the phone offline, not connected yet) is asked for again
-    /// after a wait that doubles (`WorkflowCallCard.fetchFolds`). A fold that came is gone from the items; one that comes
-    /// back (the chat loaded afresh, another chat and back) is fetched again.
-    private func unfoldWorkflowCalls(_ folds: [Item]) async {
-        let key = shownKey
-        await WorkflowCallCard.fetchFolds(folds) { [model] f in
-            try? await model.unfold(key, f)
-            // Came: it gave its place to its work. Still there: it failed, or there was no hub to ask.
-            return !model.chat(key).items.contains { $0.id == f.id }
-        }
-    }
-
     /// One of a workflow's agents, opened here like a subagent (its `session_id` reads as one).
     private func openWorkflowAgent(_ a: WorkflowAgent) {
         guard let sid = a.sessionID else { return }
@@ -798,8 +784,14 @@ struct ChatView: View {
         #if os(iOS)
         .task(id: "\(key.path)|\(session != nil)") { takeAgentMenuDestination() }
         #endif
-        // A Workflow call the hub folded into a turn's work (#3436): that fold is fetched, so the run's card comes out.
-        .task(id: workflowFolds.map(\.id)) { await unfoldWorkflowCalls(workflowFolds) }
+        // A Workflow call the hub folded into a turn's work (#3436): observed in an isolated background driver from
+        // `store.workflowFoldIndex` so `ChatView.body` neither scans `store.items` nor tracks workflow fold churn (#48751).
+        .background {
+            if viewing == nil, let runs = session?.workflows, !runs.isEmpty {
+                ChatWorkflowFoldsDriver(store: store, key: shownKey, runs: runs, model: model)
+            }
+            ChatSessionPlanDriver(model: model, key: key, store: store)
+        }
         .task(id: FeedScope(key: key, manager: feedManager)) {
             guard style == .assistant else { return }
             TasksStore.shared.load(key.sessionID, api: model.api(key.group)?.manager(feedManager))
@@ -1607,6 +1599,15 @@ struct ChatView: View {
 
     private static let nativeMessageProcessLayout = MessageProcessLayout(nil, on: .iPhone)
 
+    /// Whether the Changed Files card can open branch review for this session (unobserved live lookup for action closures).
+    private var canReviewTurnChangesNow: Bool {
+        #if os(iOS)
+        showsTurnChanges && model.features(key.group).contains("git_review") && !(model.latest(key)?.cwd ?? "").isEmpty
+        #else
+        false
+        #endif
+    }
+
     /// Whether the Changed Files card can open branch review for this session.
     private var canReviewTurnChanges: Bool {
         #if os(iOS)
@@ -1938,15 +1939,15 @@ struct ChatView: View {
     }
 
     @inline(never) private func fileAndLinkHandlers(_ h: inout ChatActions.Handlers) {
-        h.openFile = { [key, session] path in file = FileRef(group: key.group, machineID: key.machineID, path: path, cwd: session?.cwd) }
-        h.openFileAt = { [key, session] path, line in
-            file = FileRef(group: key.group, machineID: key.machineID, path: path, cwd: session?.cwd, line: line)
+        h.openFile = { [model, key] path in file = FileRef(group: key.group, machineID: key.machineID, path: path, cwd: model.latest(key)?.cwd) }
+        h.openFileAt = { [model, key] path, line in
+            file = FileRef(group: key.group, machineID: key.machineID, path: path, cwd: model.latest(key)?.cwd, line: line)
         }
         // A link to this machine's localhost is one of its ports, opened through the hub (docs/operations/ports.md).
         // The hub's own pages first: a hub on the agent's machine (or the phone's localhost, a mock) would read as a port.
         h.openLink = { [model, key] url in
             if openHubPage(url) { return }
-            if let l = PortLinks.link(url, hostnames: model.hostnames(of: key.machineRef)) { openPort(l) } else { link = LinkTarget(url: url, manager: linkManager) }
+            if let l = PortLinks.link(url, hostnames: model.hostnames(of: key.machineRef)) { openPort(l) } else { link = LinkTarget(url: url, manager: linkManagerNow) }
         }
         h.openPort = { openPort($0) }
         h.openAppLink = { openHubPage($0) }
@@ -1968,7 +1969,7 @@ struct ChatView: View {
 
     @inline(never) private func jumpHandlers(_ h: inout ChatActions.Handlers) {
         h.openSubagent = { toolUseID in
-            if let a = session?.subagents?.first(where: { $0.toolUseID == toolUseID }) {
+            if let a = model.latest(key)?.subagents?.first(where: { $0.toolUseID == toolUseID }) {
                 if host == nil {
                     overviewUI.openDetail(.embedded(parent: key, agent: a), fromOverview: false)
                 } else {
@@ -1990,23 +1991,23 @@ struct ChatView: View {
     @inline(never) private func reviewHandlers(_ h: inout ChatActions.Handlers) {
         h.openTurnBranchReview = {
             #if os(iOS)
-            if TurnReviewRouting.route(targetFile: nil, canReview: canReviewTurnChanges, cwd: session?.cwd) == .review(targetFile: nil) {
+            if TurnReviewRouting.route(targetFile: nil, canReview: canReviewTurnChangesNow, cwd: model.latest(key)?.cwd) == .review(targetFile: nil) {
                 actions.pendingReviewFallback = nil
                 reviewRequest = ReviewRequest(scope: .branch)
             }
             #endif
         }
-        h.openTurnChangedFile = { [key, session] changed in
-            switch TurnReviewRouting.route(targetFile: changed.path, canReview: canReviewTurnChanges, cwd: session?.cwd) {
+        h.openTurnChangedFile = { [model, key] changed in
+            switch TurnReviewRouting.route(targetFile: changed.path, canReview: canReviewTurnChangesNow, cwd: model.latest(key)?.cwd) {
             case .review(let target):
                 #if os(iOS)
                 actions.pendingReviewFallback = nil
                 reviewRequest = ReviewRequest(scope: .branch, targetFile: target)
                 #else
-                file = FileRef(group: key.group, machineID: key.machineID, path: target ?? changed.path, cwd: session?.cwd)
+                file = FileRef(group: key.group, machineID: key.machineID, path: target ?? changed.path, cwd: model.latest(key)?.cwd)
                 #endif
             case .file(let path):
-                file = FileRef(group: key.group, machineID: key.machineID, path: path, cwd: session?.cwd)
+                file = FileRef(group: key.group, machineID: key.machineID, path: path, cwd: model.latest(key)?.cwd)
             case .none:
                 break
             }
@@ -2146,7 +2147,7 @@ struct ChatView: View {
     /// Where a work line's header is, by its top: the open header is taller than the folded one, and held by its
     /// middle it pushed what is above it 10 pt up. The content is upside down: the top on screen is its far edge there.
     nonisolated fileprivate static func headSpot(_ g: GeometryProxy) -> ChatPin.Spot {
-        ChatPin.Spot(y: g.frame(in: .global).minY, content: g.frame(in: .named(ChatPin.space)).maxY)
+        ChatPin.Spot(y: g.frame(in: .named(MessageMenu.area)).minY.rounded(), content: g.frame(in: .named(ChatPin.space)).maxY)
     }
 
     /// Whether the conversation on screen is a Persona Assistant conversation, whichever page opened it. The page's
@@ -3902,13 +3903,14 @@ struct ChatView: View {
             footerRoom.chrome = style == .dev && !sideBars ? chrome : nil
             pin.riseTop = scratch.listFrame.minY + h + Theme.Space.l // `riseTop`, with the header's new height
         }
-        .onChange(of: session?.awaitingFirstMessage == true ? session?.paneID : nil, initial: true) { _, pane in
-            if let pane { codexWaitingPane = pane; codexWaitingID = key.sessionID }
-        }
-        .onChange(of: codexThread) { _, next in
-            guard let next else { return }
-            codexWaitingPane = nil
-            switchTo(next)
+        .background {
+            ChatCodexFollowDriver(
+                key: key,
+                awaitingPane: session?.awaitingFirstMessage == true ? session?.paneID : nil,
+                model: model
+            ) { next in
+                switchTo(next)
+            }
         }
         .environment(\.chatLayout, layout)
         .modifier(ReplyUsageLoader(
@@ -3952,12 +3954,23 @@ struct ChatView: View {
         return layout
     }
 
+    /// Resolves the list's live window frame on demand (only when an edge-scrub touch begins/moves) from the attached
+    /// `UIScrollView`, avoiding per-frame `.frame(in: .global)` geometry updates during horizontal shell/drawer slides.
+    private func listWindowFrame() -> CGRect {
+        if let list = pin.list, list.window != nil {
+            var f = list.convert(list.bounds, to: nil)
+            if scratch.listFrame.height > 0 { f.size.height = min(f.height, scratch.listFrame.height) }
+            return f
+        }
+        return scratch.listFrame
+    }
+
     /// Where a finger held still opens the right-edge navigator (window coordinates): the band along the list's right
     /// edge, below the top bar floating over it.
     private var scrubBand: () -> CGRect {
         let room = headerRoom
-        return { [scratch] in
-            let f = scratch.listFrame
+        return {
+            let f = listWindowFrame()
             return CGRect(x: f.maxX - Theme.Size.edgeBand, y: f.minY + room, width: Theme.Size.edgeBand, height: max(0, f.height - room))
         }
     }
@@ -3966,7 +3979,8 @@ struct ChatView: View {
     /// The right-edge navigator's finger (`EdgeScrubGesture`): opens on the messages the user typed, picks as it moves,
     /// goes to the picked one as it lets go, if it moved to one (#2615).
     private func scrubbed(_ p: CGPoint, _ phase: UIGestureRecognizer.State) {
-        let y = p.y - scratch.listFrame.minY
+        let windowFrame = listWindowFrame()
+        let y = p.y - windowFrame.minY
         switch phase {
         case .began:
             let opened = withAnimation(Theme.Motion.state) {
@@ -5530,20 +5544,25 @@ struct ChatView: View {
             }
         }
         // The part over the footer: what the page shows of the list, as the follow, the landings and the navigator take it.
+        // Measured in `MessageMenu.area` (local to this chat page) and quantized to whole points so horizontal shell/drawer
+        // slides never fire `onGeometryChange` (#48751).
         .onGeometryChange(for: ListFrame.self, of: { g in
             #if DEBUG || PERF_SIGNPOST
             ChatBaseline.count("transcriptMeasurement")
             #endif
-            let whole = g.frame(in: .global)
-            var f = whole
-            f.size.height = max(0, f.height - under)
-            return ListFrame(shown: f, edge: whole.maxY)
+            let raw = g.frame(in: .named(MessageMenu.area))
+            let minY = raw.minY.rounded()
+            let edge = raw.maxY.rounded()
+            let shownHeight = max(0, (edge - minY) - under).rounded()
+            let f = CGRect(x: raw.minX.rounded(), y: minY, width: raw.width.rounded(), height: shownHeight)
+            return ListFrame(shown: f, edge: edge)
         }) { frame in
             let rect = frame.shown
             let old = scratch.listFrame, oldEdge = scratch.listEdge
             // SwiftUI may deliver this frame before the scene becomes active and keep it on activation.
             scratch.listFrame = rect
             scratch.listEdge = frame.edge
+            pin.listFrame = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: max(0, frame.edge - rect.minY))
             guard scratch.presentationActive else { return }
             pin.riseTop = riseTop
             // Drawn upside down from its bottom edge, the list moves everything on it when that edge moves: what sits
@@ -9259,7 +9278,6 @@ struct Composer: View, Equatable {
     @State private var activePromptDraft: SessionKey?
     @Environment(\.phoneChatComposer) private var phoneComposer
     #endif
-    @Environment(\.scenePhase) private var phase
     /// What the page hands in; the rest it reads from the model itself. The page re-evaluates on every hub push for its
     /// conversation, and the composer (a text field, its buttons, the mode chips) used to go with it.
     nonisolated static func == (a: Self, b: Self) -> Bool {
@@ -9979,12 +9997,6 @@ struct Composer: View, Equatable {
             #endif
             .readinessSheets($failureRoute)
             .modifier(MainReadinessRefresh(enabled: isMain))
-            // The Claude quota beside ultracode's switch (#1307): kept no older than two minutes while the chat offers the
-            // switch and is in front, so a menu opened after a long stay in the chat says where the quota is now.
-            .tabActiveTask(id: ultracodeOffered && phase == .active) {
-                guard ultracodeOffered, phase == .active else { return }
-                await UsageWindowsStore.shared.keepFresh(model)
-            }
     }
 
     /// This chat offers Claude Code's ultracode switch (#1307).
@@ -10449,13 +10461,17 @@ struct Composer: View, Equatable {
         // In parts: as one expression Swift 6.2 could not type-check it in time on the Mac (#2539).
         let top = AnyView(composerStack)
         .disabled(!allowsSend)
-        .tabActiveTask(id: ExtensionTextSource(group: key.group, features: model.features(key.group),
-                                               hub: model.api(key.group)?.config.url.absoluteString, active: phase == .active)) {
-            guard phase == .active else { return }
-            await declarations.refreshWhileActive(api: model.api(key.group))
+        // Scene-phase-gated polling and voice support live in an isolated background child so pulling down
+        // Notification Center / Control Center or backgrounding never redraws the entire `Composer` (#48751).
+        .background {
+            ComposerScenePhaseDriver(
+                key: key,
+                declarations: declarations,
+                ultracodeOffered: ultracodeOffered,
+                voiceOffered: { voiceEntry != nil },
+                startVoice: { startVoice(inApp: true) }
+            )
         }
-        // Voice (docs/assistant/voice.md 6.1): asks the hub about it, says why there is none, and the DEBUG switches (6.8).
-        .background { model.voice?.composerSupport(key: key, active: phase == .active, offered: { voiceEntry != nil }, start: { startVoice(inApp: true) }) }
         #if DEBUG
         .task { // `-showSampleQuotes YES`: a page's text and another session quoted over the box (#986, screenshots)
             guard UserDefaults.standard.bool(forKey: "showSampleQuotes") else { return }
@@ -13290,9 +13306,6 @@ final class ChatScratch {
         return built.blocks
     }
 
-    /// The chat's latest transcript plan or the older node's checklist marker, by store version.
-    var planSource: (key: SessionKey, version: Int, source: ChatPlan.Latest)?
-    var sessionPlan: (checklist: SessionChecklist?, plan: ChatPlan?)?
     var planRowIDs: [String: String] = [:]
     /// Rows on screen (for remembering where you left off), written by the list as it scrolls.
     var visibleLines: [String] = [] { didSet { reading.updateVisible(readingLines) } }
@@ -13429,12 +13442,12 @@ final class ChatScratch {
 }
 
 extension View {
-    /// DEBUG, with -showFoldProbe or -probes: records the line's top on screen (fold probe, `probe.chat-rows`).
+    /// DEBUG, with -showFoldProbe or -probes: records the line's top in `MessageMenu.area` (fold probe, `probe.chat-rows`).
     /// Otherwise nothing.
     @ViewBuilder func debugLineY(_ id: String, _ scratch: ChatScratch) -> some View {
         #if DEBUG
         if ChatView.foldProbe || ScreenProbe.enabled {
-            onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }) { scratch.lineY[id] = $0 }
+            onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(MessageMenu.area)).minY.rounded() }) { scratch.lineY[id] = $0 }
         } else {
             self
         }
@@ -13445,13 +13458,13 @@ extension View {
 }
 
 extension View {
-    /// Reports where this line is on screen while the chat lands on it (`ChatView.landEntry`). On every line, to say nothing on
+    /// Reports where this line is in `MessageMenu.area` while the chat lands on it (`ChatView.landEntry`). On every line, to say nothing on
     /// the others: put on and taken off, it would make the line anew.
     func landingFrame(_ on: Bool, _ scratch: ChatScratch) -> some View {
         onGeometryChange(for: ClosedRange<CGFloat>?.self, of: { geometry in
             guard on else { return nil }
-            let frame = geometry.frame(in: .global)
-            return frame.minY...frame.maxY
+            let frame = geometry.frame(in: .named(MessageMenu.area))
+            return frame.minY.rounded()...frame.maxY.rounded()
         }) { if let span = $0 { scratch.landingSpan = span } }
     }
 }
@@ -13548,6 +13561,127 @@ private struct DismissReader: UIViewRepresentable {
 
     func updateUIView(_ view: UIView, context: Context) { holder.action = dismiss }
     static func dismantleUIView(_ view: UIView, coordinator: () -> Void) { coordinator() }
+}
+
+/// Isolates `@Environment(\.scenePhase)` observation from `Composer.body` so scene-phase transitions (Notification
+/// Center, Control Center, backgrounding) never redraw the entire composer tree (P5, #48751).
+private struct ComposerScenePhaseDriver: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var phase
+    let key: SessionKey
+    let declarations: ExtensionTextContributions
+    let ultracodeOffered: Bool
+    let voiceOffered: () -> Bool
+    let startVoice: () -> Void
+
+    var body: some View {
+        let isActive = phase == .active
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            // The Claude quota beside ultracode's switch (#1307): kept no older than two minutes while the chat offers the
+            // switch and is in front, so a menu opened after a long stay in the chat says where the quota is now.
+            .tabActiveTask(id: ultracodeOffered && isActive) {
+                guard ultracodeOffered, isActive else { return }
+                await UsageWindowsStore.shared.keepFresh(model)
+            }
+            .tabActiveTask(id: ExtensionTextSource(
+                group: key.group,
+                features: model.features(key.group),
+                hub: model.api(key.group)?.config.url.absoluteString,
+                active: isActive
+            )) {
+                guard isActive else { return }
+                await declarations.refreshWhileActive(api: model.api(key.group))
+            }
+            // Voice (docs/assistant/voice.md 6.1): asks the hub about it, says why there is none, and the DEBUG switches (6.8).
+            .background {
+                model.voice?.composerSupport(
+                    key: key,
+                    active: isActive,
+                    offered: voiceOffered,
+                    start: startVoice
+                )
+            }
+    }
+}
+
+/// Isolated background driver that syncs `session?.checklist` into `ChatStore.latestPlan` only for older-node
+/// `.session` plan sources, so `ChatView.body` never re-maps checklist items during streaming/scroll redraws (#48751).
+private struct ChatSessionPlanDriver: View {
+    let model: AppModel
+    let key: SessionKey
+    let store: ChatStore
+
+    private struct SyncKey: Equatable {
+        var storeID: ObjectIdentifier
+        var checklist: SessionChecklist?
+    }
+
+    var body: some View {
+        if case .session = store.latestPlanSource {
+            let checklist = model.session(key)?.checklist
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onChange(of: SyncKey(storeID: ObjectIdentifier(store), checklist: checklist), initial: true) { _, next in
+                    store.syncSessionChecklist(next.checklist)
+                }
+        }
+    }
+}
+
+/// Isolated background driver that observes `ChatStore.workflowFoldIndex` and fetches folded workflow calls without
+/// making `ChatView.body` scan `store.items` or subscribe to workflow fold updates (P4/P5, #48751).
+private struct ChatWorkflowFoldsDriver: View {
+    let store: ChatStore
+    let key: SessionKey
+    let runs: [WorkflowRun]
+    let model: AppModel
+
+    var body: some View {
+        let folds = store.workflowFoldIndex.foldsHoldingCalls(runs: runs)
+        Color.clear
+            .task(id: folds.map(\.id)) {
+                await WorkflowCallCard.fetchFolds(folds) { [model, key] f in
+                    try? await model.unfold(key, f)
+                    // Came: it gave its place to its work. Still there: it failed, or there was no hub to ask.
+                    return !model.chat(key).items.contains { $0.id == f.id }
+                }
+            }
+    }
+}
+
+/// Isolated background driver that tracks the replacement Codex live thread via `AppModel.codexThread(replacing:paneID:)`
+/// so `ChatView.body` never reads `model.sessionsByMachine` directly (P5, #48751).
+private struct ChatCodexFollowDriver: View {
+    let key: SessionKey
+    let awaitingPane: String?
+    let model: AppModel
+    let onFollow: (SessionKey) -> Void
+
+    /// The pane of a Codex opened with no first message (`Session.awaitingFirstMessage`): once its first message goes in,
+    /// from here or its terminal, its row goes and the thread's comes in that pane, and the page follows it there.
+    @State private var codexWaitingPane: String?
+    /// The waiting row the pane was noted for: the page follows only while it still shows that row.
+    @State private var codexWaitingID: String?
+
+    private var codexThread: SessionKey? {
+        guard let pane = codexWaitingPane, codexWaitingID == key.sessionID else { return nil }
+        return model.codexThread(replacing: key, paneID: pane)
+    }
+
+    var body: some View {
+        Color.clear
+            .onChange(of: awaitingPane, initial: true) { _, pane in
+                if let pane { codexWaitingPane = pane; codexWaitingID = key.sessionID }
+            }
+            .onChange(of: codexThread) { _, next in
+                guard let next else { return }
+                codexWaitingPane = nil
+                onFollow(next)
+            }
+    }
 }
 
 /// The identifier of a chat's leading button while it opens the sidebar (#8603): not the symbol's, so a test tells it

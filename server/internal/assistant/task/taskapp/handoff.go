@@ -14,13 +14,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxfollow"
-	"github.com/nwverse/persona/server/internal/assistant/inboxfollow/inboxfollowadapt"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/task/links"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	wire "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/domainkit/instant"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -648,25 +646,6 @@ func TaskStillMatchesProgress(
 	return !observed && (waitOn == wire.WaitExternal || waitOn == wire.WaitDependency)
 }
 
-// KeepUndeliveredNotes removes delivered non-deferred notes in order from pending while preserving all
-// deferred notes, concurrent duplicate arrivals, and queues head-trimmed under capacity.
-func KeepUndeliveredNotes[T comparable](pending, delivered []T, isDeferred func(T) bool) []T {
-	kept := pending[:0]
-	next := 0
-	for _, n := range pending {
-		if isDeferred(n) {
-			kept = append(kept, n)
-			continue
-		}
-		if idx := slices.Index(delivered[next:], n); idx >= 0 {
-			next += idx + 1
-			continue
-		}
-		kept = append(kept, n)
-	}
-	return kept
-}
-
 func runtimeStamp(t time.Time) string {
 	if t.IsZero() {
 		return "0"
@@ -998,24 +977,6 @@ func BuildInboxBacklinks[T any](ids []string, todos []T, fields func(T) (todoID,
 		}
 	}
 	return out
-}
-
-// HandoffTaskFollowPlan resolves the display labels and 72h follow plan for a confirmed task handoff,
-// preserving existing who/next when the item already follows todoID.
-func HandoffTaskFollowPlan(
-	todoID, taskTitle string,
-	sameExisting bool,
-	existingWho, existingNext string,
-	now time.Time,
-) (inboxfollowadapt.Record, error) {
-	who, next := taskTitle, ""
-	if sameExisting {
-		if who == "" {
-			who = existingWho
-		}
-		next = existingNext
-	}
-	return inboxfollowadapt.TaskFollowPlan(wire.TaskID(todoID), who, next, instant.At(now))
 }
 
 // HandoffRecoverableNotTaken reports whether a failed handoff send definitely did not deliver and can safely retry.

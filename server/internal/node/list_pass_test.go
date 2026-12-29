@@ -66,11 +66,9 @@ func TestSessionListPassMatchesPerRowLookups(t *testing.T) {
 			writeDrift(t, home, health, identity.HealthDir(home), identity.HealthDir(home))
 			writeDrift(t, home, live, work, work)
 			writeRollout(t, home, thread, work, time.Now(), time.Now(), event("task_started"), event("task_complete"))
-			n.mu.Lock()
-			seedLiveAgentLocked(n, live, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: work})
-			seedLiveAgentLocked(n, working, host.Agent{Agent: "claude", AgentStatus: proto.StatusWorking, Cwd: work})
-			seedLiveAgentLocked(n, childless, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: assistant})
-			n.mu.Unlock()
+			seedLiveAgent(n, live, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: work})
+			seedLiveAgent(n, working, host.Agent{Agent: "claude", AgentStatus: proto.StatusWorking, Cwd: work})
+			seedLiveAgent(n, childless, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: assistant})
 
 			list := func(pass *codexListPass) string {
 				t.Helper()

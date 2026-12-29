@@ -24,7 +24,7 @@ func TestOfflineCodexAssistantRejectsUnprovenOwnership(t *testing.T) {
 	}{
 		{name: "bare rollout", alter: func(_ *testing.T, n *Node, _ string) { n.state.delete(id) }},
 		{name: "stored pane", alter: func(_ *testing.T, n *Node, _ string) { n.state.setPane(id, "pane") }},
-		{name: "live agent", alter: func(_ *testing.T, n *Node, _ string) { seedLiveAgentLocked(n, id, host.Agent{PaneID: "pane"}) }},
+		{name: "live agent", alter: func(_ *testing.T, n *Node, _ string) { seedLiveAgent(n, id, host.Agent{PaneID: "pane"}) }},
 		{name: "live rollout", alter: func(_ *testing.T, n *Node, path string) {
 			n.codices.liveRollouts = map[string]string{id: path}
 		}},

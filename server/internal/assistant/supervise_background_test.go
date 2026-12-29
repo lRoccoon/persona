@@ -10,9 +10,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"slices"
 	"strings"
 	"sync"
@@ -43,31 +45,79 @@ func independentFixture(t *testing.T) (*Service, *fakeHub) {
 	return s, f
 }
 
-func TestIndependentSupervisorFailedStartAndRetry(t *testing.T) {
+func independentDelivery(t *testing.T, s *Service, f *fakeHub, task Todo, kind string) Settings {
+	t.Helper()
 	ctx := t.Context()
-	s, f := independentFixture(t)
-	task, _ := remedyingTask(t, s, f, errors.New("temporary startup error"))
-	waitFor(t, "background failure notification", func() bool { return len(supervisionTo(f, s.settings(ctx).BackgroundSupervisor, sigFailed)) == 1 })
+	waitFor(t, "independent delivery", func() bool { return len(supervisionTo(f, s.settings(ctx).BackgroundSupervisor, kind)) == 1 })
 	cfg := s.settings(ctx)
 	bg := cfg.BackgroundSupervisor
-	failSupervisionIf(t, len(f.noticesTo(cfg.Main)) != 0 || !s.legacyBackgroundNotice(ctx, bg, task.ID), "Main took over or no per-task receipt")
-	for _, a := range append(conversationStarts(f), assistantSendsTo(f, bg)...) {
-		failSupervisionIf(t, a["launcher"] != "agy" || a["model"] != "review-high" || a["effort"] != "high", "wrong reviewer %v/%v/%v", a["launcher"], a["model"], a["effort"])
+	sends := append(conversationStarts(f), assistantSendsTo(f, bg)...)
+	failSupervisionIf(t, len(sends) != 2 || bg == cfg.Main || len(f.noticesTo(cfg.Main)) != 0, "unexpected sends: %d to background, %d to Main", len(sends), len(f.noticesTo(cfg.Main)))
+	for _, a := range sends {
+		failSupervisionIf(t, a["launcher"] != "agy" || a["model"] != "review-high" || a["effort"] != "high", "review launch = %v/%v/%v", a["launcher"], a["model"], a["effort"])
 	}
-	args := map[string]any{"todo_id": task.ID, "reason": "upstream recovered", "launcher": "other"}
-	_, err := runJSON(t, s, bg, "task_retry", args)
-	failSupervisionIf(t, err == nil, "the reviewer changed a launcher")
-	delete(args, "launcher")
-	args["model"] = "other-model"
-	_, err = runJSON(t, s, bg, "task_retry", args)
-	failSupervisionIf(t, err == nil, "the reviewer changed a model")
-	delete(args, "model")
+	failSupervisionIf(t, !strings.Contains(f.noticesTo(bg)[0], task.ID) || !s.legacyBackgroundNotice(ctx, bg, task.ID), "missing task or delivery grant")
+	return cfg
+}
+
+func TestIndependentSupervisorFailedStartAndRetry(t *testing.T) {
+	s, f := independentFixture(t)
+	task, _ := remedyingTask(t, s, f, &rpc.Error{Code: proto.CodeAgyCompanionOffline, Message: "service unavailable", Data: json.RawMessage(`{"delivered":"none"}`)})
+	cfg := independentDelivery(t, s, f, task, sigFailed)
+	bg := cfg.BackgroundSupervisor
+	failSupervisionIf(t, !s.independentRetry(t.Context(), bg, task), "no authority after direct delivery")
+	args := map[string]any{"todo_id": task.ID, "reason": "service recovered"}
+	for _, field := range []string{"launcher", "model"} {
+		args[field] = "other"
+		_, err := runJSON(t, s, bg, "task_retry", args)
+		failSupervisionIf(t, err == nil, "the reviewer changed a %s", field)
+		delete(args, field)
+	}
+	// Recheck the same failure after a queue move. A route alone, or an older delivery, cannot authorize a retry.
+	b := &s.supervise
+	b.mu.Lock()
+	msg := relayMsg{OnceID: b.holds[bg].RelayID}
+	b.retryReceipts = supervisequeue.RetryReceipts{}
+	b.mu.Unlock()
+	moved := []superviseSignal{{Kind: sigFailed, Todo: task.ID, To: bg, Recipient: cfg.Main, At: task.DoneAt.Add(-time.Second)}}
+	s.noteToldSignals(t.Context(), bg, msg, moved)
+	failSupervisionIf(t, s.independentRetry(t.Context(), bg, task), "stale delivery authorized a new failure")
+	moved[0].At = *task.DoneAt
+	s.noteToldSignals(t.Context(), bg, msg, moved)
 	f.setFailStart(nil)
-	_, err = runJSON(t, s, bg, "task_retry", args)
+	_, err := runJSON(t, s, bg, "task_retry", args)
 	requireSupervisionOK(t, err)
 	waitFor(t, "retried worker", func() bool { return len(todoNow(s, task.ID).Agents) == 1 && !s.tasks.starts.TaskStartOnWay(task.ID) })
 	_, err = runJSON(t, s, bg, "task_retry", args)
 	failSupervisionIf(t, err == nil || len(f.noticesTo(cfg.Main)) != 0 || len(f.noticesTo(bg)) != 1, "duplicate retry or Main wake")
+}
+
+func TestIndependentKeptTerminalWaitsForOwner(t *testing.T) {
+	for _, code := range []string{proto.CodeShellWaiting, proto.CodeAgentStartStalled} {
+		t.Run(code, func(t *testing.T) {
+			ctx := t.Context()
+			s, f := independentFixture(t)
+			task, p := remedyingTask(t, s, f, keptRefusal(code))
+			bg := independentDelivery(t, s, f, task, sigFailed).BackgroundSupervisor
+			s.remedyTurnEnded(ctx, bg)
+			failSupervisionIf(t, todoNow(s, task.ID).DoneAt != nil || remedyState(t, s, p.ID).State != remedying || len(f.noticesTo("conv1")) != 0, "the reviewer ended the start or woke Main")
+			failSupervisionIf(t, !slices.Contains(remedyHistory(t, s, task.ID), feedNotice), "missing terminal instructions")
+			for _, tool := range []string{"task_retry", "task_start_keys", "task_start_screen"} {
+				_, err := runJSON(t, s, bg, tool, map[string]any{"todo_id": task.ID, "reason": "retry", "keys": []string{"enter"}})
+				failSupervisionIf(t, err == nil, "reviewer used %s", tool)
+			}
+			// The owner request must not race an already claimed retry.
+			claim, claimed := s.tasks.starts.Claim(task.ID)
+			_, busy := s.retryTaskWith(ctx, task.ID, retryWith{by: "user"})
+			s.tasks.starts.Finish(claim, proto.Session{}, false)
+			failSupervisionIf(t, !claimed || busy == nil || len(f.started()) != 1, "a competing start was admitted")
+			f.setFailStart(nil)
+			_, err := s.retryTaskWith(ctx, task.ID, retryWith{by: "user"})
+			requireSupervisionOK(t, err)
+			waitFor(t, "owner resumed the same task", func() bool { return len(todoNow(s, task.ID).Agents) == 1 && !s.tasks.starts.TaskStartOnWay(task.ID) })
+			failSupervisionIf(t, len(f.started()) != 2 || f.started()[1]["in_pane"] != "w1:p2" || remedyState(t, s, p.ID).By != "user", "owner did not resume in the same terminal")
+		})
+	}
 }
 
 func TestIndependentSupervisorDispatchAndReview(t *testing.T) {
@@ -76,20 +126,8 @@ func TestIndependentSupervisorDispatchAndReview(t *testing.T) {
 	task := dispatchReviewTask(t, s, f)
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "Completed the repair and verified the tests.", 0)
-	waitFor(t, "independent supervisor to receive the review", func() bool {
-		bg := s.settings(ctx).BackgroundSupervisor
-		return bg != "" && len(f.noticesTo(bg)) > 0
-	})
-	cfg := s.settings(ctx)
+	cfg := independentDelivery(t, s, f, task, sigReview)
 	bg := cfg.BackgroundSupervisor
-	sends := append(conversationStarts(f), assistantSendsTo(f, bg)...)
-	failSupervisionIf(t, len(sends) != 2 || bg == cfg.Main || len(f.noticesTo(cfg.Main)) != 0, "unexpected sends: %d to background, %d to Main", len(sends), len(f.noticesTo(cfg.Main)))
-	for _, a := range sends {
-		failSupervisionIf(t, a["launcher"] != "agy" || a["model"] != "review-high" || a["effort"] != "high", "review launch = %v/%v/%v", a["launcher"], a["model"], a["effort"])
-		t.Logf("independent reviewer received %v / %v / %v", a["launcher"], a["model"], a["effort"])
-	}
-	failSupervisionIf(t, !strings.Contains(f.noticesTo(bg)[0], task.ID), "review missed the task")
-	failSupervisionIf(t, !s.legacyBackgroundNotice(ctx, bg, task.ID), "no grant after delivery")
 	for _, kind := range []string{sigFailed, sigEscalated, sigAsk, sigDecisionReply, sigStuckEscalated} {
 		failSupervisionIf(t, s.digestTarget(ctx, cfg, superviseSignal{Todo: task.ID, Kind: kind}) != cfg.Main, "stole %s", kind)
 	}

@@ -346,7 +346,7 @@ func (e *Engine) ApplyExtension(kind, id string, u Update, w ExtensionWrite) (Ex
 			return ExtensionResult{ID: out, Before: before, Ignored: ignored}, err
 		}
 	} else if kind == KindPerson {
-		if err := e.writePersonSummary(out); err != nil {
+		if err := e.savePersonSummary(out, false); err != nil {
 			return ExtensionResult{ID: out, Before: before, Ignored: ignored}, err
 		}
 	}

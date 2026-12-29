@@ -374,7 +374,7 @@ func TestRestoreModelLeavesSpare(t *testing.T) {
 func TestRestoreModelRefusesTerminal(t *testing.T) {
 	e := newRestoreEnv(t, rsUser, rsRefusal, rsNotFound)
 	e.n.mu.Lock()
-	seedLiveAgentLocked(e.n, rsID, host.Agent{PaneID: "synthetic-pane"})
+	seedLiveAgent(e.n, rsID, host.Agent{PaneID: "synthetic-pane"})
 	e.n.mu.Unlock()
 	_, err := e.n.restoreModel(context.Background(), rsID)
 	if refusalCode(err) != modelswitch.RestoreUnsupported || !strings.Contains(err.Error(), "/model primary-model") {

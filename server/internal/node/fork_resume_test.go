@@ -29,9 +29,7 @@ func handTypedSession(t *testing.T, name string, screen string) (n *Node, f *fak
 	n.setPath(startID, path)
 	n.claudeV.set("2.1.320")
 	writeFile(t, filepath.Join(n.hooksPlugin("claude"), "hooks", "hooks.json"), `{"hooks":{}}`)
-	n.mu.Lock()
-	seedLiveAgentLocked(n, startID, host.Agent{Agent: "claude", AgentStatus: proto.StatusDone, PaneID: "w1:p1", Cwd: cwd})
-	n.mu.Unlock()
+	seedLiveAgent(n, startID, host.Agent{Agent: "claude", AgentStatus: proto.StatusDone, PaneID: "w1:p1", Cwd: cwd})
 	const url = "https://own.example.com"
 	shellLaunchersOf(t, proto.Launcher{Name: name, BaseURL: url})
 	knownProbes(t, name)

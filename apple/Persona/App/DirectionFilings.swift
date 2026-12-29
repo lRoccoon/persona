@@ -1,14 +1,14 @@
 import Foundation
 import Observation
 
-/// Move To… (#11516, docs/apple/sidebar.md "Pinned directions"): where the owner files a session (an assistant
-/// conversation or an Agent) under one of the current directions, or on its own. The hub decides and keeps every
+/// The sidebar displays existing session filings (#11516, docs/apple/sidebar.md "Filed sessions and All ›").
+/// The Move To… menu was retired in #44826. For a move request, the hub decides and stores each
 /// placement (`PUT /api/v1/assistant/sessions/{mid}/{sid}/direction`); this store only sends the owner's pick once,
 /// draws it at once where the session is drawn under a direction (the sidebar row's expansion, the page) while the
 /// answer is out, and then reads the tree (and the open pages) again. It also holds the tree's live filed sessions,
 /// apart from the tree (`takeFiled`), and what this run read of each direction (`kept`).
 ///
-/// - **Gate.** Offered only while the hub lists `direction_sessions` and the app holds the default manager's direction
+/// - **Gate.** Displaying filed sessions requires `direction_sessions` and the default manager's direction
 ///   tree (`AppModel.directionTree`, which another manager's page never holds). A manager that reconnected at an older
 ///   version answers the routes 404 or 405 without their codes: that hub's entries hide until its next hello
 ///   (`routesMissing`, per hub group).

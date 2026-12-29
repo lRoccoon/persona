@@ -237,7 +237,7 @@ func TestTerminalOutputFrameParity(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				engine := &localOutputTestHost{callbacks: make(chan func(host.Frame), 1)}
-				n := &Node{machineID: "canonical", panes: panes.PaneBookWithRows(map[string]host.Agent{outputTestSession: {PaneID: "w:p"}}, nil),
+				n := &Node{machineID: "canonical", panes: panes.SeededForTest(nil, map[string]host.Agent{outputTestSession: {PaneID: "w:p"}}, nil),
 					hosts: host.NewRegistry(engine), secrets: newSecretStage()}
 				const sensitive = "fictional-test-value"
 				n.handoffs().scrub.Add([]byte(sensitive))

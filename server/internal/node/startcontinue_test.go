@@ -120,7 +120,7 @@ func TestStartContinueAnswersInTheKeptTab(t *testing.T) {
 		t.Errorf("typed %q into the kept tab", got)
 	}
 	n.mu.Lock()
-	bound := n.panes.Session("w1:p2")
+	bound := n.panes.View().Session("w1:p2")
 	_, kept := n.keptStarts["w1:p2"]
 	n.mu.Unlock()
 	if bound != startID || kept {

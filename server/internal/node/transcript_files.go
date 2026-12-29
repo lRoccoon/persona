@@ -150,9 +150,7 @@ func (n *Node) resumePending(id string) bool {
 	share.mu.Lock()
 	resuming := share.resumes[id] > 0
 	share.mu.Unlock()
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return resuming || n.panes.Claimed(id)
+	return resuming || n.panes.View().Claimed(id)
 }
 
 // knownSession reports whether the node knows session id, including headless, live, registered, and Persona sessions.
@@ -401,9 +399,7 @@ func isClaudeTranscript(path, id string) bool {
 // rolloutAgent is the kind of a live agent whose conversation is a rollout (Codex, the compatible CLI), "" for any
 // other: such an agent never has a Claude transcript to look for.
 func (n *Node) rolloutAgent(id string) string {
-	n.mu.Lock()
-	a, ok := n.panes.AgentOK(id)
-	n.mu.Unlock()
+	a, ok := n.panes.View().AgentOK(id)
 	if ok && (a.Agent == "codex" || a.Agent == traexAgent) {
 		return a.Agent
 	}
@@ -512,12 +508,11 @@ func (n *Node) warmTranscripts(ctx context.Context) {
 		return
 	case <-time.After(5 * time.Second): // the first herdr snapshot is in
 	}
-	n.mu.Lock()
-	ids := make([]string, 0, n.panes.AgentCount())
-	for id := range n.panes.Agents() {
+	v := n.panes.View()
+	ids := make([]string, 0, v.AgentCount())
+	for id := range v.Agents() {
 		ids = append(ids, id)
 	}
-	n.mu.Unlock()
 	for _, id := range ids {
 		if ctx.Err() != nil {
 			return
@@ -560,7 +555,7 @@ func (n *Node) evictFiles() {
 	var idle []string
 	for id := range n.files {
 		_, watched := n.watches[id]
-		_, live := n.panes.AgentOK(id)
+		_, live := n.panes.View().AgentOK(id)
 		if p := n.processes.Session(id); !watched && !live && (p == nil || !p.alive()) {
 			idle = append(idle, id)
 		}

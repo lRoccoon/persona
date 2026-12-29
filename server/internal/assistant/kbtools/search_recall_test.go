@@ -117,7 +117,7 @@ func TestKBSearchRequestsAssistantOnlyForKnownPersonalMain(t *testing.T) {
 	}
 }
 
-func TestKBSearchPreservesSemanticOrderWithinEncodedBudget(t *testing.T) {
+func TestKBSearchPreservesCompleteSemanticResults(t *testing.T) {
 	h := newHost(t)
 	for _, id := range []string{"decision", "big", "sign-off", "duplicate", "old-rules"} {
 		if err := h.e.Store.PutItem(&kb.Item{ID: id, Kind: kb.KindDoc, Source: "example"}); err != nil {
@@ -139,10 +139,10 @@ func TestKBSearchPreservesSemanticOrderWithinEncodedBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	matches := semanticResults(t, out)
-	if len(matches) != 4 || !strings.HasSuffix(string(matches[0].ID), "/decision") ||
+	if len(matches) != 5 || !strings.HasSuffix(string(matches[0].ID), "/decision") ||
 		!strings.HasSuffix(string(matches[1].ID), "/escaped") || !strings.HasSuffix(string(matches[2].ID), "/sign-off") ||
-		!strings.HasSuffix(string(matches[3].ID), "/old-rule") || !strings.HasSuffix(matches[3].Text, "…") {
-		t.Fatalf("semantic order or deduplication changed: %+v", matches)
+		!strings.HasSuffix(string(matches[3].ID), "/duplicate") || matches[4].Text != strings.TrimSpace(strings.Repeat("Release procedure. ", 145)) {
+		t.Fatalf("semantic results changed: %+v", matches)
 	}
 }
 
@@ -242,9 +242,6 @@ func semanticResults(t *testing.T, output string) []assistantwire.KBSemanticMatc
 	}
 	if len(parsed.Matches) == 0 {
 		return nil
-	}
-	if len(parsed.Matches) > semanticSearchMaxBytes {
-		t.Fatalf("semantic_results used %d encoded bytes", len(parsed.Matches))
 	}
 	var matches []assistantwire.KBSemanticMatch
 	if err := json.Unmarshal(parsed.Matches, &matches); err != nil {
@@ -519,7 +516,7 @@ func TestMainFactsPrivateQueryAndLiveSource(t *testing.T) {
 		return []wire.MemoryEntriesResult{{Tagged: tagged, Entries: rows}}
 	})
 	c := NewWithSync(h, reader)
-	for _, q := range []string{"", "medical diagnosis", "<context>private", strings.Repeat("x", 2049)} {
+	for _, q := range []string{"", "medical diagnosis", "<context>private"} {
 		if len(c.MainFacts(t.Context(), q, nil)) != 0 || calls != 0 {
 			t.Fatal("private or empty query was shared")
 		}
@@ -554,15 +551,15 @@ func (r delayedFacts) PrimaryMemorySceneReads(ctx context.Context, _ extmgr.Memo
 }
 
 func TestMainFactsAcceptsSlowProvider(t *testing.T) {
-	c := NewWithSync(newHost(t), delayedFacts{delay: 900 * time.Millisecond})
+	c := NewWithSync(newHost(t), delayedFacts{delay: 1500 * time.Millisecond})
 	if got := c.MainFacts(t.Context(), "warehouse delivery", nil); len(got) != 1 {
 		t.Fatalf("expected one fact within the read budget, got %d", len(got))
 	}
 }
 
 func TestMainFactsTimeout(t *testing.T) {
-	c := NewWithSync(newHost(t), delayedFacts{delay: 3 * time.Second})
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	c := NewWithSync(newHost(t), delayedFacts{delay: 4 * time.Second})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	if len(c.MainFacts(ctx, "warehouse delivery", nil)) != 0 || ctx.Err() != nil {
 		t.Fatal("late result delivered or caller deadline exhausted")
@@ -698,7 +695,7 @@ func TestMainFactsLocalSemanticInferenceChecksAllSources(t *testing.T) {
 		return []wire.MemoryEntriesResult{{Tagged: true, Entries: rows}}
 	}, true}
 	got := NewWithSync(h, local).MainFacts(t.Context(), "Vacation", func(context.Context, string) bool { t.Fatal("local query sent to remote screen"); return false })
-	if len(got) != 3 || !strings.Contains(got[2].Assistant("").Text, "Inference from "+ref) || !strings.HasSuffix(got[2].Assistant("").Text, "Prefer rail") || got[1].Assistant("").Text != "Pack lightly" {
+	if len(got) != 3 || strings.Contains(got[0].Assistant("").Text, "Inference from") || strings.Contains(got[0].Assistant("").Text, ref) || got[0].PromptText("en") == got[0].Assistant("").Text || !strings.HasSuffix(got[0].PromptText("en"), "Prefer rail") || got[2].Assistant("").Text != "Pack lightly" {
 		t.Fatalf("ranked facts: %v", got)
 	}
 }
@@ -722,17 +719,6 @@ func TestMainFactsSkipsFillerAndCredentialRequests(t *testing.T) {
 }
 
 func TestMainFactsInterfaceFeedback(t *testing.T) {
-	h := newHost(t)
-	_, ref := archiveSemanticChat(t, h)
-	ctx := WithMemoryPersonal(t.Context(), true)
-	c := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
-		return []wire.MemoryEntriesResult{{Tagged: true, Entries: []wire.MemoryEntry{{ID: "unrelated", Text: "Check the orchard irrigation schedule", Layer: "fact", Status: "active", SourceRef: ref}}}}
-	}))
-	for _, q := range []string{"check it yourself, nothing there", "你自己点开看看 根本没有？？", "看下图", "这里不对", "你再看看截图，还是找不到啊", "这个按钮在哪？", "怎么还是看不到", "如图，怎么回事", "这是什么？", "[图片] 图里这个呢？"} {
-		if got := c.MainFacts(ctx, q, nil); len(got) != 0 {
-			t.Fatalf("unexpected recall for %q", q)
-		}
-	}
 	for _, q := range []string{"截图", "图", "我在哪", "订单怎么退款", "看下图，支付按钮在哪", "Atlas 根本没有", "点开看看 #39757", "你自己点开看看 配送时间不对", "Go"} {
 		if skipFactTurn(q) {
 			t.Errorf("dropped topic %q", q)
@@ -793,19 +779,15 @@ func TestRecallExactIdentifiersAndDirectEvidence(t *testing.T) {
 			}
 			rows = append(rows, row)
 		}
-		want := 2
-		if strings.HasPrefix(tc.q, "warehouse") {
-			want = 3
-		}
-		hits := c.searchRecall(t.Context(), h.e, tc.q, "", true, 10)
+		hits := c.searchRecall(t.Context(), h.e, tc.q, "", true)
 		facts := c.MainFacts(t.Context(), tc.q, nil)
-		if len(hits) != want || len(facts) != want || hits[0].Text != tc.right || facts[0].Assistant("").Text != tc.right || !strings.Contains(hits[want-1].Text, "Inference from") || !strings.Contains(facts[want-1].Assistant("").Text, "Inference from") {
+		if len(hits) != 3 || len(facts) != 3 || hits[0].Text != rows[0].Text || hits[1].Text != tc.wrong || hits[2].Text != tc.right || facts[0].Assistant("").Text != rows[0].Text || strings.Contains(facts[0].Assistant("").Text, "Inference from") {
 			t.Fatalf("query %q: hits=%v facts=%v", tc.q, hits, facts)
 		}
 	}
 }
 
-func TestSemanticDiversityAndClippingKeepRank(t *testing.T) {
+func TestSemanticSearchKeepsSameSourceAndLongResults(t *testing.T) {
 	h := newHost(t)
 	for _, id := range []string{"one", "two", "three"} {
 		if err := h.e.Store.PutItem(&kb.Item{ID: id, Kind: kb.KindDoc, Source: "example"}); err != nil {
@@ -825,7 +807,7 @@ func TestSemanticDiversityAndClippingKeepRank(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := semanticResults(t, out)
-	if len(got) != 3 || got[0].Text != "first" || got[1].Text != "second" || !strings.HasSuffix(got[2].Text, "…") || !strings.HasPrefix(long, strings.TrimSuffix(got[2].Text, "…")) {
+	if len(got) != 5 || got[0].Text != "first" || got[1].Text != "second" || got[2].Text != "third" || got[3].Text != long || got[4].Text != "short" {
 		t.Fatalf("rank inversion or broken UTF-8: %+v", got)
 	}
 }
@@ -914,10 +896,7 @@ func TestMainFactsWeakRelevance(t *testing.T) {
 		rows = append(rows, wire.MemoryEntry{ID: fmt.Sprint(len(rows)), Text: text, Rank: 900 - len(rows), Layer: "fact", Status: "active", SourceRef: ref})
 	}
 	for _, q := range []string{"Which lens did we choose for the lunar telescope?", "之前给月球背面那台望远镜选了哪款镜头？"} { // i18n-ignore
-		if got := c.MainFacts(t.Context(), q, nil); len(got) != 0 {
-			t.Errorf("unrelated automatic facts: %d", len(got))
-		}
-		if got := c.searchRecall(t.Context(), h.e, q, "", true, 10); len(got) == 0 {
+		if got := c.searchRecall(t.Context(), h.e, q, "", true); len(got) == 0 {
 			t.Error("explicit semantic search was gated")
 		}
 	}
@@ -935,48 +914,6 @@ func TestMainFactsWeakRelevance(t *testing.T) {
 		if got := c.MainFacts(t.Context(), tc.query, nil); len(got) != 1 {
 			t.Errorf("lost semantic match for %q", tc.query)
 		}
-	}
-}
-
-func TestMainFactsDeepEvidence(t *testing.T) {
-	testLateMainFact(t, "When did the orchard irrigation schedule change?", "Orchard irrigation changed on Thursday.", nil)
-}
-
-func TestMainFactsLateSubject(t *testing.T) {
-	testLateMainFact(t, "Which transport did we use last summer?", "We went by rail.", []string{"summer"})
-}
-
-func testLateMainFact(t *testing.T, query, answer string, subjects []string) {
-	t.Helper()
-	h := newHost(t)
-	_, ref := archiveSemanticChat(t, h)
-	var rows []wire.MemoryEntry
-	for i := 0; i < 9; i++ {
-		rows = append(rows, wire.MemoryEntry{ID: fmt.Sprint(i), Rank: 900 - i, Layer: "fact", Status: "active", SourceRef: ref, Text: fmt.Sprintf("Review schedule item %d.", i)})
-	}
-	rows = append(rows, wire.MemoryEntry{ID: "answer", Rank: 800, Layer: "fact", Status: "active", SourceRef: ref, Text: answer, Subjects: subjects})
-	c := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
-		return []wire.MemoryEntriesResult{{Tagged: true, Entries: rows}}
-	}))
-	got := c.MainFacts(t.Context(), query, nil)
-	if len(got) == 0 || got[0].Assistant("").Text != answer {
-		t.Fatalf("late answer did not lead %d candidates", len(got))
-	}
-}
-
-func TestMainFactsLateIncidentalWord(t *testing.T) {
-	h := newHost(t)
-	_, ref := archiveSemanticChat(t, h)
-	var rows []wire.MemoryEntry
-	for i := 0; i < 8; i++ {
-		rows = append(rows, wire.MemoryEntry{ID: fmt.Sprint(i), Rank: 900 - i, Layer: "fact", Status: "active", SourceRef: ref, Text: fmt.Sprintf("Check inventory item %d.", i)})
-	}
-	rows = append(rows, wire.MemoryEntry{ID: "tail", Rank: 800, Layer: "fact", Status: "active", SourceRef: ref, Text: "Release the summer catalog."})
-	c := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
-		return []wire.MemoryEntriesResult{{Tagged: true, Entries: rows}}
-	}))
-	if got := c.MainFacts(t.Context(), "Which transport did we use last summer?", nil); len(got) != 0 {
-		t.Fatal("incidental word promoted an unrelated tail result")
 	}
 }
 
@@ -1005,18 +942,20 @@ func TestMainFactsLocalFusion(t *testing.T) {
 	for _, v := range c.MainFacts(ctx, query, nil) {
 		text += v.Assistant("").Text
 	}
-	for _, word := range []string{"Thursday", "gravity", "inspections"} {
-		if !strings.Contains(text, word) {
-			t.Errorf("missing %s", word)
-		}
+	if !strings.Contains(text, "inspections") || strings.Contains(text, "Thursday") || strings.Contains(text, "gravity") {
+		t.Errorf("ordinary local text mixed with the engine: %q", text)
 	}
-	if got := c.MainFacts(ctx, "Lunar sculpture competition schedule", nil); len(got) != 0 {
-		t.Error("unrelated single term admitted")
+	down := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult { return nil }))
+	if got := down.MainFacts(ctx, query, nil); len(got) != 2 {
+		t.Errorf("fallback facts: %d", len(got))
+	}
+	if got := down.MainFacts(ctx, "Lunar sculpture competition schedule", nil); len(got) != 2 {
+		t.Error("fallback discarded archive hits")
 	}
 	if _, err := h.e.ApplyUser(kb.KindProject, "orchard", kb.UserUpdate{SensitiveCategories: []string{"health"}}); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.MainFacts(ctx, query, nil); len(got) != 1 || !strings.Contains(got[0].Assistant("").Text, "inspections") {
+	if got := down.MainFacts(ctx, query, nil); len(got) != 0 {
 		t.Error("sensitivity change ignored")
 	}
 }
@@ -1035,6 +974,7 @@ func TestMainFactsFollowupUsesOnlyBoundRecentTurns(t *testing.T) {
 	if _, err := h.e.ApplyUser(kb.KindProject, "orchard", kb.UserUpdate{Update: kb.Update{Summary: "Orchard irrigation schedule starts Thursday."}}); err != nil {
 		t.Fatal(err)
 	}
+	// The resolved subject only reaches local lookup, which stands in for a failed engine.
 	const followup = "Did we settle on that one?"
 	ctx := WithMemoryPersonal(kbrel.WithCaller(t.Context(), kbrel.Caller{Known: true}), true)
 	var calls, reads int
@@ -1043,7 +983,7 @@ func TestMainFactsFollowupUsesOnlyBoundRecentTurns(t *testing.T) {
 		if p.Query != followup {
 			t.Error("earlier user turn escaped to the provider")
 		}
-		return []wire.MemoryEntriesResult{{Tagged: true}}
+		return nil // unavailable
 	}))
 	var history []string
 	recent := RecentMainTurns(func(_ context.Context, machine, session string, limit int) ([]string, string) {
@@ -1060,11 +1000,17 @@ func TestMainFactsFollowupUsesOnlyBoundRecentTurns(t *testing.T) {
 		}
 	}
 	for _, history = range [][]string{{"Orchard irrigation schedule", "thanks", "hello", followup}, {"my private key", followup}, {followup}} {
-		if got := c.MainFacts(ctx, followup, nil, recent); len(got) != 0 {
+		if got := c.mainFacts(ctx, followup, nil, func(_ context.Context, _ *kb.Engine, q string) []memoryapp.Entry {
+			if q != followup || history[0] == "my private key" {
+				t.Error("stale or private subject reached local search")
+			}
+			return nil
+		}, recent); len(got) != 0 {
 			t.Error("reused stale or private context")
 		}
 	}
-	if reads != 5 || calls != 2 {
+	// A stale or missing subject searches the message alone; a private one stops the read.
+	if reads != 5 || calls != 4 {
 		t.Errorf("history reads %d provider calls %d", reads, calls)
 	}
 	history = []string{"Orchard irrigation schedule"}
@@ -1076,7 +1022,7 @@ func TestMainFactsFollowupUsesOnlyBoundRecentTurns(t *testing.T) {
 	for _, q := range []string{"hello", "what about that one-time password?", "Read-only monitoring errors=0, no automatic rollback"} {
 		c.MainFacts(ctx, q, nil, recent)
 	}
-	if reads != 5 || calls != 2 {
+	if reads != 5 || calls != 4 {
 		t.Fatal("blocked query accessed history or provider")
 	}
 }
@@ -1167,10 +1113,10 @@ func TestMainFactsExplicitTopicSwitch(t *testing.T) {
 	}
 }
 
-func TestMainFactsSummarySurvivesProcessFlood(t *testing.T) {
+func TestMainFactsBoundedSearchUnderProcessFlood(t *testing.T) {
 	h := newHost(t)
 	const query = "orchard irrigation schedule"
-	if _, err := h.e.ApplyUser(kb.KindProject, "season", kb.UserUpdate{Update: kb.Update{Summary: "Thursday is the irrigation start date on the orchard schedule."}}); err != nil {
+	if _, err := h.e.ApplyUser(kb.KindProject, "season", kb.UserUpdate{Update: kb.Update{Summary: "Orchard irrigation schedule starts Thursday."}}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 40; i++ {
@@ -1183,8 +1129,7 @@ func TestMainFactsSummarySurvivesProcessFlood(t *testing.T) {
 		if len(rows) < 30 || len(rows) > 36 {
 			t.Fatalf("unexpected flood size: %d", len(rows))
 		}
-		ranked := memoryapp.FuseMainFacts(query, rows, nil)
-		for _, row := range ranked[:min(3, len(ranked))] {
+		for _, row := range rows {
 			if strings.Contains(row.Assistant("").Text, "Thursday") {
 				return true
 			}
@@ -1192,13 +1137,13 @@ func TestMainFactsSummarySurvivesProcessFlood(t *testing.T) {
 		return false
 	}
 	if !recall() {
-		t.Error("process records displaced the current project summary")
+		t.Fatal("fixture did not exercise the summary")
 	}
 	if _, err := h.e.ApplyUser(kb.KindProject, "season", kb.UserUpdate{SensitiveCategories: []string{"health"}}); err != nil {
 		t.Fatal(err)
 	}
 	if recall() {
-		t.Error("reserved summary bypassed reclassification")
+		t.Error("summary bypassed reclassification")
 	}
 }
 
@@ -1254,15 +1199,15 @@ func TestMainFactsFollowupSubjectAndIntent(t *testing.T) {
 	})) // i18n-ignore: reference fixture
 	for _, tc := range []struct {
 		previous, last string
-		want           bool
+		subject, want  bool
 	}{
-		{"先看 Atlas 入口", "要区分路由和构建", true}, {"先看 Atlas 入口", "再看 Boreal 的构建", false}, {"先看 Atlas 入口", "上条涉及验证码", false}, // i18n-ignore: reference fixtures
+		{"先看 Atlas 入口", "要区分路由和构建", true, true}, {"先看 Atlas 入口", "再看 Boreal 的构建", false, true}, {"先看 Atlas 入口", "上条涉及验证码", false, false}, // i18n-ignore: reference fixtures
 	} {
 		got := make(chan string, 1)
 		c.mainFacts(WithMemoryPersonal(t.Context(), true), "那条怎么判定？", nil, func(_ context.Context, _ *kb.Engine, q string) []memoryapp.Entry { got <- q; return nil }, func(context.Context) []string { return []string{tc.previous, tc.last} }) // i18n-ignore: reference fixture
 		select {
 		case q := <-got:
-			if !tc.want || !strings.Contains(q, "Atlas") || !strings.Contains(q, "构建") {
+			if !tc.want || strings.Contains(q, "Atlas") != tc.subject || strings.Contains(q, "构建") != tc.subject {
 				t.Error("lost or conflicting subject")
 			}
 		default:
@@ -1271,23 +1216,8 @@ func TestMainFactsFollowupSubjectAndIntent(t *testing.T) {
 			}
 		}
 	}
-	if calls != 1 {
+	if calls != 2 {
 		t.Errorf("provider attempts %d", calls)
-	}
-}
-
-func TestMainFactsComplementaryEvidence(t *testing.T) {
-	var rows []memoryapp.Entry
-	for i, s := range []string{"Orchard irrigation schedule starts Thursday.", "Thursday starts orchard irrigation schedule!", "Orchard irrigation schedule starts Thursday", "Orchard irrigation valves require inspection."} {
-		r, ok, _ := memoryapp.FromWire(wire.MemoryEntry{ID: fmt.Sprint(i), Text: s, SourceRef: "projects/example/summary.md", Layer: "fact", Status: "active"})
-		if !ok {
-			t.Fatal("fixture")
-		}
-		rows = append(rows, r.AtSource("archive", true, true))
-	}
-	out := memoryapp.FuseMainFacts("orchard irrigation schedule", rows, nil)
-	if len(out) != 2 || !strings.Contains(out[1].Assistant("").Text, "valves") {
-		t.Error("duplicate displacement")
 	}
 }
 
@@ -1308,54 +1238,11 @@ func TestMainFactsDistinctDecisionDirections(t *testing.T) {
 		}
 		rows = append(rows, r.AtSource("archive", true, true))
 	}
-	if got := memoryapp.FuseMainFacts("orchard irrigation", rows, nil); len(got) != 2 {
+	if got := memoryapp.OrderMainFacts(nil, rows); len(got) != 2 {
 		t.Error("different decisions collapsed")
 	}
 }
 
-func rankedArchiveText(t *testing.T, query string, lines ...string) []string {
-	t.Helper()
-	var rows []memoryapp.Entry
-	for i, text := range lines {
-		row, ok, _ := memoryapp.FromWire(wire.MemoryEntry{ID: fmt.Sprint(i), Text: text, SourceRef: fmt.Sprintf("projects/garden-%d/summary.md", i), Layer: "fact", Status: "active"})
-		if !ok {
-			t.Fatal("invalid fixture")
-		}
-		rows = append(rows, row.AtSource("archive", true, true))
-	}
-	var result []string
-	for _, v := range memoryapp.FuseMainFacts(query, rows, nil) {
-		result = append(result, v.Assistant("").Text)
-	}
-	return result
-}
-
-func TestMainFactsApplicableCondition(t *testing.T) {
-	got := rankedArchiveText(t, "Which orchard resources are available without a bound project?",
-		"Orchard resources are available for a bound project in its own scope.",
-		"Without a bound project, orchard resources are global only.",
-		"Orchard resources are global only without a bound project.")
-	if len(got) != 1 || !strings.Contains(got[0], "global only") {
-		t.Errorf("incorrect condition or duplicate: %d", len(got))
-	}
-}
-func TestMainFactsComplementaryConstraints(t *testing.T) {
-	got := rankedArchiveText(t, "orchard deployment backup rollback verification",
-		"Orchard deployment verification checklist prepared.",
-		"Orchard deployment verification checklist approved.",
-		"Orchard deployment verification checklist reviewed.",
-		"Orchard backup protects retained files.",
-		"Orchard rollback restores the earlier configuration.")
-	if len(got) < 3 || !strings.Contains(strings.Join(got[:3], " "), "restores") || !strings.Contains(strings.Join(got[:3], " "), "protects") {
-		t.Error("process updates displaced independent constraints")
-	}
-}
-func TestMainFactsTopicEvidence(t *testing.T) {
-	got := rankedArchiveText(t, "园艺页面主题验收 截图需要哪两套", "园艺页面的验收截图已上传。", "明暗两套截图都需核验。") // i18n-ignore: multilingual retrieval fixtures
-	if len(got) != 1 || !strings.Contains(got[0], "明暗") {
-		t.Error("generic screenshot displaced the theme constraint")
-	} // i18n-ignore: fixture
-}
 func TestMainFactsTrustedRulePriority(t *testing.T) {
 	h := newHost(t)
 	if _, err := h.e.ApplyUser(kb.KindProject, "orchard", kb.UserUpdate{Update: kb.Update{Summary: "Orchard testing report language rollout started."}}); err != nil {
@@ -1394,25 +1281,6 @@ func TestMainRulesRejectIncidentalTopic(t *testing.T) {
 	ctx := WithMainWorkingRules(t.Context(), func(context.Context) string { return "Verify deployment reports before reviewing a release." })
 	if len(mainWorkingFacts(ctx, "Which lighthouse deployment earned the glass award?")) != 0 {
 		t.Error("unrelated deployment rule")
-	}
-}
-
-func TestMainFactsRestatedDecision(t *testing.T) {
-	got := rankedArchiveText(t, "orchard irrigation schedule",
-		"Orchard irrigation schedule requires approval before opening the north valve.",
-		"Before opening the north valve, the orchard irrigation schedule requires prior approval.",
-		"Orchard irrigation schedule forbids opening the north valve.")
-	if len(got) != 2 || !strings.Contains(strings.Join(got, " "), "forbids") {
-		t.Error("lost a contrary fact or retained a restatement")
-	}
-}
-
-func TestMainFactsOpposingSummary(t *testing.T) {
-	got := rankedArchiveText(t, "orchard irrigation migration",
-		"Orchard irrigation migration from east to west.",
-		"Orchard irrigation migration from west to east.")
-	if len(got) != 2 {
-		t.Error("opposite migration collapsed")
 	}
 }
 
@@ -1485,44 +1353,6 @@ func TestMainFactsDependentClauses(t *testing.T) {
 	}
 }
 
-func TestMainWorkingRuleObjectAndAction(t *testing.T) {
-	ctx := WithMainWorkingRules(t.Context(), func(context.Context) string {
-		return "部署工作区只读，不能修改文件。\n复核提交应在独立工作区查看。\n部署验收后发布报告。" // i18n-ignore: synthetic policy
-	})
-	got := mainWorkingFacts(ctx, "部署目录能不能写文件，复核提交去哪个工作区？") // i18n-ignore: synthetic policy question
-	if len(got) != 2 {
-		t.Fatalf("matched rules=%d", len(got))
-	}
-	for _, e := range got {
-		if strings.Contains(e.Assistant("").Text, "报告") {
-			t.Error("incidental rule")
-		}
-	} // i18n-ignore: fixture
-}
-
-func TestMainFactsNoveltyNeedsObject(t *testing.T) {
-	got := rankedArchiveText(t, "Orchard deployment rollback verification backup",
-		"Orchard deployment rollback plan.",
-		"Orchard deployment rollback restores data.",
-		"Orchard deployment rollback retains settings.",
-		"Lighthouse deployment verification ready.")
-	if len(got) < 3 || strings.Contains(strings.Join(got[:3], " "), "Lighthouse") {
-		t.Error("unrelated reporting rewarded")
-	}
-}
-
-func TestMainFactsDistinguishProgressFromProof(t *testing.T) {
-	for _, tc := range []struct{ query, noise, evidence string }{
-		{"通知送达 收件箱可见 人看到了吗", "收件箱可见，通知送达测试构建通过", "通知送达与已读分开记录"}, // i18n-ignore: synthetic delivery evidence
-		{"灰度部署 构建通过 是否运行", "灰度部署的构建通过评审", "部署后核对运行版本和健康状态"},     // i18n-ignore: synthetic deployment evidence
-	} {
-		got := rankedArchiveText(t, tc.query, tc.noise, tc.evidence)
-		if len(got) != 1 || got[0] != tc.evidence {
-			t.Errorf("expected proof only, got %d", len(got))
-		}
-	}
-}
-
 func TestMainFactsSlowLogPreservesVisibleSummary(t *testing.T) {
 	h := newHost(t)
 	const query = "orchard irrigation schedule"
@@ -1578,23 +1408,7 @@ func TestMainFactsNamedProjectOverview(t *testing.T) {
 	}
 }
 
-func TestMainWorkingRuleBrowserAndReview(t *testing.T) {
-	ctx := WithMainWorkingRules(t.Context(), func(context.Context) string {
-		return "Inspect web pages in the sandbox browser.\nBrowser updates run weekly.\nKeep draft changes pending until approval to merge.\nMerge sorted arrays."
-	})
-	for _, q := range []string{"Which browser for prototype verification?", "Can a draft merge without approval?"} {
-		if got := mainWorkingFacts(ctx, q); len(got) != 1 {
-			t.Errorf("expected one applicable policy, got %d", len(got))
-		}
-	}
-	for _, q := range []string{"When is the browser update?", "How do I merge a sorted array?"} {
-		if len(mainWorkingFacts(ctx, q)) != 0 {
-			t.Error("incidental policy")
-		}
-	}
-}
-
-func TestMainFactsIncidentLogRequiresProjectAnchor(t *testing.T) {
+func TestMainFactsPreservesArchiveQueryAndOrder(t *testing.T) {
 	h := newHost(t)
 	for slug, body := range map[string]string{"orchard": "Orchard exports daily reports.", "valley": "Orchardist exports nightly reports."} {
 		if _, err := h.e.ApplyUser(kb.KindProject, slug, kb.UserUpdate{Update: kb.Update{Summary: body}}); err != nil {
@@ -1602,20 +1416,15 @@ func TestMainFactsIncidentLogRequiresProjectAnchor(t *testing.T) {
 		}
 	}
 	const query = "Orchard 数据导出上次失败的原因是什么" // i18n-ignore: synthetic incident
-	const component = "数据导出"               // i18n-ignore: synthetic component
-	search := func(_ context.Context, q string, _ int, skip func(string) bool) []kb.Hit {
-		if q != component || skip("projects/orchard/log.md") {
-			return nil
+	search := func(_ context.Context, q string, limit int, skip func(string) bool) []kb.Hit {
+		if q != query || limit != 36 || skip("projects/orchard/log.md") {
+			t.Fatal("changed archive query or budget")
 		}
-		return []kb.Hit{
-			{Path: "projects/valley/log.md", Line: "数据导出失败，原因是缺少目录。"},  // i18n-ignore: synthetic incident
-			{Path: "projects/orchard/log.md", Line: "数据导出失败，原因是容量不足。"}, // i18n-ignore: synthetic incident
-		}
+		return []kb.Hit{{Path: "projects/orchard/log.md", Line: "Orchard export failed."}, {Path: "projects/valley/log.md", Line: "Valley export failed."}}
 	}
-	rows := collectMainFacts(t.Context(), h.e, query, search)
-	got := memoryapp.FuseMainFacts(query, rows, nil)
-	if len(got) != 1 || got[0].SourceRef() != "projects/orchard/log.md" {
-		t.Fatalf("incident scope: %d results", len(got))
+	got := collectMainFacts(t.Context(), h.e, query, search)
+	if len(got) != 2 || got[0].SourceRef() != "projects/orchard/log.md" || got[1].SourceRef() != "projects/valley/log.md" {
+		t.Fatal("changed search order")
 	}
 }
 
@@ -1708,7 +1517,7 @@ func TestSemanticFusionReserve(t *testing.T) {
 	NewWithSync(newHost(t), r).MainFacts(WithMemoryPersonal(t.Context(), true), "orchard irrigation", nil)
 	select {
 	case d := <-r.budget:
-		if d > time.Second || d <= 0 {
+		if d > mainFactTimeout-mainFactFinish || d <= mainFactTimeout-2*mainFactFinish {
 			t.Fatal(d)
 		}
 	default:

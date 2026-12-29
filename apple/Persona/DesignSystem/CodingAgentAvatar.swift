@@ -13,21 +13,17 @@ nonisolated struct CodingAgentIdentity: Equatable, Sendable {
     init(brand: String?, name: String, model: String? = nil) {
         self.brand = brand
         self.name = name
-        self.letter = Self.firstLetter(of: name)
+        self.letter = AgentKind.monogramLetter(for: name)
         self.model = model
     }
 
     /// Resolves avatar identity directly from a driver descriptor: uses its built-in brand mark when available,
     /// and degrades unknown drivers cleanly to a letter-block monogram using `brand.glyph` or `displayName`.
     init(descriptor: DriverDescriptorWire, model: String? = nil) {
-        let resolved = resolveDriver(descriptor: descriptor, agent: descriptor.family?.rawValue)
-        let fallbackName = descriptor.family.flatMap { $0.rawValue.isEmpty ? nil : $0.rawValue } ?? "Agent"
-        let displayName = resolved.displayName ?? fallbackName
-        let glyph = resolved.brand?.glyph?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let letterSource = (glyph?.isEmpty == false ? glyph : nil) ?? displayName
-        self.brand = resolved.brandAsset
-        self.name = displayName
-        self.letter = Self.firstLetter(of: letterSource)
+        let resolved = AgentKind.resolveDescriptor(descriptor, agent: descriptor.family?.rawValue)
+        self.brand = resolved.brand
+        self.name = resolved.name
+        self.letter = resolved.letter
         self.model = model
     }
 
@@ -37,31 +33,28 @@ nonisolated struct CodingAgentIdentity: Equatable, Sendable {
         let modelValue = model ?? launcher.model
         self.model = modelValue
         if let descriptor = launcher.driver {
-            let resolved = resolveDriver(descriptor: descriptor, agent: launcher.runtimeAgent)
-            let displayName = launcher.title
-            let glyph = resolved.brand?.glyph?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let letterSource = (glyph?.isEmpty == false ? glyph : nil) ?? displayName
-            self.brand = resolved.brandAsset
-            self.name = displayName
-            self.letter = Self.firstLetter(of: letterSource)
+            let resolved = AgentKind.resolveDescriptor(descriptor, agent: launcher.runtimeAgent, fallbackName: launcher.title)
+            self.brand = resolved.brand
+            self.name = resolved.name
+            self.letter = resolved.letter
             return
         }
         let kind = AgentKind(launcher: launcher)
         if let brand = kind.brand {
             self.brand = brand
             self.name = kind.name
-            self.letter = Self.firstLetter(of: kind.name)
+            self.letter = kind.letter
             return
         }
         if let vendor = Self.modelVendor(named: modelValue) {
             self.brand = vendor.brand
             self.name = vendor.name
-            self.letter = Self.firstLetter(of: vendor.name)
+            self.letter = AgentKind.monogramLetter(for: vendor.name)
             return
         }
         self.brand = nil
         self.name = kind.name
-        self.letter = Self.firstLetter(of: kind.name)
+        self.letter = kind.letter
     }
 
     init(_ session: Session) {
@@ -80,17 +73,17 @@ nonisolated struct CodingAgentIdentity: Equatable, Sendable {
            rawAgent != MachineEngine.paseo.rawValue
                || AgentKind.brand(named: session.launcher) != nil
                || AgentKind.brand(named: explicitHint) != nil {
-            let displayName = Self.preferredProductName(brand: brand, rawName: kind.name, explicitHint: explicitHint)
+            let displayName = AgentKind.canonicalProductName(forBrand: brand, rawName: kind.name, explicitHint: explicitHint)
             self.brand = brand
             self.name = displayName
-            self.letter = Self.firstLetter(of: displayName)
+            self.letter = AgentKind.monogramLetter(for: displayName)
             return
         }
 
         if let vendor = Self.modelVendor(named: modelValue) {
             self.brand = vendor.brand
             self.name = vendor.name
-            self.letter = Self.firstLetter(of: vendor.name)
+            self.letter = AgentKind.monogramLetter(for: vendor.name)
             return
         }
 
@@ -109,7 +102,7 @@ nonisolated struct CodingAgentIdentity: Equatable, Sendable {
             ?? fallbackName
         self.brand = nil
         self.name = fallbackName
-        self.letter = Self.firstLetter(of: letterSource)
+        self.letter = AgentKind.monogramLetter(for: letterSource)
     }
 
     /// Maps a model ID (including vendor-prefixed gateway IDs like `google-antigravity/gemini-4-argon:high`
@@ -152,40 +145,11 @@ nonisolated struct CodingAgentIdentity: Equatable, Sendable {
         return nil
     }
 
-    private static func preferredProductName(brand: String, rawName: String, explicitHint: String?) -> String {
-        if let hint = explicitHint?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
-            return hint
-        }
-        switch brand {
-        case Theme.Brand.claude: return "Claude Code"
-        case Theme.Brand.openAI: return "Codex"
-        case Theme.Brand.trae:
-            let lowered = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            return lowered == "trae" ? "TRAE" : Session.traeCLIName
-        case Theme.Brand.agy:
-            let key = rawName.lowercased().filter { !$0.isWhitespace && !".-_".contains($0) }
-            return key == "antigravitydesktop" ? "Antigravity Desktop" : "Antigravity CLI"
-        case Theme.Brand.cursor: return "Cursor"
-        case Theme.Brand.gemini: return "Gemini CLI"
-        case Theme.Brand.grok: return "Grok"
-        case Theme.Brand.kimi: return "Kimi"
-        case Theme.Brand.dsh: return "DSH"
-        case Theme.Brand.copilot: return "GitHub Copilot"
-        case Theme.Brand.opencode: return "opencode"
-        case Theme.Brand.pi: return "pi"
-        default: return rawName
-        }
-    }
-
     private static func isOpenAIReasoningModel(_ stem: String) -> Bool {
         for p in ["o1", "o3", "o4"] where stem == p || stem.hasPrefix(p + "-") || stem.hasPrefix(p + ".") {
             return true
         }
         return false
-    }
-
-    private static func firstLetter(of text: String) -> String {
-        text.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "?"
     }
 }
 
@@ -284,7 +248,7 @@ nonisolated enum HostingEngine: Equatable, Hashable, Sendable {
     }
 
     var letter: String {
-        displayName.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "?"
+        AgentKind.monogramLetter(for: displayName)
     }
 
     var badgeColor: Color {
@@ -443,46 +407,33 @@ struct CodingAgentAvatar: View {
         let usesCircle = effectiveBackdrop == .circle
         let rawMarkSide = Self.markSide(for: side)
         let glyphSide = usesCircle ? rawMarkSide * 0.72 : rawMarkSide
-        let tileSide = glyphSide * 0.92
         let badgeOffset = Self.badgeOffset(for: side)
-        ZStack {
-            if usesCircle {
-                Circle()
-                    .fill(Theme.card)
-                    .overlay(Circle().strokeBorder(Theme.cardStroke, lineWidth: Theme.Size.hairline))
-            }
-            if let brand = model.identity.brand {
-                BrandMark(brand, side: glyphSide)
-                    .foregroundStyle(.primary)
-            } else {
-                Text(model.identity.letter)
-                    .font(side >= Theme.Size.wellXS ? Theme.Font.secondaryStrong : Theme.Font.labelHeavy)
-                    .minimumScaleFactor(0.5)
-                    .lineLimit(1)
-                    .foregroundStyle(.secondary)
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                    .scaledFrame(width: tileSide, height: tileSide)
-                    .background(
-                        usesCircle ? Color.clear : Theme.Fill.chip,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.thumbnail, style: .continuous)
-                    )
-            }
-        }
-        .scaledFrame(width: side, height: side)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(effectiveEngine == nil ? model.identity.name : model.spokenLabel)
-        .accessibilityHidden(decorative)
-        .accessibilityIdentifier("agent.mark")
-        .overlay(alignment: .topTrailing) {
-            if let status {
-                StatusDot(state: status.state, size: status.size, waiting: status.waiting, justFinished: status.justFinished, error: status.error)
-                    .padding(Theme.Size.rule)
-                    .background(ringColor, in: Circle())
-                    .offset(x: EngineBadgeTokens.cornerOffset, y: -EngineBadgeTokens.cornerOffset)
-                    .accessibilityHidden(decorative)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
+        AgentAvatarSurface(
+            content: .brand(
+                asset: model.identity.brand,
+                letter: model.identity.letter,
+                glyphSide: glyphSide,
+                monochromeTint: .primary,
+                letterFont: side >= Theme.Size.wellXS ? Theme.Font.secondaryStrong : Theme.Font.labelHeavy,
+                showsTileBackground: !usesCircle,
+                clampDynamicType: true
+            ),
+            side: side,
+            backdrop: usesCircle ? .circle : .none,
+            statusOverlay: status.map {
+                .init(
+                    status: $0,
+                    alignment: .topTrailing,
+                    ringColor: ringColor,
+                    ringPadding: Theme.Size.rule,
+                    offset: CGSize(width: EngineBadgeTokens.cornerOffset, height: -EngineBadgeTokens.cornerOffset),
+                    decorative: decorative
+                )
+            },
+            accessibilityLabel: effectiveEngine == nil ? model.identity.name : model.spokenLabel,
+            decorative: decorative,
+            accessibilityID: "agent.mark"
+        ) {
             if let engine = effectiveEngine {
                 HostingEngineBadge(engine: engine, side: Self.badgeSide(for: side), ringColor: ringColor)
                     .offset(x: badgeOffset, y: badgeOffset)

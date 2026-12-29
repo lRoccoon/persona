@@ -155,7 +155,7 @@ func TestStoreCountsVersionTracksCountAffectingMutations(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertBumped("removeExpiredDoc", func() {
-		if removed := st.removeExpiredDoc("expired-doc", now, 30); !removed {
+		if removed, err := st.removeExpiredDoc("expired-doc", now, 30); err != nil || !removed {
 			t.Fatal("expected removeExpiredDoc to remove expired-doc")
 		}
 	})

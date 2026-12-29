@@ -45,6 +45,7 @@ func TestOpenSharedHotRestartAndUpgrade(t *testing.T) {
 	if !reg1.Bind(tok, testPane, testSess1, false) {
 		t.Fatal("bind failed")
 	}
+	reg1.Save()
 	reg1.MarkVerified(tok)
 	// Unbound grant must never be persisted across restarts.
 	unbound, err := reg1.Issue(v1Bin)
@@ -141,7 +142,8 @@ func TestOpenSharedHotRestartAndUpgrade(t *testing.T) {
 
 	// Once the session exits, Prune revokes and removes it from the persisted store.
 	dead := readyPresence(map[string]string{}, map[string]host.Agent{})
-	reg3.Prune(dead)
+	reg3.Prune(dead, nil)
+	reg3.Save()
 	if reg3.Has(tok) {
 		t.Fatal("dead grant survived Prune")
 	}
@@ -171,6 +173,7 @@ func TestOpenSharedRejectsUnsafeFilesAndExpiredGrants(t *testing.T) {
 		if !reg.Bind(tok, testPane, testSess1, false) {
 			t.Fatal("bind failed")
 		}
+		reg.Save()
 		return storePath, tok
 	}
 
@@ -331,6 +334,7 @@ func TestHandleRPCVerificationAndStartReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg.Bind(tok, testPane, testSess1, false)
+	reg.Save()
 	if reg.Verified(tok) {
 		t.Fatal("fresh grant marked verified before discovery")
 	}
@@ -533,6 +537,7 @@ func TestRapidPersistedGrantLifecycle(t *testing.T) {
 				if !reg.Bind(tok, p, s, false) {
 					rt.Fatal("bind failed")
 				}
+				reg.Save()
 				for k, v := range model {
 					if !now.Before(v.expiresAt) || v.pane == p || v.session == s {
 						delete(model, k)
@@ -551,7 +556,8 @@ func TestRapidPersistedGrantLifecycle(t *testing.T) {
 				}
 			case 2: // revoke pane
 				p := panes[rapid.IntRange(0, len(panes)-1).Draw(rt, "revPane")]
-				reg.RevokePane(p)
+				reg.RevokePane(p, nil)
+				reg.Save()
 				for k, v := range model {
 					if v.pane == p {
 						delete(model, k)
@@ -581,7 +587,8 @@ func TestRapidPersistedGrantLifecycle(t *testing.T) {
 						delete(model, k)
 					}
 				}
-				reg.Prune(modelPresence())
+				reg.Prune(modelPresence(), nil)
+				reg.Save()
 			}
 		}
 

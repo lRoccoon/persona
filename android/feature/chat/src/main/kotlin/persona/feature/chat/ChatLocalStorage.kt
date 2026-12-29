@@ -33,6 +33,10 @@ class ChatImageLoaders {
         return create().also { loaders[scope] = Entry(generation, it) }
     }
 
+    /** Lets go of the decoded pictures; the loaders stay, and a picture on screen is held by its page. */
+    @Synchronized
+    fun trimMemory() = loaders.values.forEach { it.loader.memoryCache?.clear() }
+
     @Synchronized
     fun retain(generations: Map<String, Any>) {
         val gone = loaders.filter { (scope, entry) -> generations[scope] !== entry.generation }

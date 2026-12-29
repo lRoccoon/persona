@@ -9,8 +9,8 @@ import (
 // codexRow is one Codex row as its host reported it. A row whose ID, pane or thread changed since is another key.
 type codexRow struct{ id, pane, reported string }
 
-// CodexSessions is the public session of each Codex row, resolved before the sweep that reads it: resolving locks the
-// Codex registry and looks for files, which a sweep must not do under the Node's lock. It is good for one sweep. A row
+// CodexSessions is the public session of each Codex row, resolved before the sweep or check that reads it: resolving
+// locks the Codex registry and looks for files, which neither may do under a lock. It is good for one of them. A row
 // it does not have is unresolved, and says neither that a grant is alive nor that it ended. The zero value has none.
 type CodexSessions struct{ byRow map[codexRow]string }
 

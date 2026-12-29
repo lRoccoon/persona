@@ -160,7 +160,7 @@ import { NativeFloatWindow, nativeFloatWindow } from '../platform/NativeFloatWin
 import { clipboardOfferWatcher, NativeClipboardOfferWatcher } from '../platform/NativeClipboardOffer';
 import { ConversationTopicsSection } from '../components/ConversationTopicsSection';
 import type { ConversationHeaderLayout } from '../core/ConversationPlacements';
-import { compactPinnedExtraCount, headerMenuActionVisible, regionActionVisibility } from '../core/ConversationPlacements';
+import { compactPinnedExtraCount, hasPinnedTopicsAction, headerMenuActionVisible, regionActionVisibility } from '../core/ConversationPlacements';
 import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { toastCenter } from '../models/ToastCenter';
 import { SessionReviewMenuState } from '../models/SessionReviewMenuState';
@@ -714,7 +714,9 @@ struct Index {
   syncCompactSwarm(): void { this.compactSwarm.bind(this.swarmOwner()); }
   @Computed get compactSwarmStatus(): SwarmBoardCounts | undefined {
     const owner = this.swarmOwner();
-    return owner ? this.compactSwarm.counts(owner) : undefined;
+    if (!owner) return undefined;
+    if (this.phonePeer() && !this.phone.peerHasRoomForSwarm(compactPinnedExtraCount(this.chatHeaderLayout))) return undefined;
+    return this.compactSwarm.counts(owner);
   }
   @Builder swarmStatus() {
     if (this.compactSwarmStatus) {
@@ -742,6 +744,8 @@ struct Index {
     detail: (): ClientModel => this.detailModel, phoneTop: (): string => this.phoneTop,
     pinnedCount: (): number => this.pinnedChatActions(this.phoneTop, this.phoneParam).length + (this.compactSwarmStatus ? 1 : 0) + (this.compactPersonaMainMore() ? 1 : 0),
     peerPinnedBaseline: (): number => this.compactPeerPinnedBaseline(),
+    topicsPinned: (): boolean => hasPinnedTopicsAction(this.chatHeaderLayout),
+    hasCompactMore: (): boolean => this.compactPersonaMainMore(),
     getUIContext: (): UIContext => this.windowUI(), wide: (): boolean => this.wide(),
     phoneAtRoot: (): boolean => this.phoneAtRoot, phonePeer: (): boolean => this.phonePeer(),
     overlayOpen: (): boolean => this.anyOverlayOpen(), spacesShown: (): boolean => this.spacesShown,
@@ -900,16 +904,25 @@ struct Index {
     if (this.phoneTop !== 'conversation' || owner.selected.kind !== 'conversation') return 0;
     const convId = owner.selected.session || owner.selected.id;
     const groupId = owner.profile.id || (owner.demo ? 'demo' : '');
-    return convId && conversationTopicsStore.cell(groupId, convId).badge.shown ? (this.environment.isCompactSlab ? 38 : Tokens.controlBar) : 0;
+    return convId && (hasPinnedTopicsAction(this.chatHeaderLayout) || conversationTopicsStore.cell(groupId, convId).badge.shown)
+      ? (this.environment.isCompactSlab ? 38 : Tokens.controlBar) : 0;
   }
   private compactSessionTitlePadding(): Padding {
     const paletteOnRight = this.compactPaletteOnRight();
-    return compactSessionTitlePadding({ action: this.phone.sessionActionSize(), gap: this.phone.compactChromeGap(), minTouch: Tokens.touch, minSpace: Tokens.spaceS, width: this.phone.phoneWidth, horizontalPadding: this.phone.compactBarHorizontalPadding(), pinnedCount: this.pinnedChatActions(this.phoneTop, this.phoneParam).length, hasScreenAction: !paletteOnRight && !!this.selectedComputer() && this.screenEntryVisible() && (this.detailModel.selected.kind === 'session' || this.detailModel.selected.kind === 'conversation'), swarm: !!this.compactSwarmStatus, extraTrailingAction: paletteOnRight && this.startActionInTitle() ? (this.phonePeer() ? this.phone.peerActionSize() : PhoneStyle.bar) : 0, topicsReserve: this.compactTopicsReserve() });
+    const topicsReserve = this.compactTopicsReserve();
+    const rawPinned = this.pinnedChatActions(this.phoneTop, this.phoneParam).length;
+    const pinnedCount = Math.max(0, rawPinned - (topicsReserve > 0 && hasPinnedTopicsAction(this.chatHeaderLayout) ? 1 : 0));
+    return compactSessionTitlePadding({ action: this.phone.sessionActionSize(), gap: this.phone.compactChromeGap(), minTouch: Tokens.touch, minSpace: Tokens.spaceS, width: this.phone.phoneWidth, horizontalPadding: this.phone.compactBarHorizontalPadding(), pinnedCount, hasScreenAction: !paletteOnRight && !!this.selectedComputer() && this.screenEntryVisible() && (this.detailModel.selected.kind === 'session' || this.detailModel.selected.kind === 'conversation'), swarm: !!this.compactSwarmStatus, extraTrailingAction: paletteOnRight && this.startActionInTitle() ? (this.phonePeer() ? this.phone.peerActionSize() : PhoneStyle.bar) : 0, topicsReserve });
   }
   private compactTitleSidePadding(): number { return Math.max(PhoneStyle.bar, this.phone.peerActionSize()) + this.phone.compactChromeGap() + (this.compactSwarmStatus ? 56 : 0); }
   private compactPeerSegmentPadding(): Padding { return resolveCompactPeerSegmentPadding(this.phone.peerSegmentFitsCentered(), this.phone.peerActionSize(), this.phone.compactChromeGap(), this.phone.peerTrailingChromeWidth()); }
+  private compactPeerSwarmReserved(): boolean {
+    if (!this.phone.peerHasRoomForSwarm(compactPinnedExtraCount(this.chatHeaderLayout))) return false;
+    return !!this.compactSwarmStatus ||
+      (this.phonePeer() && this.detailModel.selected.kind === 'conversation' && this.compactSwarm.hasPeerSwarm(this.detailModel));
+  }
   private compactPeerPinnedBaseline(): number {
-    return 1 + compactPinnedExtraCount(this.chatHeaderLayout) + (this.compactSwarmStatus ? 1 : 0);
+    return 1 + compactPinnedExtraCount(this.chatHeaderLayout) + (this.compactPeerSwarmReserved() ? 1 : 0);
   }
   private compactPersonaMainMore(): boolean { return this.compactPaletteOnRight() && this.compactChatMenu(this.phoneTop) && this.phoneTop === 'conversation' && this.mainDestination(this.phoneTop, this.phoneParam); }
   @Builder compactPlaces() {

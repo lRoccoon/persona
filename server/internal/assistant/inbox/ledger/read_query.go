@@ -187,7 +187,7 @@ func (b *Book) DetailShown(id string, cfg *assistantwire.InboxVisibilityConfig, 
 	if !ok {
 		return record.InboxItem{}, false, false
 	}
-	if extVis && !b.VisibilityAllowedLocked(&c, cfg, allowed) {
+	if extVis && !b.visibilityAllowedLocked(&c, cfg, allowed) {
 		return c, true, false
 	}
 	if c.Kind == record.KindMention && c.Connector != nil { // only these have a duplicate: other details need no scan
@@ -201,7 +201,7 @@ func (b *Book) DetailShown(id string, cfg *assistantwire.InboxVisibilityConfig, 
 func (b *Book) VisibleCopy(it *record.InboxItem, cfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.VisibilityAllowedLocked(it, cfg, allowed)
+	return b.visibilityAllowedLocked(it, cfg, allowed)
 }
 
 // SavedItems returns the items that are still the live book rows and were not failed, excluding items still held for
@@ -294,8 +294,8 @@ func (b *Book) ReadItemForID(id string, cfg *assistantwire.InboxVisibilityConfig
 	return b.readItemLocked(it), true
 }
 
-// ReadContext builds the merged context text for one item under the lock.
-func (b *Book) ReadContext(id string) (string, bool) {
+// readContext builds the merged context text for one item under the lock.
+func (b *Book) readContext(id string) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	it := b.items[id]

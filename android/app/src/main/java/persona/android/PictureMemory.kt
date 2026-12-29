@@ -20,13 +20,20 @@ import persona.feature.chat.ChatPictureMemory
  * pictures a computer would have to send again normally stay until [onLowMemory].
  */
 internal object PictureMemory : ComponentCallbacks2, DefaultLifecycleObserver {
-    fun start(app: Application) {
+    private var trimChatImages: () -> Unit = {}
+
+    /** [trimChatImages] lets go of the chats' decoded images, whose loaders the app's chat storage owns. */
+    fun start(app: Application, trimChatImages: () -> Unit) {
+        this.trimChatImages = trimChatImages
         app.registerComponentCallbacks(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
     }
 
-    /** The app has left the screen. */
-    override fun onStop(owner: LifecycleOwner) = trimStored()
+    /** The app has left the screen. Coil clears the chats' images itself, but only at TRIM_MEMORY_BACKGROUND or low memory. */
+    override fun onStop(owner: LifecycleOwner) {
+        trimStored()
+        trimChatImages()
+    }
 
     override fun onTrimMemory(level: Int) {
         if (level < ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return

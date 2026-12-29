@@ -196,20 +196,20 @@ func TestInboxAgentStopDedupUsesOnlyNodeTime(t *testing.T) {
 		{Kind: ChainAgentStopped, At: turn.Add(2 * time.Hour), TurnAt: &turn, Link: &InboxChainLink{Type: LinkSession, MachineID: "box", SessionID: "s-sub"}},
 	}}
 	sess := proto.Session{MachineID: "box", SessionID: "s-sub", UpdatedAt: turn}
-	if linked, duplicate := inboxAgentStopDuplicate(it, sess); !linked || !duplicate {
+	if linked, duplicate := it.AgentStopKnown(sess); !linked || !duplicate {
 		t.Fatalf("hub display time was mixed into the node-time comparison: linked %v, duplicate %v", linked, duplicate)
 	}
 	sess.UpdatedAt = turn.Add(time.Nanosecond)
-	if _, duplicate := inboxAgentStopDuplicate(it, sess); duplicate {
+	if _, duplicate := it.AgentStopKnown(sess); duplicate {
 		t.Fatal("new node activity was swallowed by the hub-side display time")
 	}
 	var zero time.Time
 	it.Chain[1].TurnAt = &zero
 	sess.UpdatedAt = zero
-	if _, duplicate := inboxAgentStopDuplicate(it, sess); !duplicate {
+	if _, duplicate := it.AgentStopKnown(sess); !duplicate {
 		t.Fatal("a zero node timestamp did not deduplicate the same stop")
 	}
-	if got := inboxAgentStopDisplayTime(it, sess, turn.Add(time.Hour)); !got.Equal(turn.Add(2 * time.Hour)) {
+	if got := it.AgentStopAt(sess, turn.Add(time.Hour)); !got.Equal(turn.Add(2 * time.Hour)) {
 		t.Fatalf("display time went behind the existing chain or followed the zero node time: %s", got)
 	}
 }

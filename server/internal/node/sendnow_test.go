@@ -117,7 +117,7 @@ func TestAutomaticClaudeSendNowOwnsOneMessageAndRequiresAbsorptionReceipt(t *tes
 					appendLine(t, path, `{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"another message"}`)
 				}
 			}
-			n := &Node{hosts: host.NewRegistry(h), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{"s1": path}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
+			n := &Node{hosts: host.NewRegistry(h), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{"s1": path}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
 			err := n.sendQueuedNowAt(t.Context(), "s1", "follow-up")
 			switch outcome {
 			case "confirmed":
@@ -147,7 +147,7 @@ func TestSendQueuedNow(t *testing.T) {
 	defer func(d time.Duration) { sendNowWait = d }(sendNowWait)
 	sendNowWait = 600 * time.Millisecond
 	node := func(h *queueHost, agent string) *Node {
-		return &Node{hosts: host.NewRegistry(h), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {Agent: agent, PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
+		return &Node{hosts: host.NewRegistry(h), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {Agent: agent, PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
 	}
 
 	for screen, want := range map[string]string{
@@ -205,7 +205,7 @@ func TestSendQueuedNow(t *testing.T) {
 // transcript has with no hint on the screen is refused the same way.
 func TestSendQueuedNowUnrecognized(t *testing.T) {
 	node := func(h *queueHost) *Node {
-		return &Node{hosts: host.NewRegistry(h), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
+		return &Node{hosts: host.NewRegistry(h), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
 	}
 
 	h := &queueHost{bareHost: bareHost{kind: host.Orca}, first: testkit.ClaudeQueuedScreenOtherKeys}
@@ -254,7 +254,7 @@ func TestSendQueuedNowScrolledUp(t *testing.T) {
 	defer func(d, s time.Duration) { sendNowWait, sendNowScrollWait = d, s }(sendNowWait, sendNowScrollWait)
 	sendNowWait, sendNowScrollWait = 600*time.Millisecond, 300*time.Millisecond
 	node := func(h *queueHost) *Node {
-		return &Node{hosts: host.NewRegistry(h), panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
+		return &Node{hosts: host.NewRegistry(h), panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {Agent: "claude", PaneID: "orca:t1:l1"}}, nil), paths: map[string]string{}, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
 	}
 	scrolled := claudeScreen(t, "2.1.321-send-now-scrolled")
 	if hint, _ := nodekit.SendNowOffer(scrolled); hint != "" {

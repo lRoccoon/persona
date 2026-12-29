@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/kb"
 )
 
@@ -57,9 +58,9 @@ func TestRecallResultBoundaries(t *testing.T) {
 		}
 		return []wire.MemoryEntriesResult{{Tagged: true, Entries: rows}}
 	}))
-	main := semanticMainFacts(t.Context(), h.e, c.memorySource.(memorySearchReader), "warehouse delivery", "warehouse delivery", true)
+	main := semanticMainFacts(t.Context(), h.e, c.memorySource.(memorySearchReader), "warehouse delivery", true)
 	worker, _ := c.sharedFacts(t.Context(), h.e, "warehouse delivery", "atlas")
-	for name, entries := range map[string][]memoryapp.Entry{"owner": main, "worker": worker} {
+	for name, entries := range map[string][]memoryapp.Entry{"owner": main.entries, "worker": worker} {
 		var safe bool
 		for _, e := range entries {
 			s := e.Assistant("").Text
@@ -199,5 +200,70 @@ func TestChineseAuthHeaderBase64(t *testing.T) {
 		if !memoryQueryAllowed(s) {
 			t.Error("blocked metric or encoding")
 		}
+	}
+}
+
+func TestWorkerPromotionRecallAndRetirement(t *testing.T) {
+	h := newHost(t)
+	s := h.e.Store
+	s.RecordSourceEvents = func() bool { return true }
+	if err := s.PutProject(&kb.Project{Slug: "orchard", Name: "Orchard", Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSummary(kb.KindProject, "orchard", "Irrigate the fields with drip lines. Water sensors stay online."); err != nil {
+		t.Fatal(err)
+	}
+	r := kb.ProjectMemoryRecord{ID: "original", TodoID: "plan", Type: kb.ProjectMemoryDecision, Verification: kb.ProjectMemoryAgentReported, Question: "Water supply", Decision: "Install drip irrigation", Reason: "Reduce waste"}
+	if err := h.e.AppendProjectMemory("orchard", r); err != nil {
+		t.Fatal(err)
+	}
+	in := kb.NewAcceptedProjectMemoryInput("plan", "", time.Now(), "Done", nil, nil)
+	if err := h.e.SettleAcceptedProjectMemory("orchard", in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PublishAcceptedDecisions("orchard", in); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := h.e.ProjectMemoryForDispatch("orchard", 0, 5, 0)
+	if len(d.Decisions) != 1 || d.Decisions[0].SupersedesID != r.ID {
+		t.Fatal("missing promotion")
+	}
+	const paraphrase = "Water loss is reduced by using drip lines."
+	const independent = "Water sensors stay online."
+	texts := []string{paraphrase}
+	c := NewWithSync(h, semanticReadFunc(func(wire.MemoryEntriesParams, bool) []wire.MemoryEntriesResult {
+		var rows []wire.MemoryEntry
+		for i, text := range texts {
+			rows = append(rows, wire.MemoryEntry{ID: fmt.Sprint(i), Layer: "fact", Status: "active", Text: text, SourceRef: "project:orchard", Where: &wire.MemoryWhere{Mode: "limited", Places: []wire.MemoryPlaceRef{{Kind: "project", ID: "orchard"}}}})
+		}
+		return []wire.MemoryEntriesResult{{Tagged: true, Entries: rows}}
+	}))
+	ctx := t.Context()
+	var journal string
+	search := c.WorkerSearch(&platformtest.MemStore{}, func(context.Context) (string, string) { return "task", "orchard" }, func(format string, args ...any) {
+		journal = fmt.Sprintf(format, args...)
+	})
+	assertOnly := func(want string) {
+		t.Helper()
+		rows, status, _ := search(ctx, "water")
+		if status != "ok" || len(rows) != 1 || rows[0].Text != want {
+			t.Fatalf("wanted %q, got %s %v", want, status, rows)
+		}
+	}
+	assertOnly(paraphrase)
+	opening, check := c.PrepareHandoff(ctx, "water", "orchard", "en", func(context.Context) bool { return true })
+	if len(opening) != 1 || check == nil || !check(ctx) {
+		t.Fatal("missing opening")
+	}
+	if _, err := h.e.RetireProjectMemory("orchard", d.Decisions[0].ID, "obsolete", kb.ProjectMemoryOwner, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if check(ctx) {
+		t.Fatal("stale opening")
+	}
+	texts = []string{paraphrase, independent, independent + " " + r.Decision, independent + " " + paraphrase}
+	assertOnly(independent)
+	if !strings.Contains(journal, "merged=4 screened=4 project_denied=3 verified=1") || strings.Contains(strings.ToLower(journal), "water") {
+		t.Fatal(journal)
 	}
 }

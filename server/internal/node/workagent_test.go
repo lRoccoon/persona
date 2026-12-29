@@ -147,7 +147,7 @@ func TestReportedWorkAgentRejectsDuplicateRawRows(t *testing.T) {
 	first := host.Agent{Agent: cursorAgent, PaneID: "w1:p2", AgentStatus: proto.StatusIdle}
 	second := host.Agent{Agent: cursorAgent, PaneID: "w1:p2", AgentStatus: proto.StatusIdle}
 	n.mu.Lock()
-	n.hostBook.AcceptAnswer(host.Herdr, 1, []host.Agent{first, second}, nil)
+	seedHostAnswer(n, host.Herdr, 1, []host.Agent{first, second}, nil)
 	n.mu.Unlock()
 	if id, ambiguous := n.reportedWorkAgent("w1:p2", cursorAgent); !ambiguous || id != "" {
 		t.Fatalf("duplicate raw rows were treated as one agent: id %q ambiguous %v", id, ambiguous)

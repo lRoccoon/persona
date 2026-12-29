@@ -57,7 +57,7 @@ func TestCodexSendNowUnderAppServerRouteWithoutPaneAgent(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	// Pure app-server session (no entry in n.panes.AgentsSnapshot()) must still dispatch send_now directly to sendCodexQueuedNow.
+	// Pure app-server session (no entry in the live rows) must still dispatch send_now directly to sendCodexQueuedNow.
 	ctx := withSessionRoute(t.Context(), proto.SessionRouteRef{
 		Kind: proto.SessionRouteAppServer, ID: "one",
 	})

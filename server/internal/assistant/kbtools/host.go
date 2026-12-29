@@ -51,12 +51,19 @@ func WithCallerAuthority(authority CallerAuthority) Option {
 	return func(c *Component) { c.callerAuthority = authority }
 }
 
+// WithLogger wires the assistant root's log sink for automatic-injection
+// reason lines. Without it those lines fall back to the standard logger.
+func WithLogger(logf func(string, ...any)) Option {
+	return func(c *Component) { c.logf = logf }
+}
+
 // Component is the kb tools on a Host. It holds no state.
 type Component struct {
 	host            Host
 	syncSource      syncReader
 	memorySource    any
 	callerAuthority CallerAuthority
+	logf            func(string, ...any)
 }
 
 // New is the kb tools on h with any explicit collaborator options.

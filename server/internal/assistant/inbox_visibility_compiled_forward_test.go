@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -17,7 +18,7 @@ func compiledReplyPolicyTestConfig() *assistantwire.InboxReplyPolicyConfig {
 		Enabled:  true,
 		Revision: "1",
 		Categories: map[string]string{
-			ReplyCategoryRoutineReply: assistantwire.ReplyRouteOwnerDraft,
+			record.ReplyCategoryRoutineReply: assistantwire.ReplyRouteOwnerDraft,
 		},
 	}
 }
@@ -72,7 +73,7 @@ func TestInboxVisibilityBlocksCompiledReplyPolicyClassification(t *testing.T) {
 		if dmSnap != nil {
 			t.Fatalf("excluded private DM received reply_policy snapshot: %+v", dmSnap)
 		}
-		if groupSnap == nil || groupSnap.Category != ReplyCategoryRoutineReply {
+		if groupSnap == nil || groupSnap.Category != record.ReplyCategoryRoutineReply {
 			t.Fatalf("allowed group did not receive compiled reply_policy snapshot: %+v", groupSnap)
 		}
 	})
@@ -84,7 +85,7 @@ func TestInboxVisibilityBlocksCompiledReplyPolicyClassification(t *testing.T) {
 		{
 			name: "gateReplyPolicyQueue",
 			run: func(t *testing.T, h *inboxHub, cfg *assistantwire.InboxReplyPolicyConfig, _ *InboxItem) {
-				h.Service.gateReplyPolicyQueue(t.Context(), compileReplyPolicy(cfg), time.Now().Add(-time.Hour))
+				h.Service.gateReplyPolicyQueue(t.Context(), record.CompileReplyPolicy(cfg), time.Now().Add(-time.Hour))
 			},
 		},
 	}

@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import PersonaWire
 
@@ -258,7 +259,7 @@ struct IslandPreview: View {
         .background(Capsule().fill(.black))
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(interfaceText("\(IslandPreview.describe(sides.left)), \(IslandPreview.describe(sides.right))"))
+        .accessibilityLabel(IslandPreviewText.sidesLabel(IslandPreview.describe(sides.left), IslandPreview.describe(sides.right)))
     }
 
     static func describe(_ cell: IslandCell) -> String {
@@ -266,11 +267,51 @@ struct IslandPreview: View {
         case let .needsYou(n): StateName.count(.needsYou, n)
         case let .working(n): StateName.count(.working, n)
         case let .unread(n): StateName.count(.unread, n)
-        case .timer: interfaceText(LocalizedStringResource("Timer", comment: "VoiceOver: the island side shows a timer"))
-        case .empty: interfaceText(LocalizedStringResource("Empty", comment: "VoiceOver: the island side is empty"))
+        case .timer: IslandPreviewText.timer
+        case .empty: IslandPreviewText.empty
         default: FleetText.stat(cell) ?? ""
         }
     }
+}
+
+/// Per-locale cache for Dynamic Island preview accessibility strings so `IslandPreview` / `IslandSharedPreview`
+/// redraws never repeat explicit-locale table lookups (P4, #48751).
+nonisolated enum IslandPreviewText {
+    private static let slotA = "\u{FFFC}"
+    private static let slotB = "\u{FFFD}"
+    private static let resolved = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
+
+    private static func kept(_ name: String, _ resolve: () -> String) -> String {
+        let key = interfaceTextLocale.identifier + "|" + name
+        if let known = resolved.withLock({ $0[key] }) { return known }
+        let text = resolve()
+        resolved.withLock { $0[key] = text }
+        return text
+    }
+
+    static var timer: String {
+        kept("timer") { interfaceText(LocalizedStringResource("Timer", comment: "VoiceOver: the island side shows a timer")) } // perf-ok: resolved once per locale
+    }
+
+    static var empty: String {
+        kept("empty") { interfaceText(LocalizedStringResource("Empty", comment: "VoiceOver: the island side is empty")) } // perf-ok: resolved once per locale
+    }
+
+    static func sidesLabel(_ left: String, _ right: String) -> String {
+        kept("sides") { interfaceText("\(slotA), \(slotB)") } // perf-ok: template resolved once per locale
+            .replacingOccurrences(of: slotA, with: left)
+            .replacingOccurrences(of: slotB, with: right)
+    }
+
+    static func sharedLabel(_ described: String) -> String {
+        kept("shared") { interfaceText("Shared with another app: \(slotA)") } // perf-ok: template resolved once per locale
+            .replacingOccurrences(of: slotA, with: described)
+    }
+
+    #if DEBUG
+    static var cachedEntriesForTests: Int { resolved.withLock(\.count) }
+    static func clearCachesForTests() { resolved.withLock { $0.removeAll() } }
+    #endif
 }
 
 /// The island beside another app's activity, for Settings › Notifications › Dynamic Island: our glyph by the camera, the other app's activity
@@ -298,7 +339,7 @@ struct IslandSharedPreview: View {
         }
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(interfaceText("Shared with another app: \(IslandPreview.describe(cell))"))
+        .accessibilityLabel(IslandPreviewText.sharedLabel(IslandPreview.describe(cell)))
     }
 }
 

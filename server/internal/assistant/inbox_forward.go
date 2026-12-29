@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/coalesce"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
@@ -398,7 +397,7 @@ func (idx *inboxForwardTodoIndex) match(it *InboxItem) (todoForwardMatch, bool) 
 			return m, true
 		}
 		return todoForwardMatch{}, false
-	} else if ambiguous || !inboxTaskLinkEligible(it) {
+	} else if ambiguous || !it.TaskLinkEligible() {
 		return todoForwardMatch{}, false
 	}
 	if m, decided := idx.matchChat(it); decided {
@@ -1250,20 +1249,17 @@ func (s *Service) deliverInboxForwardToTodo(ctx context.Context, it *InboxItem, 
 
 	// An event is evidence for the supervisor to verify, not authorization to restart a parked worker.
 	if it.NowKey() == NowDoneMuted || t.Supervision != nil && t.Supervision.parking() != nil {
-		// Peek without recording: commit the claim only after the supervisor accepts the relay, so a failed
-		// fallback's churn cannot suppress its own retry (#34981). A cross-channel echo still coalesces.
-		obs := s.inboxPRObservation(t, canonicalURL)
-		if s.prFeedback.prWindow.Peek(obs) != coalesce.VerdictEmit {
+		var delivery todoForwardDelivery
+		if !s.prFeedback.announceDelivered(s.inboxPRObservation(t, canonicalURL), func() bool {
+			delivery = s.fallbackInboxForwardToSupervisor(ctx, it, t, canonicalURL, envelope, reviewParked)
+			return delivery.status == TodoForwardFallback
+		}) {
 			return todoForwardDelivery{
 				status:       TodoForwardFallback,
 				reason:       "coalesced with the PR-status route",
 				commitLedger: true,
 				coalesced:    true,
 			}
-		}
-		delivery := s.fallbackInboxForwardToSupervisor(ctx, it, t, canonicalURL, envelope, reviewParked)
-		if delivery.status == TodoForwardFallback {
-			s.prFeedback.prWindow.Commit(obs)
 		}
 		return delivery
 	}

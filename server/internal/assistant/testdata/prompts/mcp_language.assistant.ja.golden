@@ -2461,7 +2461,7 @@
   },
   {
     "name": "kb_update",
-    "description": "dirs machine:path. Merge/unmerge alone. Tags win. remove_* unlinks. User-only: parent (\"\"=root), milestones (omit id to add), sources, mode, summary_policy (off keeps summary/one_line), refresh (rewrite now). retire_memory: project memory IDs from kb_get (main/bound lead).\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "dirs machine:path. Merge/unmerge alone. Tags win. remove_* unlinks. User-only: parent (\"\"=root), milestones, sources, mode, summary_policy off, refresh (rewrite now), republish_summary owner. retire_memory: kb_get IDs (main/bound lead).\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2530,6 +2530,9 @@
           "type": "boolean"
         },
         "refresh": {
+          "type": "boolean"
+        },
+        "republish_summary": {
           "type": "boolean"
         },
         "parent": {

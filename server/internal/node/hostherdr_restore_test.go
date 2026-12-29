@@ -189,7 +189,7 @@ func TestHerdrSendEvictsPaneAfterCodexFallbackPaste(t *testing.T) {
 				want = append(want, call("pane.send_keys", map[string]any{"pane_id": cxPane, "keys": []string{"enter"}}))
 			}
 			assertTrace(t, f.trace("agent.prompt", "pane.send_text", "pane.send_keys"), want)
-			if _, ok := n.agent(cxID); ok || n.hasPane(cxPane) || boundTo(n, cxPane) != "" || n.readonlyRegistry().Has(token) {
+			if _, ok := n.agent(cxID); ok || n.hasPane(cxPane) || boundTo(n, cxPane) != "" || n.readonlyReports.Make().Has(token) {
 				t.Fatal("send left the missing Codex pane visible or bound")
 			}
 		})
@@ -258,16 +258,15 @@ func TestHerdrPaneEvictionPreservesMigratedBinding(t *testing.T) {
 	named := &herdrSessions{Sessions: map[string]*herdrSession{"build": build}}
 	n.hosts = host.NewRegistry(newTestHerdrHostNamed(nil, named))
 	n.panes = boundPanes(map[string]string{old.PaneID: sidA, moved.PaneID: sidA})
-	seedLiveAgentLocked(n, sidA, moved)
-	n.hostBook.BeginMerge()
-	n.hostBook.AcceptAnswer(host.Herdr, 1, previous.Agents, nil)
-	n.hostBook.AcceptLayout(host.Herdr, 0, panes.NewLayout(nil, nil, previous.Panes, previous.PaneIndex, time.Time{}))
+	seedLiveAgent(n, sidA, moved)
+	seedHostAnswer(n, host.Herdr, 1, previous.Agents, nil)
+	n.panes.AcceptLayout(n.panes.View().Epoch(), host.Herdr, 0, panes.NewLayout(nil, nil, previous.Panes, previous.PaneIndex, time.Time{}))
 
 	n.refreshFinishedHerdrPane(old.PaneID)
-	if a, ok := n.agent(sidA); !ok || a.PaneID != moved.PaneID || n.panes.Session(moved.PaneID) != sidA {
+	if a, ok := n.agent(sidA); !ok || a.PaneID != moved.PaneID || n.panes.View().Session(moved.PaneID) != sidA {
 		t.Fatalf("eviction lost the migrated binding: %+v", a)
 	}
-	if n.hasPane(old.PaneID) || !n.hasPane(moved.PaneID) || n.panes.Session(old.PaneID) != "" {
+	if n.hasPane(old.PaneID) || !n.hasPane(moved.PaneID) || n.panes.View().Session(old.PaneID) != "" {
 		t.Fatal("eviction did not remove just the old pane")
 	}
 	cached, ok := build.LastLayout()

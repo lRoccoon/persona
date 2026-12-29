@@ -145,7 +145,7 @@ func TestInboxChainSynthesizedForOldItems(t *testing.T) {
 	}
 	b := newInbox()
 	b.look().Items()[old.ID] = old
-	b.noteSent(old, at.Add(2*time.Hour))
+	b.NoteSentLocked(old, at.Add(2*time.Hour))
 	if k := chainKinds(old); len(k) != 3 || k[0] != ChainReceived || k[1] != ChainTriaged || k[2] != ChainSent || old.Chain[2].ID != "c3" {
 		t.Fatalf("kept: %v %+v", k, old.Chain)
 	}
@@ -256,7 +256,7 @@ func TestInboxChainKeepsTheNewest(t *testing.T) {
 	it := &InboxItem{ID: "x", Lark: &InboxLark{FeedID: "f"}, Last: "1"}
 	b.noteReceived(it, inboxSeen{}, nil)
 	for range chainMax + 5 {
-		b.noteSent(it, time.Now())
+		b.NoteSentLocked(it, time.Now())
 	}
 	if len(it.Chain) != chainMax || it.Chain[len(it.Chain)-1].ID != "c56" {
 		t.Fatalf("%d entries, last %s", len(it.Chain), it.Chain[len(it.Chain)-1].ID)

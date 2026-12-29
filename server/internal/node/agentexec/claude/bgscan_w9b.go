@@ -115,12 +115,10 @@ func OwnsPane(c BgProc, id, owner string, panePID int) bool {
 }
 
 // ListedIn reports whether the hosts' rows show a claude in one of panes.
-func ListedIn(hosts iter.Seq2[string, []host.Agent], panes []string) bool {
-	for _, agents := range hosts {
-		for _, a := range agents {
-			if a.Agent == "claude" && slices.Contains(panes, a.PaneID) {
-				return true
-			}
+func ListedIn(rows iter.Seq[host.Agent], panes []string) bool {
+	for a := range rows {
+		if a.Agent == "claude" && slices.Contains(panes, a.PaneID) {
+			return true
 		}
 	}
 	return false
@@ -129,23 +127,21 @@ func ListedIn(hosts iter.Seq2[string, []host.Agent], panes []string) bool {
 // ListedPanes sorts the panes the hosts' rows show an agent in by whose it is: a
 // claude that runs session id or none a host knows, any agent of another
 // session, and another session's agent that is no claude.
-func ListedPanes(hosts iter.Seq2[string, []host.Agent], id string) (current, otherSession, otherRuntime map[string]bool) {
+func ListedPanes(rows iter.Seq[host.Agent], id string) (current, otherSession, otherRuntime map[string]bool) {
 	current, otherSession, otherRuntime = map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for _, agents := range hosts {
-		for _, a := range agents {
-			if a.PaneID == "" {
-				continue
+	for a := range rows {
+		if a.PaneID == "" {
+			continue
+		}
+		if sid := a.SessionID(); sid != "" && sid != id {
+			if a.Agent != "claude" {
+				otherRuntime[a.PaneID] = true
 			}
-			if sid := a.SessionID(); sid != "" && sid != id {
-				if a.Agent != "claude" {
-					otherRuntime[a.PaneID] = true
-				}
-				otherSession[a.PaneID] = true
-				continue
-			}
-			if a.Agent == "claude" {
-				current[a.PaneID] = true
-			}
+			otherSession[a.PaneID] = true
+			continue
+		}
+		if a.Agent == "claude" {
+			current[a.PaneID] = true
 		}
 	}
 	return current, otherSession, otherRuntime

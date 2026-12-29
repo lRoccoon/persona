@@ -254,7 +254,7 @@ func TestNeedsYouIsToldOnceMoreForWhatChangedMeanwhile(t *testing.T) {
 func TestHeldNeedsAHold(t *testing.T) {
 	b, _, _ := loaded(t, &item{ID: "a"})
 	b.Hold()
-	if b.TryHold() || b.Held().Items()["a"] == nil {
+	if b.mu.TryLock() || b.Held().Items()["a"] == nil {
 		t.Fatal("the items were not held")
 	}
 	b.Release()

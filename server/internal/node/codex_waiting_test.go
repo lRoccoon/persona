@@ -3,6 +3,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -89,7 +90,7 @@ func TestCodexFirstMessageFromTheApp(t *testing.T) {
 		if id == startThread {
 			saved = v
 		}
-		if n.codexAttachedThread(s.SessionID) == "" { // takes n.mu, which no write holds
+		if n.panes.View().Attached(s.SessionID) == "" { // takes n.mu, which no write holds
 			return
 		}
 		if wrote = append(wrote, id); len(wrote) == 1 { // another writer comes while the promotion writes
@@ -131,7 +132,7 @@ func TestCodexFirstMessageFromTheApp(t *testing.T) {
 	mu.Unlock()
 	start := sessionStartParams{SessionID: s.SessionID} // a start still named after the row
 	_, _, err = n.prepareSessionStart(t.Context(), "session.start", &start, nil)
-	if n.codexWaitByID(s.SessionID) != nil || n.codexAttachedThread(s.SessionID) != startThread || err != nil || start.SessionID != startThread {
+	if n.panes.View().WaitByID(s.SessionID) != nil || n.panes.View().Attached(s.SessionID) != startThread || err != nil || start.SessionID != startThread {
 		t.Fatal("the row did not become the thread", err, start.SessionID)
 	}
 	<-queued
@@ -183,7 +184,7 @@ func TestCodexFirstMessageRefusals(t *testing.T) {
 	if typed := f.trace("pane.send_text", "pane.send_keys"); len(typed) != 0 {
 		t.Errorf("typed %q", typed)
 	}
-	if n.codexWaitByID(s.SessionID) == nil {
+	if n.panes.View().WaitByID(s.SessionID) == nil {
 		t.Error("the row went")
 	}
 }
@@ -283,19 +284,19 @@ func TestCodexWaitingRowsInOneDirectory(t *testing.T) {
 	f.setScreen("w1:p2", cxReady)
 	f.setScreen("w1:p3", cxReady)
 	n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w2, w3}, true)
-	if got := n.codexAttachedThread(w3.ID()); got != threadB {
+	if got := n.panes.View().Attached(w3.ID()); got != threadB {
 		t.Fatalf("p3 has %q", got)
 	}
 	if again := n.codexWaitOf("w1:p3"); again != nil { // the pane is the thread's now: no row made again from its record
 		t.Fatalf("p3 waits again as %s", again.ID())
 	}
-	if n.codexWaitByID(w2.ID()) == nil {
+	if n.panes.View().WaitByID(w2.ID()) == nil {
 		t.Fatal("p2 took a thread its screen does not show")
 	}
 	// A's first message on p2's screen, and on no other waiting pane's: p2 takes it.
 	f.setScreen("w1:p2", "› make the tests pass\n\n• Working (3s • esc to interrupt)\n\n› Ask Codex to do anything\n")
 	n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w2}, true)
-	if got := n.codexAttachedThread(w2.ID()); got != threadA {
+	if got := n.panes.View().Attached(w2.ID()); got != threadA {
 		t.Fatalf("p2 has %q", got)
 	}
 	byPane := map[string]string{}
@@ -382,14 +383,14 @@ func TestCodexWaitingRowsAmbiguousScreens(t *testing.T) {
 	f.setScreen("w1:p2", shown)
 	f.setScreen("w1:p3", shown)
 	n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w2, w3}, true)
-	if n.codexWaitByID(w2.ID()) == nil || n.codexWaitByID(w3.ID()) == nil {
+	if n.panes.View().WaitByID(w2.ID()) == nil || n.panes.View().WaitByID(w3.ID()) == nil {
 		t.Fatal("attached a message two panes show")
 	}
 	f.setScreen("w1:p3", cxReady)
 	writeWaitRollout(t, home, cwd, "01a19a00-0000-7000-8000-00000000000b", time.Now().Add(-5*time.Second), "other words")
 	clearRolloutCache(home)
 	n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w2, w3}, true)
-	if n.codexWaitByID(w2.ID()) == nil {
+	if n.panes.View().WaitByID(w2.ID()) == nil {
 		t.Fatal("attached one of two new threads")
 	}
 }
@@ -404,11 +405,11 @@ func TestCodexWaitingRowAfterARestart(t *testing.T) {
 	n.panes = boundPanes(n.state.panes()) // what a new process has: the binding and the record only
 	n.mu.Unlock()
 	rows := rowsIn(t, n, "w1:p2")
-	again := n.codexWaitByID(old.ID())
+	again := n.panes.View().WaitByID(old.ID())
 	if len(rows) != 1 || rows[0].SessionID != old.ID() || !rows[0].AwaitingFirstMessage || rows[0].Status != proto.StatusIdle || again == nil || again == old {
 		t.Fatalf("not known again: %+v", rows)
 	}
-	if n.attachCodexWait(t.Context(), old, startThread, "a look begun before") || n.codexWaitByID(old.ID()) != again || boundTo(n, "w1:p2") != old.ID() {
+	if n.attachCodexWait(t.Context(), old, startThread, "a look begun before") || n.panes.View().WaitByID(old.ID()) != again || boundTo(n, "w1:p2") != old.ID() {
 		t.Fatal("a row that is gone took a thread for the one that has its id now")
 	}
 }
@@ -421,7 +422,7 @@ func TestCodexWaitingRowGoesWithCodex(t *testing.T) {
 	mustNoErr(t, err)
 	n.openCodexWait(context.Background(), "w1:p2", cwd, "codex", "", modelExecution{}, time.Now(), token)
 	w := n.codexWaitOf("w1:p2")
-	if g, ok := n.readonlyRegistry().Grant(token); !ok || g.Pane() != w.Pane() || g.Session() != w.ID() || g.Ready() == nil {
+	if g, ok := n.readonlyReports.Make().Grant(token); !ok || g.Pane() != w.Pane() || g.Session() != w.ID() || g.Ready() == nil {
 		t.Fatalf("the row did not take its start's grant: %+v", g)
 	}
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
@@ -431,10 +432,10 @@ func TestCodexWaitingRowGoesWithCodex(t *testing.T) {
 		n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w}, false)
 	}
 	n.lookForCodexThreads(time.Millisecond, nil) // no row waits: the look ends
-	if n.codexWaitByID(w.ID()) != nil || len(n.codexLooks) != 0 {
+	if n.panes.View().WaitByID(w.ID()) != nil || len(n.codexLooks) != 0 {
 		t.Fatalf("the row, or what the looks for it came to, stayed: %v", n.codexLooks)
 	}
-	if bound := boundTo(n, "w1:p2"); bound != "" || n.readonlyRegistry().Has(token) {
+	if bound := boundTo(n, "w1:p2"); bound != "" || n.readonlyReports.Make().Has(token) {
 		t.Errorf("pane still bound to %q, or its grant stayed", bound)
 	}
 }
@@ -452,8 +453,8 @@ func TestCodexWaitingRowGoesWithItsLostPane(t *testing.T) {
 		t.Fatal("renamed a row whose pane is gone")
 	}
 	st, _ := n.state.get(w.ID())
-	if n.codexWaitByID(w.ID()) != nil || boundTo(n, "w1:p2") != "" || n.readonlyRegistry().Has(token) || st.Pane != "" {
-		t.Errorf("row waits %v, pane bound to %q, granted %v, saved as %q", n.codexWaitByID(w.ID()) != nil, boundTo(n, "w1:p2"), n.readonlyRegistry().Has(token), st.Pane)
+	if n.panes.View().WaitByID(w.ID()) != nil || boundTo(n, "w1:p2") != "" || n.readonlyReports.Make().Has(token) || st.Pane != "" {
+		t.Errorf("row waits %v, pane bound to %q, granted %v, saved as %q", n.panes.View().WaitByID(w.ID()) != nil, boundTo(n, "w1:p2"), n.readonlyReports.Make().Has(token), st.Pane)
 	}
 	// The host lists a Codex there again.
 	if rows := rowsIn(t, n, "w1:p2"); len(rows) != 1 || !isCodexWaitID(rows[0].SessionID) || rows[0].SessionID == w.ID() {
@@ -481,13 +482,13 @@ func TestCodexWaitingRowTakesTheThreadItsTitleNames(t *testing.T) {
 	for _, title := range []string{"Same name | proj", "Fix the sched... | proj", "[ ! ] Action Required | proj"} {
 		list(title)
 		n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w}, false)
-		if n.codexWaitByID(w.ID()) == nil {
+		if n.panes.View().WaitByID(w.ID()) == nil {
 			t.Fatalf("attached the title %q", title)
 		}
 	}
 	list("[ ! ] Action Required |   Fix the scheduler | proj")
 	n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w}, false)
-	if got := n.codexAttachedThread(w.ID()); got != old {
+	if got := n.panes.View().Attached(w.ID()); got != old {
 		t.Fatalf("attached %q", got)
 	}
 }
@@ -506,8 +507,8 @@ func TestCodexWaitingRowStopsScanningForAThreadNotItsOwn(t *testing.T) {
 	for range codexJudgeLooks + 3 {
 		n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w}, false)
 	}
-	if scans != codexJudgeLooks || n.codexWaitByID(w.ID()) == nil {
-		t.Fatalf("%d scans (want %d), row waits %v", scans, codexJudgeLooks, n.codexWaitByID(w.ID()) != nil)
+	if scans != codexJudgeLooks || n.panes.View().WaitByID(w.ID()) == nil {
+		t.Fatalf("%d scans (want %d), row waits %v", scans, codexJudgeLooks, n.panes.View().WaitByID(w.ID()) != nil)
 	}
 	n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w}, true) // the periodic one still looks
 	if scans != codexJudgeLooks+1 {
@@ -584,13 +585,14 @@ func holdOpenPID(t *testing.T, path string) int {
 // A revoked guest's record is not written, yet its thread takes the pane, with the grant.
 func TestCodexWaitPromotionToARevokedGuest(t *testing.T) {
 	n, _, _, _ := codexWaitHerdr(t)
-	w := n.codexWaitByID(startWaiting(t, n).SessionID)
+	id := startWaiting(t, n).SessionID
+	w := n.panes.View().WaitByID(id)
 	n.state.revokeGuest(startThread, guestMeeting)
 	saved := map[string]sessionState{}
 	n.state.persist = func(id string, v sessionState) { saved[id] = v }
 	tok := bindReadonlyReport(t, n, "w1:p2", w.ID())
 	attached := n.attachCodexWait(t.Context(), w, startThread, "revoked target")
-	g, _ := n.readonlyRegistry().Grant(tok)
+	g, _ := n.readonlyReports.Make().Grant(tok)
 	if row, wrote := saved[w.ID()]; !attached || boundTo(n, "w1:p2") != startThread || g.Session() != startThread || len(saved) != 1 || !wrote || row.Pane != "" {
 		t.Errorf("attached %v, pane bound to %q, grant for %q, wrote %+v", attached, boundTo(n, "w1:p2"), g.Session(), saved)
 	}
@@ -601,17 +603,16 @@ func TestCodexWaitPromotionToARevokedGuest(t *testing.T) {
 
 func TestCodexWaitPromotionPreservesExistingTargetAndGrant(t *testing.T) {
 	n, _, _, _ := codexWaitHerdr(t)
-	w := n.codexWaitByID(startWaiting(t, n).SessionID)
+	id := startWaiting(t, n).SessionID
+	w := n.panes.View().WaitByID(id)
 	target := sessionState{Pane: "old", Launcher: "old", Cwd: "/old", SegmentRetired: true, RetiredAtEpoch: 7, MinSegmentEpoch: 5, SegmentOperation: "op", SegmentInputs: []string{"in"}, Compaction: &proto.Compaction{State: proto.CompactionDone}, IdleCompaction: &idleCompactionState{Tokens: 7}, AutomaticCompacts: []automaticCompact{{AfterSeq: 2}}, DiscussionLedger: "ledger", CodexGoalPause: &codexGoalPauseOwnership{Turn: "turn"}, AgyIdleUncompactable: &agyIdleUncompactableState{}, AgyIdleCompacted: &agyIdleCompactedState{}, CreationID: "creation", Incarnation: "inc", TodoCreationID: "todo", StopCause: proto.StopUser, StopCauseAt: 11, RemoteAgent: true, Guest: []string{"kb_search"}, GuestKind: "meeting", GuestWebRead: new(bool), GuestRoomID: "room", RevokedGuestRoomID: "revoked", ExternalResume: true, LaunchTranscript: "transcript", StartOpID: "start", IsSubagent: true, ParentSessionID: "parent", ParentMachineID: "machine", SubagentOrigin: "origin"}
 	n.state.put(startThread, target)
 	saved := map[string]sessionState{}
 	n.state.persist = func(id string, v sessionState) { saved[id] = v }
 	tok := bindReadonlyReport(t, n, "w1:p2", w.ID())
 	listed := map[string]bool{w.ID(): true} // as a list being built holds it
-	n.mu.Lock()
-	seedLiveAgentLocked(n, w.ID(), host.Agent{Agent: "codex", PaneID: w.Pane()})
-	seedOnAgentsListLocked(n, listed)
-	n.mu.Unlock()
+	seedLiveAgent(n, w.ID(), host.Agent{Agent: "codex", PaneID: w.Pane()})
+	seedOnAgentsList(n, listed)
 	if !n.attachCodexWait(t.Context(), w, startThread, "existing target") || !listed[w.ID()] || listed[startThread] {
 		t.Fatalf("waiting row did not promote, or the map a build holds was edited: %v", listed)
 	}
@@ -619,10 +620,104 @@ func TestCodexWaitPromotionPreservesExistingTargetAndGrant(t *testing.T) {
 	if got.SegmentRetired != target.SegmentRetired || got.RetiredAtEpoch != 7 || got.MinSegmentEpoch != 5 || got.SegmentOperation != "op" || !slices.Equal(got.SegmentInputs, target.SegmentInputs) || got.Compaction != target.Compaction || got.IdleCompaction != target.IdleCompaction || len(got.AutomaticCompacts) != 1 || got.DiscussionLedger != "ledger" || got.CodexGoalPause != target.CodexGoalPause || got.AgyIdleUncompactable != target.AgyIdleUncompactable || got.AgyIdleCompacted != target.AgyIdleCompacted || got.CreationID != "creation" || got.Incarnation != "inc" || got.TodoCreationID != "todo" || got.StopCause != proto.StopUser || got.StopCauseAt != 11 || !got.RemoteAgent || !slices.Equal(got.Guest, target.Guest) || got.GuestKind != "meeting" || got.GuestWebRead == nil || got.GuestRoomID != "room" || got.RevokedGuestRoomID != "revoked" || !got.ExternalResume || got.LaunchTranscript != "transcript" || got.StartOpID != "start" || !got.IsSubagent || got.ParentSessionID != "parent" || got.ParentMachineID != "machine" || got.SubagentOrigin != "origin" || got.Pane != "w1:p2" {
 		t.Fatalf("promotion lost target state: %+v", got)
 	}
-	g, gok := n.readonlyRegistry().Grant(tok)
+	g, gok := n.readonlyReports.Make().Grant(tok)
 	pt, pok := saved[startThread]
 	pw, wok := saved[w.ID()]
 	if !gok || g.Session() != startThread || g.Pane() != "w1:p2" || !pok || !wok || pw.Pane != "" || pt.CreationID != "creation" || pt.TodoCreationID != "todo" || pt.StopCauseAt != 11 || pt.GuestKind != "meeting" || !pt.SegmentRetired || !pt.RemoteAgent || pt.Compaction != target.Compaction || !slices.Equal(pt.Guest, target.Guest) {
 		t.Fatalf("promotion grant=%+v ok=%v persistence target=%+v row=%+v", g, gok, pt, pw)
+	}
+}
+
+// waitingRow is a node with a Codex that waits in w1:p2 for its first message.
+func waitingRow(t *testing.T) (*Node, *fakeHerdr, *panes.Wait) {
+	t.Helper()
+	n, f, home, cwd := codexWaitNode(t)
+	writeWaitRollout(t, home, cwd, startThread, time.Now(), "First words") // the thread its Codex is found to run
+	f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", "", proto.StatusIdle, "w1:p2", "w1:t2", "w1", cwd, "")}, nil))
+	n.openCodexWait(t.Context(), "w1:p2", cwd, "codex", "", modelExecution{}, time.Now(), "")
+	return n, f, n.codexWaitOf("w1:p2")
+}
+
+// A scan whose merge is refused leaves no word of a thread behind for the row to be attached by.
+func TestARefusedScanTellsAWaitingRowNothing(t *testing.T) {
+	n, _, w := waitingRow(t)
+	row := host.Agent{Agent: "codex", PaneID: w.Pane()}
+	named := row
+	named.AgentSession = &host.AgentSession{Source: "herdr:codex", Agent: "codex", Kind: "id", Value: startThread}
+	epoch, _ := n.panes.BeginRefresh(host.Herdr)
+	older, _, err := n.panes.AcceptAnswers(epoch, nil, false)
+	mustNoErr(t, err)
+	newer, _, err := n.panes.AcceptAnswers(epoch, nil, false)
+	mustNoErr(t, err)
+	if committed, _ := n.setAgentsAtGen([]host.Agent{row}, epoch, newer, nil); !committed {
+		t.Fatal("the newer scan was refused")
+	}
+	if committed, _ := n.setAgentsAtGen([]host.Agent{named}, epoch, older, nil); committed {
+		t.Fatal("the older scan was taken")
+	}
+	if thread, titled := w.Threads(); thread != "" || titled != "" {
+		t.Fatalf("the refused scan named %q %q", thread, titled)
+	}
+	last, _, err := n.panes.AcceptAnswers(epoch, nil, false)
+	mustNoErr(t, err)
+	if committed, _ := n.setAgentsAtGen([]host.Agent{named}, epoch, last, nil); !committed {
+		t.Fatal("the last scan was refused")
+	}
+	if thread, _ := w.Threads(); thread != startThread {
+		t.Fatalf("the scan that was taken named %q", thread)
+	}
+}
+
+// The look for a thread outlasts its connection by a round. What it finds then ends or moves no grant that the next
+// connection gave in the pane.
+func TestALookOfAnEndedConnectionEndsNoGrant(t *testing.T) {
+	for name, tc := range map[string]struct {
+		next string // whom the next connection has in the pane: the same row, or another session
+		look func(n *Node, w *panes.Wait)
+	}{
+		"its Codex is gone": {sidB, func(n *Node, w *panes.Wait) {
+			for range codexWaitGone {
+				n.codexWaitGone(t.Context(), w)
+			}
+		}},
+		"its thread came": {"", func(n *Node, w *panes.Wait) { n.attachCodexWait(t.Context(), w, startThread, "the last round") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			old, f, w := waitingRow(t)
+			life, end := context.WithCancel(t.Context())
+			old.serveCtx = life
+			next := &Node{state: newState(), bin: old.bin}
+			next.readonlyReports.Set(old.readonlyReports.Make())
+			end()
+			session := cmp.Or(tc.next, w.ID())
+			token := bindReadonlyReport(t, next, w.Pane(), session)
+			f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+			f.reply("pane.get", map[string]any{"pane": map[string]any{"pane_id": w.Pane(), "agent": nil}})
+			_ = old.refreshHosts(t.Context())
+			tc.look(old, w)
+			if old.panes.View().WaitByID(w.ID()) == w {
+				t.Fatal("the row still waits: the look did nothing")
+			}
+			if g, ok := next.readonlyReports.Get().Grant(token); !ok || g.Session() != session {
+				t.Fatalf("the next connection's grant is there %v, for %q, want %q", ok, g.Session(), session)
+			}
+		})
+	}
+}
+
+// Who finds the thread in the pane finds what its record allows: the two change under one lock.
+func TestAThreadIsNotInItsPaneBeforeItsRecord(t *testing.T) {
+	n, _, w := waitingRow(t)
+	n.state.update(w.ID(), func(v *sessionState) bool { v.DispatchReadonly = true; return true })
+	n.state.mu.Lock() // a reader of the records, with the promotion between its two changes if it lets anybody in
+	done := crossing(func() { n.attachCodexWait(t.Context(), w, startThread, "test") })
+	bound, recorded := n.panes.View().Session(w.Pane()), n.state.Sessions[startThread].DispatchReadonly
+	n.state.mu.Unlock()
+	<-done
+	if bound == startThread && !recorded {
+		t.Error("the pane was the thread's while its record had no restriction")
+	}
+	if st, _ := n.state.get(startThread); n.panes.View().Session(w.Pane()) != startThread || !st.DispatchReadonly {
+		t.Errorf("the pane is %q's, readonly %v", n.panes.View().Session(w.Pane()), st.DispatchReadonly)
 	}
 }

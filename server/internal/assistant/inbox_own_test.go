@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/connector"
 )
 
@@ -39,7 +40,7 @@ func TestInboxRepliesGoToTheirConnector(t *testing.T) {
 		m.sent[0]["mailbox"] != "INBOX" || m.sent[0]["text"] != "收到" {
 		t.Fatalf("mail reply: %v %+v %+v", err, out, m.sent)
 	}
-	if _, err := h.Service.replyInbox(ctx, "orphan", "x"); err != errCannotReply {
+	if _, err := h.Service.replyInbox(ctx, "orphan", "x"); err != record.ErrCannotReply {
 		t.Fatalf("orphan: %v", err)
 	}
 	if _, err := h.Service.replyInbox(ctx, "example:1", "看过了"); err != nil || len(rc.got) != 1 ||

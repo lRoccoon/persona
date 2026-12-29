@@ -8,11 +8,11 @@ extension View {
     }
 }
 
-// The sidebar's Directions group (the leader directions), opened up (#4352, docs/apple/sidebar.md "Pinned directions"):
-// each lead's row (#4331's, with its "N working · N need you") gets a chevron that folds open its to-dos, each with
-// its state; a to-do folds open to its Agents, an Agent to its sub-Agents. All of it is the hub's direction tree
-// (`AppModel.directionTree`, the one the counts come from too). Kept apart from AssistantSidebar.swift, which only
-// places these rows. The secretary group has no row here: the main conversation's row stands for it.
+// Direction rows (#4331, #4352, docs/apple/sidebar.md "Directions, pinned chats, and sidebar tag groups").
+// A direction’s conversation row gets a chevron for open to-dos or visible filed sessions.
+// It expands to show open to-dos and their states. Each to-do expands to Agents, and each Agent to sub-Agents.
+// The hub supplies the tree and counts (`AppModel.directionTree`). AssistantSidebar.swift places these rows.
+// Main Chat represents the secretary group.
 // Ordinary pinned conversations (#31269) are not directions: when the sidebar conversation tree is enabled, they use
 // `home == .conversation` like other ordinary chats and never enter `DirectionFiledRows`.
 // With the hub's `direction_sessions` (#11516) the open row also lists the live sessions filed there, then All ›,

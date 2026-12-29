@@ -20,7 +20,7 @@ func failInboxForRetry(h *inboxHub, it *InboxItem) {
 	h.Service.inbox.Hold()
 	defer h.Service.inbox.Release()
 	it.Recap = "The current quote is ready"
-	h.Service.inbox.failHandling(it, "The previous attempt timed out", time.Now().Add(-time.Hour))
+	h.Service.inbox.FailHandlingLocked(it, "The previous attempt timed out", time.Now().Add(-time.Hour))
 }
 
 func retryInboxCall(t *testing.T, h *inboxHub, id string, role ...string) (int, map[string]any) {
@@ -88,15 +88,15 @@ func TestInboxRetryDeliversPendingNotes(t *testing.T) {
 	const readNotice = "已经在来源里看过这件事的最新消息"
 
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: first}, true, now)
+	it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: first}, true, now)
 	for range 16 {
-		h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: "Keep checking the quote"}, true, now)
+		it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: "Keep checking the quote"}, true, now)
 	}
 	it.Last, it.Context = "101", source
 	h.Service.inbox.Release()
 	h.Service.saveWrites(ctx, h.Service.inbox.escalate(now.Add(-time.Hour), now), "its escalation")
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: instruction}, true, now)
+	it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: instruction}, true, now)
 	h.Service.inbox.Release()
 
 	h.f.mu.Lock()
@@ -107,7 +107,7 @@ func TestInboxRetryDeliversPendingNotes(t *testing.T) {
 	h.Service.sweepInboxAgents(ctx, cfg, failedAt)
 	// A source read can join the deferred queue after handling has failed.
 	h.Service.inbox.Hold()
-	h.Service.inbox.queueInboxWake(it, inboxNote{Name: prompts.NoteSelfRead}, false, failedAt)
+	it.QueueWake(inboxNote{Name: prompts.NoteSelfRead}, false, failedAt)
 	h.Service.inbox.Release()
 	row := inboxAgentStoppedSnapshot(t, h, it)
 	if row.Handling.State != HandlingFailed || row.Agent.Of != row.Last || len(row.Agent.Pending) != 20 || len(h.f.sentToAgents()) != 0 {

@@ -116,7 +116,7 @@ func TestSwitchIdleWithoutAHerdrServer(t *testing.T) {
 			}
 			stopHerdr(t, n, others...)
 			if tc.last != "" {
-				n.hostBook.AcceptAnswer(host.Herdr, 1, []host.Agent{claudeIn("w1:p1", sidB, tc.last)}, nil)
+				seedHostAnswer(n, host.Herdr, 1, []host.Agent{claudeIn("w1:p1", sidB, tc.last)}, nil)
 			}
 			if pid := os.Getpid(); tc.claude != "" {
 				writeTranscript(t, n.home, cwd, sidA, time.Now(), `{"type":"custom-title","customTitle":"x"}`)

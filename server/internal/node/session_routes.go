@@ -317,12 +317,11 @@ func (n *Node) attachSessionRoutes(rows []proto.Session, agents map[string]host.
 // doctorSessionRoutesList returns all sessions on this node that currently have more than one Persona-side route,
 // sorted by session ID. Runs purely in memory with no disk I/O or subprocesses.
 func (n *Node) doctorSessionRoutesList() []doctorSessionRoutes {
-	n.mu.Lock()
-	agents := make(map[string]host.Agent, n.panes.AgentCount())
-	for id, a := range n.panes.Agents() {
+	v := n.panes.View()
+	agents := make(map[string]host.Agent, v.AgentCount())
+	for id, a := range v.Agents() {
 		agents[id] = a
 	}
-	n.mu.Unlock()
 
 	idx := n.collectSessionRoutes(agents)
 	seen := map[string]bool{}

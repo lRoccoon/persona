@@ -50,9 +50,7 @@ func TestStartKeysGoOnlyIntoAKeptTab(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
-	n.mu.Lock()
-	seedLiveAgentLocked(n, "later", host.Agent{Agent: "claude", PaneID: "w1:p2"}) // an agent came up there after all
-	n.mu.Unlock()
+	seedLiveAgent(n, "later", host.Agent{Agent: "claude", PaneID: "w1:p2"}) // an agent came up there after all
 	if _, err := request(t, n, "start.keys", map[string]any{"pane": "w1:p2", "keys": []string{"y"}}); rpcCode(err) != "start_tab_gone" {
 		t.Errorf("typed into an agent's pane: %v", err)
 	}

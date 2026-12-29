@@ -23,7 +23,7 @@ function stepIcon(step: ReadinessStep): IconName {
 export function ReadinessCard({ gate }: { gate: ReadinessGate }) {
   const step = gate.step;
   if (!step) return null;
-  const act = (id: string) => runAction(id, { launcher: step.launcher, onHelp: gate.help, onConfirm: gate.confirm, onPickModel: gate.onPickModel });
+  const act = (id: string) => runAction(id, { launcher: step.launcher, code: step.code, onHelp: gate.help, onConfirm: gate.confirm, onPickModel: gate.onPickModel });
   const [main, alts] = stepActions(step, gate.picked);
   const problem = step.state === "problem";
   const probe = gate.readiness?.probe;
@@ -131,7 +131,7 @@ export function FailureCard({ failure, onClose, onHelp, onConfirm, onRetry }: { 
             </Button>
           )}
           {action && (
-            <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(action, { launcher: failure.launcher, onHelp, onConfirm })}>
+            <Button tone="primary" size="sm" className="touch-hit" onClick={() => runAction(action, { launcher: failure.launcher, code: failure.code, onHelp, onConfirm })}>
               {actionLabel(action)}
             </Button>
           )}

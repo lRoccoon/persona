@@ -12226,6 +12226,40 @@ type MachinesExecResult struct {
 	Cancelled  bool  `json:"cancelled,omitempty"`
 }
 
+// NodesErrorCode: error.code the hub or computer node answers for nodes.call besides the base ErrorCode
+// (permission_denied, unsupported): offline (the target computer is not connected) and not_running (the extension's
+// program is not running on that computer).
+const (
+	NodesErrorCodeOffline    = "offline"
+	NodesErrorCodeNotRunning = "not_running"
+)
+
+// NodesErrorCodes are the values of NodesErrorCode, in order.
+var NodesErrorCodes = []string{"offline", "not_running"}
+
+// NodesCallPayload: opaque JSON parameters forwarded verbatim by the hub to the extension's program on the target
+// computer.
+// It stays opaque: Node program call parameters are defined by each extension's own node protocol and forwarded
+// verbatim by the hub.
+type NodesCallPayload json.RawMessage
+
+// MarshalJSON writes the JSON as it is (null when empty).
+func (v NodesCallPayload) MarshalJSON() ([]byte, error) { return json.RawMessage(v).MarshalJSON() }
+
+// UnmarshalJSON keeps a copy of the JSON as it is.
+func (v *NodesCallPayload) UnmarshalJSON(data []byte) error {
+	return (*json.RawMessage)(v).UnmarshalJSON(data)
+}
+
+// NodesCallParams: nodes.call (requires a node section in the manifest, no extra permissions.hub scope): call one
+// extension-protocol method on this extension's program running on an enabled computer.
+type NodesCallParams struct {
+	Machine HubMachineID `json:"machine"`
+	// The extension-protocol method answered by the computer's program.
+	Method string           `json:"method"`
+	Params NodesCallPayload `json:"params,omitempty"`
+}
+
 // BrowserMachinesParams: browser.machines (browser.run): list computers that have a browser backend enabled.
 type BrowserMachinesParams struct {
 	// Optional backend filter (e.g. ego, cdp). Empty returns all backends.
@@ -17914,6 +17948,7 @@ var newDef = map[string]func() any{
 	"MachinesStatusResult":                func() any { return new(MachinesStatusResult) },
 	"MachinesExecParams":                  func() any { return new(MachinesExecParams) },
 	"MachinesExecResult":                  func() any { return new(MachinesExecResult) },
+	"NodesCallParams":                     func() any { return new(NodesCallParams) },
 	"BrowserMachinesParams":               func() any { return new(BrowserMachinesParams) },
 	"BrowserMachine":                      func() any { return new(BrowserMachine) },
 	"BrowserMachinesResult":               func() any { return new(BrowserMachinesResult) },
@@ -18268,6 +18303,7 @@ var Calls = map[string]Call{
 	"machines.status":                  {Name: "machines.status", From: "program", Params: "MachinesStatusParams", Result: "MachinesStatusResult"},
 	"machines.usage_snapshot":          {Name: "machines.usage_snapshot", From: "program", Params: "MachineUsageParams", Result: "MachineUsageSnapshot"},
 	"machines.exec":                    {Name: "machines.exec", From: "program", Params: "MachinesExecParams", Result: "MachinesExecResult"},
+	"nodes.call":                       {Name: "nodes.call", From: "program", Params: "NodesCallParams", Result: ""},
 	"browser.machines":                 {Name: "browser.machines", From: "program", Params: "BrowserMachinesParams", Result: "BrowserMachinesResult"},
 	"browser.run":                      {Name: "browser.run", From: "program", Params: "BrowserRunParams", Result: "BrowserRunResult"},
 	"device.relay.devices":             {Name: "device.relay.devices", From: "program", Params: "DeviceRelayDevicesParams", Result: "DeviceRelayDevicesResult"},

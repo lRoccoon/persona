@@ -3,20 +3,49 @@ import SwiftUI
 import PersonaWire
 
 /// One element of a Feishu interactive card as the Lark gateway projects it (`CardNode`): a tag, text, style,
-/// children and the per-tag extras (image, options, items, persons…). Kept as raw JSON.
-nonisolated struct LarkCardNode {
+/// children and the per-tag extras (image, options, items, persons…). Kept as raw JSON with a stable structural path ID
+/// so `ForEach` rows preserve identity without `id: \.offset` (P6, #48751).
+nonisolated struct LarkCardNode: Identifiable {
     var raw: JSONValue
+    var id: String
 
-    init(_ raw: JSONValue) { self.raw = raw }
-    init?(_ raw: JSONValue?) {
+    init(_ raw: JSONValue, path: String = "root") {
+        self.raw = raw
+        self.id = path
+    }
+    init?(_ raw: JSONValue?, path: String = "root") {
         guard let raw, raw.object != nil else { return nil }
         self.raw = raw
+        self.id = path
     }
 
     var tag: String { raw["tag"]?.string ?? "" }
     var text: String? { raw["text"]?.string }
     var url: String? { raw["url"]?.string }
-    var children: [LarkCardNode] { (raw["children"]?.array ?? []).compactMap { LarkCardNode($0) } }
+    var children: [LarkCardNode] {
+        Self.indexedChildren(raw["children"]?.array ?? [], parentPath: id)
+    }
+
+    static func indexedChildren(_ values: [JSONValue], parentPath: String) -> [LarkCardNode] {
+        var seen: [String: Int] = [:]
+        var out: [LarkCardNode] = []
+        out.reserveCapacity(values.count)
+        for (index, value) in values.enumerated() {
+            guard value.object != nil else { continue }
+            let tag = value["tag"]?.string ?? "node"
+            let base: String
+            if let explicit = value["id"]?.string ?? value["element_id"]?.string ?? value["actionId"]?.string, !explicit.isEmpty {
+                base = "\(parentPath)/\(tag)#\(explicit)"
+            } else {
+                base = "\(parentPath)/\(index):\(tag)"
+            }
+            let count = seen[base, default: 0]
+            seen[base] = count + 1
+            let stableID = count == 0 ? base : "\(base)#\(count)"
+            out.append(LarkCardNode(value, path: stableID))
+        }
+        return out
+    }
     var style: JSONValue? { raw["style"] }
     func style(_ k: String) -> JSONValue? { style?[k] }
     func styleString(_ k: String) -> String? { style?[k]?.string }
@@ -26,7 +55,7 @@ nonisolated struct LarkCardNode {
     var imageSize: CGSize { CGSize(width: raw["image"]?["width"]?.double ?? 0, height: raw["image"]?["height"]?.double ?? 0) }
     var actionID: String? { raw["actionId"]?.string }
     var actionMethod: Int? { raw["actionMethod"]?.int }
-    func node(_ k: String) -> LarkCardNode? { LarkCardNode(raw[k]) }
+    func node(_ k: String) -> LarkCardNode? { LarkCardNode(raw[k], path: "\(id).\(k)") }
 
     /// All the text this node and its children show.
     var plainText: String {
@@ -59,12 +88,12 @@ struct LarkCardView: View {
         } else {
             let theme = meta["theme"]?.string ?? "blue"
             VStack(alignment: .leading, spacing: 0) {
-                if let header = LarkCardNode(meta["header"]) {
+                if let header = LarkCardNode(meta["header"], path: "header") {
                     LarkCardHeader(node: header, theme: theme)
                 } else if meta["hideHeader"]?.bool != true, let title = meta["title"]?.string ?? part.text, !title.isEmpty {
-                    LarkCardHeader(node: LarkCardNode(.object(["tag": .string("card_header"), "children": .array([.object(["tag": .string("plain_text"), "text": .string(title)])])])), theme: theme)
+                    LarkCardHeader(node: LarkCardNode(.object(["tag": .string("card_header"), "children": .array([.object(["tag": .string("plain_text"), "text": .string(title)])])]), path: "header"), theme: theme)
                 }
-                if let body = LarkCardNode(meta["body"]) {
+                if let body = LarkCardNode(meta["body"], path: "body") {
                     LarkCardFlow(nodes: body.children, spacing: Self.spacing(body) ?? 10)
                         .padding(.horizontal, Theme.Space.m)
                         .padding(.vertical, Theme.Space.m)
@@ -101,14 +130,14 @@ struct LarkCardHeader: View {
         let tinted = !(theme.isEmpty || theme == "default" || theme == "white")
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
-                ForEach(Array(extras.enumerated()), id: \.offset) { _, e in LarkCardNodeView(node: e) }
+                ForEach(extras) { e in LarkCardNodeView(node: e) }
                 if let title = texts.first {
                     LarkInlineText(runs: LarkCardRuns.runs(title, inMarkdown: false), base: LarkTextBase(size: Theme.Level.heading.size, bold: true))
                 }
                 Spacer(minLength: 0)
             }
             if !tags.isEmpty {
-                FlowLayoutRow(spacing: 6, lineSpacing: 6) { ForEach(Array(tags.enumerated()), id: \.offset) { _, t in LarkCardTag(node: t) } }
+                FlowLayoutRow(spacing: 6, lineSpacing: 6) { ForEach(tags) { t in LarkCardTag(node: t) } }
             }
             if texts.count > 1 {
                 LarkInlineText(runs: LarkCardRuns.runs(texts[1], inMarkdown: false), base: LarkTextBase(size: Theme.Level.caption.size, color: .secondary))
@@ -131,29 +160,39 @@ struct LarkCardFlow: View {
     var spacing: CGFloat = 6
     var alignment: HorizontalAlignment = .leading
 
-    private enum Chunk {
-        case inline([LarkCardNode])
-        case block(LarkCardNode)
+    private struct Chunk: Identifiable {
+        enum Kind {
+            case inline([LarkCardNode])
+            case block(LarkCardNode)
+        }
+        let id: String
+        let kind: Kind
     }
 
     private var chunks: [Chunk] {
         var out: [Chunk] = []
         var run: [LarkCardNode] = []
+        func flushRun() {
+            guard !run.isEmpty else { return }
+            let id = "inline:\(run[0].id):\(run.count)"
+            out.append(Chunk(id: id, kind: .inline(run)))
+            run = []
+        }
         for n in nodes {
             if n.tag == "collapse_divider" { continue }
             if n.isInline { run.append(n) } else {
-                if !run.isEmpty { out.append(.inline(run)); run = [] }
-                out.append(.block(n))
+                flushRun()
+                out.append(Chunk(id: "block:\(n.id)", kind: .block(n)))
             }
         }
-        if !run.isEmpty { out.append(.inline(run)) }
+        flushRun()
         return out
     }
 
     var body: some View {
         VStack(alignment: alignment, spacing: spacing) {
-            ForEach(Array(chunks.enumerated()), id: \.offset) { _, chunk in
-                switch chunk {
+            ForEach(chunks) { chunk in
+                switch chunk.kind {
                 case .inline(let run): LarkCardInlineRun(nodes: run, inMarkdown: inMarkdown)
                 case .block(let n): LarkCardNodeView(node: n)
                 }
@@ -173,7 +212,7 @@ struct LarkCardInlineRun: View {
         let chipsOnly = nodes.allSatisfy { $0.tag == "text_tag" || $0.isIcon || ($0.tag == "plain_text" && ($0.text ?? "").trimmingCharacters(in: .whitespaces).isEmpty) }
         if chipsOnly && nodes.contains(where: { $0.tag == "text_tag" }) {
             FlowLayoutRow(spacing: 6, lineSpacing: 6) {
-                ForEach(Array(nodes.enumerated()), id: \.offset) { _, n in
+                ForEach(nodes) { n in
                     if n.tag == "text_tag" { LarkCardTag(node: n) } else if n.isIcon { LarkCardIcon(node: n, size: base.size) }
                 }
             }
@@ -296,7 +335,8 @@ nonisolated enum LarkCardRuns {
 
 // MARK: - Elements
 
-/// Renders one block-level card element (port of `CardNodeView`).
+/// Renders one block-level card element (port of `CardNodeView`) using `@ViewBuilder` without `AnyView` type erasure
+/// so SwiftUI preserves structural identity across card updates (P6, #48751).
 struct LarkCardNodeView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var node: LarkCardNode
@@ -304,114 +344,130 @@ struct LarkCardNodeView: View {
 
     var body: some View { content.modifier(LarkCardBox(style: node.style)) }
 
-    private var content: AnyView {
+    @ViewBuilder private var content: some View {
+        switch node.tag {
+        case "body", "form", "card_header", "div", "markdown", "lark_md",
+             "plain_text", "link", "at", "person", "person_v1", "code_span", "local_datetime",
+             "column_set", "column", "interactive_container", "hr", "img", "img_combination", "action":
+            layoutAndTextContent
+        default:
+            componentAndFallbackContent
+        }
+    }
+
+    @ViewBuilder private var layoutAndTextContent: some View {
         let n = node
         switch n.tag {
         case "body", "form":
-            return AnyView(LarkCardFlow(nodes: n.children, spacing: LarkCardView.spacing(n) ?? 10))
+            LarkCardFlow(nodes: n.children, spacing: LarkCardView.spacing(n) ?? 10)
         case "card_header":
-            return AnyView(LarkCardHeader(node: n, theme: ""))
+            LarkCardHeader(node: n, theme: "")
         case "div":
-            return AnyView(VStack(alignment: .leading, spacing: Theme.Space.s) {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
                 if !n.children.isEmpty { LarkCardFlow(nodes: n.children, alignment: Self.alignment(n)) }
                 let fields = n.raw["fields"]?.array ?? []
-                if !fields.isEmpty { LarkCardFields(fields: fields) }
-            })
+                if !fields.isEmpty { LarkCardFields(fields: fields, parentPath: n.id) }
+            }
         case "markdown", "lark_md":
             let kids = n.children
             if let first = kids.first, first.isIcon {
-                return AnyView(HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
                     LarkCardIcon(node: first, size: base.size)
                     LarkCardFlow(nodes: Array(kids.dropFirst()), inMarkdown: true)
-                })
+                }
+            } else if kids.isEmpty, let t = n.text {
+                LarkInlineText(runs: LarkFormat.cardMarkdown(t, style: LarkRunStyle()))
+            } else {
+                LarkCardFlow(nodes: kids, inMarkdown: true, alignment: Self.alignment(n))
+                    .frame(maxWidth: Self.alignment(n) == .leading ? nil : .infinity, alignment: Self.frameAlignment(n))
             }
-            if kids.isEmpty, let t = n.text { return AnyView(LarkInlineText(runs: LarkFormat.cardMarkdown(t, style: LarkRunStyle()))) }
-            return AnyView(LarkCardFlow(nodes: kids, inMarkdown: true, alignment: Self.alignment(n))
-                .frame(maxWidth: Self.alignment(n) == .leading ? nil : .infinity, alignment: Self.frameAlignment(n)))
         case "plain_text", "link", "at", "person", "person_v1", "code_span", "local_datetime":
-            return AnyView(LarkCardInlineRun(nodes: [n], inMarkdown: false))
+            LarkCardInlineRun(nodes: [n], inMarkdown: false)
         case "column_set":
-            return AnyView(LarkCardColumns(node: n))
+            LarkCardColumns(node: n)
         case "column":
-            return AnyView(LarkCardColumn(node: n))
+            LarkCardColumn(node: n)
         case "interactive_container":
-            return AnyView(LarkCardContainer(node: n))
+            LarkCardContainer(node: n)
         case "hr":
-            return AnyView(Divider().padding(.vertical, Theme.Space.xxs))
+            Divider().padding(.vertical, Theme.Space.xxs)
         case "img":
-            return AnyView(LarkCardImage(node: n))
+            LarkCardImage(node: n)
         case "img_combination":
             let imgs = n.children
-            return AnyView(LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: imgs.count >= 3 ? 3 : max(imgs.count, 1)), spacing: 4) {
-                ForEach(Array(imgs.enumerated()), id: \.offset) { _, i in LarkCardImage(node: i, square: true) }
-            })
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: imgs.count >= 3 ? 3 : max(imgs.count, 1)), spacing: 4) {
+                ForEach(imgs) { i in LarkCardImage(node: i, square: true) }
+            }
         case "action":
-            return AnyView(FlowLayoutRow(spacing: 8, lineSpacing: 8) {
-                ForEach(Array(n.children.enumerated()), id: \.offset) { _, c in LarkCardNodeView(node: c) }
-            })
+            LarkCardActionRow(nodes: n.children)
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var componentAndFallbackContent: some View {
+        let n = node
+        switch n.tag {
         case "button":
-            return AnyView(LarkCardButton(node: n))
+            LarkCardButton(node: n)
         case "list":
-            return AnyView(LarkCardList(node: n))
+            LarkCardList(node: n)
         case "blockquote":
-            return AnyView(LarkCardFlow(nodes: n.children, inMarkdown: true)
+            LarkCardFlow(nodes: n.children, inMarkdown: true)
                 .environment(\.larkTextBase, LarkTextBase(size: base.size, color: .secondary))
                 .padding(.leading, Theme.Space.m)
-                .overlay(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.18)).frame(width: Theme.Size.bar) })
+                .overlay(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.18)).frame(width: Theme.Size.bar) }
         case "code_block":
-            return AnyView(LarkCodeBlock(code: n.text ?? n.plainText, language: n.raw["language"]?.string))
+            LarkCodeBlock(code: n.text ?? n.plainText, language: n.raw["language"]?.string)
         case "heading":
-            return AnyView(LarkCardFlow(nodes: n.children, inMarkdown: true).environment(\.larkTextBase, LarkTextBase(size: base.size + 2, bold: true)))
+            LarkCardFlow(nodes: n.children, inMarkdown: true).environment(\.larkTextBase, LarkTextBase(size: base.size + 2, bold: true))
         case "note":
-            return AnyView(LarkCardNote(node: n))
+            LarkCardNote(node: n)
         case "text_tag":
-            return AnyView(LarkCardTag(node: n))
+            LarkCardTag(node: n)
         case "standard_icon", "custom_icon", "ud_icon":
-            return AnyView(LarkCardIcon(node: n, size: base.size))
+            LarkCardIcon(node: n, size: base.size)
         case "select_static", "multi_select_static", "select_person", "multi_select_person", "date_picker", "picker_datetime", "picker_time", "input":
-            return AnyView(LarkCardField(node: n))
+            LarkCardField(node: n)
         case "select_img":
-            return AnyView(FlowLayoutRow(spacing: 6, lineSpacing: 8) {
-                ForEach(Array((n.raw["options"]?.array ?? []).enumerated()), id: \.offset) { _, o in
-                    if let u = o["image"]?["url"]?.string {
-                        LarkRemoteImage(url: u, maxPixel: 300).scaledFrame(width: Theme.Size.box72, height: Theme.Size.box72).clipShape(.rect(cornerRadius: Theme.Radius.control))
-                            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(o["selected"]?.bool == true ? LarkColor.blue : .clear, lineWidth: 2))
-                    }
-                }
-            })
+            LarkCardSelectImage(node: n)
         case "checker":
-            return AnyView(HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                 Image(systemName: n.raw["checked"]?.bool == true ? Theme.Icon.successFilled : Theme.Icon.unchecked)
                     .foregroundStyle(n.raw["checked"]?.bool == true ? LarkColor.blue : .secondary)
                 LarkCardFlow(nodes: n.children)
                     .opacity(n.raw["checked"]?.bool == true ? 0.6 : 1)
-            })
+            }
         case "overflow":
-            return AnyView(LarkCardOverflow(node: n))
+            LarkCardOverflow(node: n)
         case "collapsible_panel":
-            return AnyView(LarkCardPanel(node: n))
+            LarkCardPanel(node: n)
         case "table", "markdown_table":
-            return AnyView(LarkCardTable(node: n))
+            LarkCardTable(node: n)
         case "markdown_table_row", "markdown_table_cell", "markdown_table_header":
-            return AnyView(LarkCardFlow(nodes: n.children, inMarkdown: true))
+            LarkCardFlow(nodes: n.children, inMarkdown: true)
         case "chart":
-            return AnyView(LarkCardChart(spec: n.raw["chart"] ?? .null))
+            LarkCardChart(spec: n.raw["chart"] ?? .null)
         case "avatar":
-            return AnyView(LarkAvatarImage(name: n.text ?? "?", url: n.imageURL, size: 24))
+            LarkAvatarImage(name: n.text ?? "?", url: n.imageURL, size: 24)
         case "audio", "markdown_audio", "video":
-            return AnyView(Label(n.text ?? (n.tag == "video" ? String(localized: "Video") : String(localized: "Audio")), systemImage: Theme.Icon.run)
+            Label(n.text ?? (n.tag == "video" ? String(localized: "Video") : String(localized: "Audio")), systemImage: Theme.Icon.run)
                 .font(Theme.Font.secondary)
                 .padding(.horizontal, Theme.Space.m).padding(.vertical, Theme.Space.s)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: Theme.Radius.control)))
+                .background(Color.primary.opacity(0.05), in: .rect(cornerRadius: Theme.Radius.control))
         case "fallback_text":
-            return AnyView(Text(n.plainText).font(Theme.Font.secondary).foregroundStyle(.secondary))
+            Text(n.plainText).font(Theme.Font.secondary).foregroundStyle(.secondary)
         case "collapse_divider":
-            return AnyView(EmptyView())
+            EmptyView()
         default:
-            if !n.children.isEmpty { return AnyView(LarkCardFlow(nodes: n.children)) }
-            if let t = n.text, !t.isEmpty { return AnyView(Text(t).font(.system(size: base.size * Theme.textScale(typeSize)))) }
-            return AnyView(EmptyView())
+            if !n.children.isEmpty {
+                LarkCardFlow(nodes: n.children)
+            } else if let t = n.text, !t.isEmpty {
+                Text(t).font(.system(size: base.size * Theme.textScale(typeSize)))
+            } else {
+                EmptyView()
+            }
         }
     }
 
@@ -421,6 +477,43 @@ struct LarkCardNodeView: View {
 
     static func frameAlignment(_ n: LarkCardNode) -> Alignment {
         switch n.styleString("textAlign") { case "center": .center; case "right": .trailing; default: .leading }
+    }
+}
+
+private struct LarkCardActionRow: View {
+    var nodes: [LarkCardNode]
+
+    var body: some View {
+        FlowLayoutRow(spacing: 8, lineSpacing: 8) {
+            ForEach(nodes) { c in LarkCardNodeView(node: c) }
+        }
+    }
+}
+
+private struct LarkCardSelectImage: View {
+    var node: LarkCardNode
+
+    private struct Option: Identifiable {
+        let id: String
+        let url: String
+        let selected: Bool
+    }
+
+    private var options: [Option] {
+        (node.raw["options"]?.array ?? []).enumerated().compactMap { index, o in
+            guard let u = o["image"]?["url"]?.string else { return nil }
+            let key = o["value"]?.string ?? u
+            return Option(id: "\(node.id)/opt/\(index):\(key)", url: u, selected: o["selected"]?.bool == true)
+        }
+    }
+
+    var body: some View {
+        FlowLayoutRow(spacing: 6, lineSpacing: 8) {
+            ForEach(options) { o in
+                LarkRemoteImage(url: o.url, maxPixel: 300).scaledFrame(width: Theme.Size.box72, height: Theme.Size.box72).clipShape(.rect(cornerRadius: Theme.Radius.control))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control).strokeBorder(o.selected ? LarkColor.blue : .clear, lineWidth: 2))
+            }
+        }
     }
 }
 
@@ -489,15 +582,15 @@ struct LarkCardColumns: View {
             // Narrow-screen modes: at most 2 / 3 per row (stretch: one per row), fewer when a column would
             // get under 64 pt, as Feishu's own client re-flows them on phones.
             LarkGridColumnsLayout(perRow: mode == "bisect" ? 2 : mode == "trisect" ? 3 : 1, minWidth: 64, spacing: spacing) {
-                ForEach(Array(cols.enumerated()), id: \.offset) { _, c in LarkCardNodeView(node: c) }
+                ForEach(cols) { c in LarkCardNodeView(node: c) }
             }
         } else if mode == "flow" {
             FlowLayoutRow(spacing: spacing, lineSpacing: spacing) {
-                ForEach(Array(cols.enumerated()), id: \.offset) { _, c in LarkCardNodeView(node: c) }
+                ForEach(cols) { c in LarkCardNodeView(node: c) }
             }
         } else {
             LarkColumnsLayout(specs: cols.map(Self.spec), spacing: spacing, vertical: node.styleString("verticalAlign") ?? "top") {
-                ForEach(Array(cols.enumerated()), id: \.offset) { _, c in LarkCardNodeView(node: c) }
+                ForEach(cols) { c in LarkCardNodeView(node: c) }
             }
         }
     }
@@ -622,7 +715,7 @@ struct LarkCardColumn: View {
         Group {
             if node.styleString("direction") == "horizontal" {
                 FlowLayoutRow(spacing: spacing, lineSpacing: spacing) {
-                    ForEach(Array(node.children.enumerated()), id: \.offset) { _, c in LarkCardNodeView(node: c) }
+                    ForEach(node.children) { c in LarkCardNodeView(node: c) }
                 }
             } else {
                 LarkCardFlow(nodes: node.children, spacing: spacing, alignment: LarkCardNodeView.alignment(node))
@@ -649,9 +742,15 @@ struct LarkCardContainer: View {
 
 struct LarkCardFields: View {
     var fields: [JSONValue]
+    var parentPath: String = "fields"
 
     var body: some View {
-        let items = fields.map { (short: $0["short"]?.bool ?? false, nodes: ($0["children"]?.array ?? []).compactMap { LarkCardNode($0) }) }
+        let items = fields.enumerated().map { index, field in
+            (
+                short: field["short"]?.bool ?? false,
+                nodes: LarkCardNode.indexedChildren(field["children"]?.array ?? [], parentPath: "\(parentPath)/field:\(index)")
+            )
+        }
         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 8) {
             ForEach(Array(Self.rows(items).enumerated()), id: \.offset) { _, row in
                 GridRow {
@@ -812,7 +911,7 @@ struct LarkCardList: View {
             ForEach(Array(items.enumerated()), id: \.offset) { i, item in
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.sm) {
                     Text(markers[i]).font(.system(size: base.size * Theme.textScale(typeSize)).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                    LarkCardFlow(nodes: (item["children"]?.array ?? []).compactMap { LarkCardNode($0) }, inMarkdown: true)
+                    LarkCardFlow(nodes: LarkCardNode.indexedChildren(item["children"]?.array ?? [], parentPath: "\(node.id)/item:\(i)"), inMarkdown: true)
                 }
                 .padding(.leading, CGFloat(min(4, item["level"]?.int ?? 0)) * 16)
             }
@@ -839,7 +938,7 @@ struct LarkCardNote: View {
     var body: some View {
         let kids = node.children
         HStack(alignment: .center, spacing: Theme.Space.sm) {
-            ForEach(Array(kids.enumerated()), id: \.offset) { _, k in
+            ForEach(kids) { k in
                 if k.tag == "img", let u = k.imageURL {
                     LarkRemoteImage(url: u, size: larkThumbEdge(points: 16), maxPixel: 64).scaledFrame(width: Theme.Size.markM, height: Theme.Size.markM).clipShape(.rect(cornerRadius: 3))
                 } else if k.isIcon {

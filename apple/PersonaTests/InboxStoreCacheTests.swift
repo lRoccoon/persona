@@ -291,4 +291,18 @@ extension InboxStoreCacheTests {
         await first.value
         #expect(hub.sent("GET", "/api/v1/inbox").count == 2)
     }
+
+    @Test func reloadAlwaysRequestsAllSourcesIncludingConnectors() async throws {
+        let hub = FakeHub()
+        // First response omits cursor so the second reload exercises the ETag fallback path as well.
+        hub.on("GET", "/api/v1/inbox", json: #"{"items":[]}"#)
+        let store = InboxStore(saved: .init(items: [], cursor: nil, hub: nil), cacheFolder: nil)
+
+        await store.reload(from: hub.client).value
+        await store.reload(from: hub.client).value
+
+        let requests = hub.sent("GET", "/api/v1/inbox")
+        #expect(requests.count == 2)
+        #expect(requests.allSatisfy { $0.query["sources"] == "all" })
+    }
 }

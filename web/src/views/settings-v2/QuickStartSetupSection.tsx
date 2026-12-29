@@ -854,9 +854,12 @@ export function QuickStartSetupSection({ manager, linkedManager, phone, mainChat
         }
         return;
       }
-      case "connect_model":
-        openModelProviderTarget("connect", step?.code === "claude_missing" ? undefined : step?.launcher);
+      case "connect_model": {
+        const trimmed = step?.launcher?.trim();
+        const isMissingOrBuiltin = step?.code === "claude_missing" || step?.code === "launcher_missing" || trimmed?.toLowerCase() === "claude";
+        openModelProviderTarget("connect", isMissingOrBuiltin ? undefined : trimmed);
         return;
+      }
       case "edit_provider":
         openModelProviderTarget("edit", step?.launcher);
         return;

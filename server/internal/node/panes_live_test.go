@@ -25,7 +25,7 @@ func TestLivePanes(t *testing.T) {
 		t.Skip("PERSONA_LIVE_PANES=1 opens and closes one tab in herdr")
 	}
 	client := herdr.New()
-	n := &Node{hosts: herdrHosts(client), panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), state: newState()}
+	n := &Node{hosts: herdrHosts(client), panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), state: newState()}
 	ctx := context.Background()
 
 	list, err := n.listPanes(ctx)

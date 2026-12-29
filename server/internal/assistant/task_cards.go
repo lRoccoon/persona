@@ -19,9 +19,9 @@ type TaskCard = assistantwire.TaskCard
 // giving a later receipt another identity. Failed reads leave the projection null
 // and preserve the existing feed response and the client's last known cards.
 func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map[string]*TaskPlan, activeTodos ...string) ([]TaskCard, error) {
-	plans := make(map[string]*TaskPlan, len(feedPlans))
-	for id, p := range feedPlans {
-		plans[id] = p
+	plans := feedPlans
+	if plans == nil {
+		plans = make(map[string]*TaskPlan)
 	}
 	planRefs, todoRefs := map[string]bool{}, map[string]bool{}
 	for _, id := range activeTodos {

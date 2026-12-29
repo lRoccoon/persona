@@ -1074,3 +1074,366 @@ test('start_recording and runCloudPreflightCheck fail closed when hub health che
     detail: 'off (hub health unreachable; recording requests will fail closed)'
   });
 });
+
+test('POST /a2a preserves canceled status on hub error, interrupts immediately on SSE abort, keeps working tasks during pruning, and settles aborted uploads', async () => {
+  const interrupts = [];
+  let rejectCancelErr = null;
+  let cancelErrStarted = null;
+  let releaseSseAbort = null;
+  let sseAbortStarted = null;
+  let releaseWorkingPrune = null;
+  let workingPruneStarted = null;
+
+  const stubHub = {
+    async interrupt(machineId, sessionId) {
+      interrupts.push({ machineId, sessionId });
+    },
+    async askPersona(question, { onTarget, isCancelled }) {
+      onTarget?.({ machineId: 'm1', sessionId: 'main-1' });
+      if (question === 'cancel-then-throw') {
+        cancelErrStarted?.();
+        await new Promise((_resolve, reject) => { rejectCancelErr = reject; });
+        return { text: '', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+      }
+      if (question === 'sse-immediate-interrupt') {
+        sseAbortStarted?.();
+        await new Promise((resolve) => { releaseSseAbort = resolve; });
+        return { text: '', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+      }
+      if (question === 'working-survives-prune') {
+        workingPruneStarted?.();
+        await new Promise((resolve) => { releaseWorkingPrune = resolve; });
+        return { text: '', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+      }
+      return { text: `done:${question}`, canceled: false, machineId: 'm1', sessionId: 'main-1' };
+    }
+  };
+
+  const cloud = createXiaoYiCloudServer(
+    {
+      cloudToken: VALID_CLOUD_TOKEN,
+      host: '127.0.0.1',
+      port: 0,
+      hubUrl: 'https://hub.example.test',
+      hubToken: 'hub-secret'
+    },
+    { hubClient: stubHub, maxTasks: 2 }
+  );
+  const { origin, port } = await cloud.listen();
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${VALID_CLOUD_TOKEN}`
+  };
+  const rpc = async (payload) => {
+    const res = await fetch(`${origin}/a2a`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify(payload)
+    });
+    return { status: res.status, json: await res.json() };
+  };
+
+  try {
+    // 1. If a canceled message/send throws from Hub, status stays canceled (never overwritten to failed).
+    const startedCancelErr = new Promise((r) => { cancelErrStarted = r; });
+    const sendPromise = rpc({
+      jsonrpc: '2.0',
+      id: 'ce-1',
+      method: 'message/send',
+      params: { id: 'task-cancel-err', message: { parts: [{ kind: 'text', text: 'cancel-then-throw' }] } }
+    });
+    await startedCancelErr;
+
+    const cancelRes = await rpc({
+      jsonrpc: '2.0',
+      id: 'ce-2',
+      method: 'tasks/cancel',
+      params: { id: 'task-cancel-err' }
+    });
+    assert.equal(cancelRes.json.result.status.state, 'canceled');
+    assert.equal(interrupts.length, 1);
+
+    rejectCancelErr?.(new Error('Hub aborted after interrupt'));
+    const sendOutcome = await sendPromise;
+    assert.equal(sendOutcome.json.error, undefined, 'canceled message/send must not turn into JSON-RPC -32000');
+    assert.equal(sendOutcome.json.result.status.state, 'canceled');
+
+    const getCanceled = await rpc({
+      jsonrpc: '2.0',
+      id: 'ce-3',
+      method: 'tasks/get',
+      params: { id: 'task-cancel-err' }
+    });
+    assert.equal(getCanceled.json.result.status.state, 'canceled');
+
+    // 2. SSE disconnect immediately marks task canceled and interrupts Hub once BEFORE askPersona returns.
+    const startedSse = new Promise((r) => { sseAbortStarted = r; });
+    const ac = new AbortController();
+    const sseReq = fetch(`${origin}/a2a`, {
+      method: 'POST',
+      headers: authHeaders,
+      signal: ac.signal,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'si-1',
+        method: 'message/stream',
+        params: { id: 'task-sse-int', message: { parts: [{ kind: 'text', text: 'sse-immediate-interrupt' }] } }
+      })
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      await reader.read();
+      ac.abort();
+    }).catch(() => {});
+
+    await startedSse;
+    await sseReq;
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && interrupts.length < 2) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(interrupts.length, 2, 'SSE abort must interrupt Hub promptly without waiting for askPersona to unwind');
+    const getSseNow = await rpc({
+      jsonrpc: '2.0',
+      id: 'si-2',
+      method: 'tasks/get',
+      params: { id: 'task-sse-int' }
+    });
+    assert.equal(getSseNow.json.result.status.state, 'canceled');
+
+    const cancelAfterAbort = await rpc({
+      jsonrpc: '2.0',
+      id: 'si-3',
+      method: 'tasks/cancel',
+      params: { id: 'task-sse-int' }
+    });
+    assert.equal(cancelAfterAbort.json.result.status.state, 'canceled');
+    assert.equal(interrupts.length, 2, 'subsequent tasks/cancel after SSE abort must not re-interrupt');
+    releaseSseAbort?.();
+
+    // 3. pruneTasks must never evict active working tasks under maxTasks pressure.
+    const startedWorking = new Promise((r) => { workingPruneStarted = r; });
+    const workingPromise = rpc({
+      jsonrpc: '2.0',
+      id: 'wp-1',
+      method: 'message/send',
+      params: { id: 'task-working-keep', message: { parts: [{ kind: 'text', text: 'working-survives-prune' }] } }
+    });
+    await startedWorking;
+
+    for (let i = 1; i <= 4; i++) {
+      const done = await rpc({
+        jsonrpc: '2.0',
+        id: `done-${i}`,
+        method: 'message/send',
+        params: { id: `task-done-${i}`, message: { parts: [{ kind: 'text', text: `quick-${i}` }] } }
+      });
+      assert.equal(done.json.result.status.state, 'completed');
+    }
+
+    const dupWorking = await rpc({
+      jsonrpc: '2.0',
+      id: 'wp-dup',
+      method: 'message/send',
+      params: { id: 'task-working-keep', message: { parts: [{ kind: 'text', text: 'dup' }] } }
+    });
+    assert.equal(dupWorking.json.error?.code, -32602, 'active working task must not be evicted before completion');
+
+    const cancelWorking = await rpc({
+      jsonrpc: '2.0',
+      id: 'wp-cancel',
+      method: 'tasks/cancel',
+      params: { id: 'task-working-keep' }
+    });
+    assert.equal(cancelWorking.json.result.status.state, 'canceled');
+    releaseWorkingPrune?.();
+    await workingPromise;
+
+    // 4. Aborted partial POST body settles cleanly without stalling server shutdown or subsequent requests.
+    await new Promise((resolve) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port,
+        path: '/a2a',
+        method: 'POST',
+        headers: {
+          ...authHeaders,
+          'Content-Length': '500'
+        }
+      });
+      req.on('error', () => resolve());
+      req.write('{"jsonrpc":"2.0"');
+      setTimeout(() => {
+        req.destroy();
+        resolve();
+      }, 30);
+    });
+    const healthAfterAbort = await fetch(`${origin}/healthz`);
+    assert.equal(healthAfterAbort.status, 200);
+  } finally {
+    rejectCancelErr?.(new Error('cleanup'));
+    releaseSseAbort?.();
+    releaseWorkingPrune?.();
+    await cloud.close();
+  }
+});
+
+test('POST /a2a interrupts a real PersonaHubClient only once on SSE disconnect and prevents a canceled task from overwriting a replacement task with the same ID', async () => {
+  // 1. Real PersonaHubClient + Cloud server SSE disconnect must trigger exactly ONE /interrupt (never two).
+  let interruptCount = 0;
+  let messagePosted = null;
+  const postedPromise = new Promise((r) => { messagePosted = r; });
+  const realFetch = async (url, init = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/v1/assistant') {
+      return Response.json({ main: 'main-1', main_machine_id: 'm1', conversations: [] });
+    }
+    if (path.endsWith('/items')) {
+      return Response.json({ items: [] });
+    }
+    if (init.method === 'POST' && path.endsWith('/messages')) {
+      messagePosted?.();
+      return Response.json({ ok: true });
+    }
+    if (init.method === 'POST' && path.endsWith('/interrupt')) {
+      interruptCount++;
+      return Response.json({ ok: true });
+    }
+    if (path === '/api/v1/sessions') {
+      return Response.json({ sessions: [{ id: 'main-1', machine_id: 'm1', assistant: true, state: 'working' }] });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const realCloud = createXiaoYiCloudServer(
+    {
+      cloudToken: VALID_CLOUD_TOKEN,
+      host: '127.0.0.1',
+      port: 0,
+      hubUrl: 'https://hub.example.test',
+      hubToken: 'hub-secret',
+      askTimeoutMs: 2000
+    },
+    { fetchImpl: realFetch }
+  );
+  const { origin: realOrigin } = await realCloud.listen();
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${VALID_CLOUD_TOKEN}`
+  };
+  try {
+    const ac = new AbortController();
+    const sseReq = fetch(`${realOrigin}/a2a`, {
+      method: 'POST',
+      headers: authHeaders,
+      signal: ac.signal,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'once-1',
+        method: 'message/stream',
+        params: { id: 'task-once-int', message: { parts: [{ kind: 'text', text: 'long query' }] } }
+      })
+    }).then(async (res) => {
+      const reader = res.body.getReader();
+      await reader.read();
+      await postedPromise;
+      ac.abort();
+    }).catch(() => {});
+
+    await sseReq;
+    // Wait long enough for askPersona's 250ms poll loop to also observe cancellation.
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(interruptCount, 1, 'SSE disconnect + askPersona poll loop must interrupt Hub at most once');
+  } finally {
+    await realCloud.close();
+  }
+
+  // 2. A canceled request resolving late must NOT overwrite a replacement working task reusing the same ID.
+  let releaseFirst = null;
+  let firstStarted = null;
+  let releaseReplacement = null;
+  let replacementStarted = null;
+  const firstStartedPromise = new Promise((r) => { firstStarted = r; });
+  const replacementStartedPromise = new Promise((r) => { replacementStarted = r; });
+  const replacementHub = {
+    async interrupt() {},
+    async askPersona(question, { onTarget, isCancelled }) {
+      onTarget?.({ machineId: 'm1', sessionId: 'main-1' });
+      if (question === 'first-gen') {
+        firstStarted?.();
+        await new Promise((r) => { releaseFirst = r; });
+        return { text: '', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+      }
+      if (question === 'second-gen') {
+        replacementStarted?.();
+        await new Promise((r) => { releaseReplacement = r; });
+        return { text: 'replacement result', canceled: Boolean(isCancelled?.()), machineId: 'm1', sessionId: 'main-1' };
+      }
+      return { text: 'ok', canceled: false, machineId: 'm1', sessionId: 'main-1' };
+    }
+  };
+  const repCloud = createXiaoYiCloudServer(
+    {
+      cloudToken: VALID_CLOUD_TOKEN,
+      host: '127.0.0.1',
+      port: 0,
+      hubUrl: 'https://hub.example.test',
+      hubToken: 'hub-secret'
+    },
+    { hubClient: replacementHub }
+  );
+  const { origin: repOrigin } = await repCloud.listen();
+  const repRpc = async (payload) => {
+    const res = await fetch(`${repOrigin}/a2a`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify(payload)
+    });
+    return { status: res.status, json: await res.json() };
+  };
+  try {
+    const firstReq = repRpc({
+      jsonrpc: '2.0',
+      id: 'rep-1',
+      method: 'message/send',
+      params: { id: 'reused-task-id', message: { parts: [{ kind: 'text', text: 'first-gen' }] } }
+    });
+    await firstStartedPromise;
+
+    const cancelFirst = await repRpc({
+      jsonrpc: '2.0',
+      id: 'rep-2',
+      method: 'tasks/cancel',
+      params: { id: 'reused-task-id' }
+    });
+    assert.equal(cancelFirst.json.result.status.state, 'canceled');
+
+    const secondReq = repRpc({
+      jsonrpc: '2.0',
+      id: 'rep-3',
+      method: 'message/send',
+      params: { id: 'reused-task-id', message: { parts: [{ kind: 'text', text: 'second-gen' }] } }
+    });
+    await replacementStartedPromise;
+
+    // Now let the canceled first request unwind while the replacement is still working.
+    releaseFirst?.();
+    const firstRes = await firstReq;
+    assert.equal(firstRes.json.result.status.state, 'canceled');
+
+    const duringSecond = await repRpc({
+      jsonrpc: '2.0',
+      id: 'rep-4',
+      method: 'tasks/get',
+      params: { id: 'reused-task-id' }
+    });
+    assert.equal(duringSecond.json.result.status.state, 'working', 'stale canceled request must not overwrite replacement working task');
+
+    releaseReplacement?.();
+    const secondRes = await secondReq;
+    assert.equal(secondRes.json.result.status.state, 'completed');
+    assert.equal(secondRes.json.result.artifacts[0].parts[0].text, 'replacement result');
+  } finally {
+    releaseFirst?.();
+    releaseReplacement?.();
+    await repCloud.close();
+  }
+});

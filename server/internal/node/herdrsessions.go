@@ -25,6 +25,7 @@ import (
 func (n *Node) setBlockedHerdrSessions(names []string) {
 	clean := proto.CleanBlockedHerdrSessions(names)
 	n.mu.Lock()
+	v := n.panes.View()
 	before := n.herdrSessionsBlocked
 	newlyBlocked := map[string]bool{}
 	for _, name := range clean {
@@ -37,12 +38,12 @@ func (n *Node) setBlockedHerdrSessions(names []string) {
 		if n.herdrBlockedIDs == nil {
 			n.herdrBlockedIDs = map[string]string{}
 		}
-		for sid, a := range n.panes.Agents() {
+		for sid, a := range v.Agents() {
 			if sess := n.paneHerdrSession(a.PaneID); newlyBlocked[sess] {
 				n.herdrBlockedIDs[sid] = sess
 			}
 		}
-		for pane, sid := range n.panes.All() {
+		for pane, sid := range v.All() {
 			if sess := n.paneHerdrSession(pane); newlyBlocked[sess] && sid != "" {
 				n.herdrBlockedIDs[sid] = sess
 			}
@@ -81,6 +82,7 @@ func (n *Node) syncHerdrHostBlocked() {
 
 func (n *Node) endBlockedHerdrStreams(blocked map[string]bool) {
 	n.mu.Lock()
+	v := n.panes.View()
 	var toEnd []struct {
 		id string
 		s  *termStream
@@ -89,7 +91,7 @@ func (n *Node) endBlockedHerdrStreams(blocked map[string]bool) {
 		sess := ""
 		if pane, ok := strings.CutPrefix(id, "pane:"); ok {
 			sess = n.paneHerdrSession(pane)
-		} else if a, ok := n.panes.AgentOK(id); ok {
+		} else if a, ok := v.AgentOK(id); ok {
 			sess = n.paneHerdrSession(a.PaneID)
 		} else if mapped := n.herdrBlockedIDs[id]; mapped != "" {
 			sess = mapped

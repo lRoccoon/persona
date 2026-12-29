@@ -464,7 +464,7 @@ func (tb *treeBuild) directionTreeSessionRows(groups map[string][]directionSessi
 	)
 }
 
-func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.RawMessage) (string, error) {
+func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.RawMessage, allowWorkspaces bool) (string, error) {
 	cfg := s.settings(ctx)
 	id, err := convpins.DirectionGetID(args, self, cfg.Main, func(id string) bool { return s.isLeader(ctx, id) })
 	if err != nil {
@@ -485,20 +485,19 @@ func (s *Service) toolDirectionGet(ctx context.Context, self string, args json.R
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
 	}
-	var workspaces []string
-	if d.Project != "" {
-		if kb, err := s.knowledge.Get(ctx); err == nil && kb != nil {
-			if p, ok := kbProjectBySlug(kb, d.Project); ok {
-				workspaces = p.Dirs
-			}
-		}
-	}
 	names := s.todoDirectionLabels(ctx, cfg)
 	project := cmp.Or(d.Project, s.directions.projects.Project(ctx, s.store(), id))
 	name := cmp.Or(names[id], s.leaderNames(ctx, []string{id})[id])
 	out := convpins.NewDirectionOverview(id, name, project, d.Notes, d.AutoReviewPolicy, d.EndedAt)
 	out.SetProgress(d.Progress)
-	out.ProjectDirs(workspaces, private)
+	if d.Project != "" {
+		if kb, err := s.knowledge.Get(ctx); err == nil && kb != nil {
+			if p, ok := kbProjectBySlug(kb, d.Project); ok {
+				out.ProjectDirs(p.Dirs, private)
+			}
+		}
+	}
+	out.SetProjectWorkspaces(s.knowledge.ProjectWorkspaces(ctx, project, allowWorkspaces))
 	sessions, err := s.directionReadSessions(ctx, cfg, id, false, private)
 	if err != nil {
 		return "", err

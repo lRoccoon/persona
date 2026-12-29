@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
@@ -37,7 +38,7 @@ const (
 	KindBot     = "bot"     // a bot or app chat
 )
 
-const TierNoise = "noise" // "Noise"; the other triage tiers are package record's (inbox_triage.go)
+const TierNoise = record.TierNoise // "Noise"; the other triage tiers are package record's (inbox_triage.go)
 
 // InboxTranslation is one translated field of an inbox item, in the wire's shape.
 type InboxTranslation = assistantwire.InboxTranslation
@@ -68,7 +69,7 @@ func ownCopy[T any](p *T) *T {
 type inboxBook struct {
 	*ledger.Book
 	timings               inboxreconcile.Sessions
-	larkAccount           int             // lark.account (InboxConfig.LarkAccount); zero is primary account 1
+	larkAccount           atomic.Int64    // lark.account (InboxConfig.LarkAccount); zero is primary account 1
 	scopes                inboxScopeCache // the extensions' scopes and what each covers, as last read (inbox_scope.go)
 	triaging              sync.Mutex      // one triage pass at a time (inbox_triage.go)
 	titling               sync.WaitGroup  // merged rows' titles being written (inbox_merge_title.go; tests wait for it)
@@ -185,9 +186,6 @@ func (b *inboxBook) assemble(host inboxHost) {
 	b.retriaged, b.settleAsked, b.settleSeen = map[string]bool{}, map[string]time.Time{}, map[string]string{}
 	b.settleNoGroup, b.settleGrouped = map[string]bool{}, map[string]bool{}
 }
-
-// live are the items, for a rule that takes them once it holds them.
-func (b *inboxBook) live() map[string]*InboxItem { return b.Held().Items() }
 
 // forgotten clears what the flows keep of an item the ledger dropped; the ledger holds the items.
 func (b *inboxBook) forgotten(id string) {
@@ -311,3 +309,6 @@ func (s *Service) inboxSessionOwnership(machine, sid, ref string) (hasOpen, open
 func (s *Service) addInboxMute(ctx context.Context, m InboxMute) (InboxMute, int, error) {
 	return s.inbox.AddMute(ctx, m)
 }
+
+// inboxLastMessage is what the item's newest message is called, "" for one the inbox does not have.
+func (s *Service) inboxLastMessage(id string) string { return s.inbox.LastMessage(id) }

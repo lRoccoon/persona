@@ -251,4 +251,9 @@ func TestAgentKnowledgeMemoryScopes(t *testing.T) {
 	if calls != 4 {
 		t.Fatalf("%d reads", calls)
 	}
+	raw, _ := json.Marshal(map[string]string{"query": strings.Repeat("Example ", 40), "scope": "memory"})
+	if got := c.AgentKnowledgeCall(t.Context(), assistantwire.KBAgentSearch, raw, true, true, search); got.IsError || !strings.Contains(got.Content[0].Text, "Example memory") {
+		t.Fatal("long memory query rejected")
+	}
+
 }

@@ -143,7 +143,7 @@ func TestRapidSweepOfResolvedRows(t *testing.T) {
 		presence := BuildPresenceWithWaiting(func(pane string) string { return bindings[pane] }, after,
 			func(pane string) bool { return starting[pane] }, func(pane string) string { return waits[pane] }, true).
 			WithHostReadiness(func(pane string) bool { return answered[pane] })
-		reg.Prune(presence.WithCodexSessions(resolved))
+		reg.Prune(presence.WithCodexSessions(resolved), nil)
 
 		for token, g := range grants {
 			ref := presence
@@ -199,7 +199,7 @@ func TestSweepOfAnUnresolvedRow(t *testing.T) {
 				return ResolveCodexSession(id, a, func(public, reported string) bool { return public == publicID && reported == otherUUID },
 					func(_, reported string) string { return reported })
 			})
-			reg.Prune(readyPresence(map[string]string{testPane: publicID}, tc.rows).WithCodexSessions(resolved))
+			reg.Prune(readyPresence(map[string]string{testPane: publicID}, tc.rows).WithCodexSessions(resolved), nil)
 			if reg.Has(token) != tc.kept {
 				t.Fatalf("grant kept: %v, want %v", reg.Has(token), tc.kept)
 			}
@@ -207,5 +207,31 @@ func TestSweepOfAnUnresolvedRow(t *testing.T) {
 	}
 	if _, resolved := (*Registry)(nil).ResolveCodex(map[string]host.Agent{publicID: changed}, nil).session(publicID, changed); resolved {
 		t.Fatal("a node that never made a grant resolved a row")
+	}
+}
+
+// A check that meets a row it was not given the session of ends nothing and says so; with the row resolved it decides.
+func TestCheckOfAnUnresolvedRow(t *testing.T) {
+	row := codexAgent(testPane, otherUUID)
+	for name, tc := range map[string]struct{ runs, status string }{
+		"it runs the session":     {publicID, StatusLive},
+		"it runs another session": {testSess1, StatusDead},
+	} {
+		reg := New()
+		token, err := reg.Issue(peerBinary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg.Bind(token, testPane, publicID, false)
+		rows := map[string]host.Agent{publicID: row}
+		resolve := func(string, host.Agent) string { return tc.runs }
+		presence := readyPresence(map[string]string{testPane: publicID}, rows)
+		before := reg.ResolveCodex(map[string]host.Agent{publicID: codexAgent(testPane, testSess2)}, resolve)
+		if _, status, refusal := reg.Access(token, presence.WithCodexSessions(before), "mcp.call"); status != StatusUnresolved || refusal != "" || !reg.Has(token) {
+			t.Fatalf("%s: a check with an older row: %s %q, kept %v", name, status, refusal, reg.Has(token))
+		}
+		if _, status, _ := reg.Access(token, presence.WithCodexSessions(reg.ResolveCodex(rows, resolve)), "mcp.call"); status != tc.status {
+			t.Fatalf("%s: resolved as %s, want %s", name, status, tc.status)
+		}
 	}
 }

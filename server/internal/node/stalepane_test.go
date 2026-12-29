@@ -41,14 +41,14 @@ func TestAPaneShowsWhatItsClaudeRunsNotWhatItOnceRan(t *testing.T) {
 		{Agent: "claude", PaneID: "w:p1", Cwd: "/work/repo"},
 		{Agent: "claude", PaneID: "w:p2", Cwd: "/work/repo"},
 	})
-	if a, ok := n.panes.AgentOK(now); !ok || a.PaneID != "w:p1" {
-		t.Errorf("w:p1 runs %s, listed %v", now, n.panes.AgentsSnapshot())
+	if a, ok := n.panes.View().AgentOK(now); !ok || a.PaneID != "w:p1" {
+		t.Errorf("w:p1 runs %s, listed %v", now, n.panes.View().AgentsSnapshot())
 	}
-	if _, ok := n.panes.AgentOK(before); ok {
+	if _, ok := n.panes.View().AgentOK(before); ok {
 		t.Errorf("w:p1 still listed with the session it ran before")
 	}
-	if a, ok := n.panes.AgentOK(fresh); !ok || a.PaneID != "w:p2" {
-		t.Errorf("a just started claude keeps its binding until its file is written: %v", n.panes.AgentsSnapshot())
+	if a, ok := n.panes.View().AgentOK(fresh); !ok || a.PaneID != "w:p2" {
+		t.Errorf("a just started claude keeps its binding until its file is written: %v", n.panes.View().AgentsSnapshot())
 	}
 }
 
@@ -109,10 +109,10 @@ func TestAPaneIsNotTakenForASessionAClaudeElsewhereReported(t *testing.T) {
 	writeClaudeProc(t, home, os.Getpid(), map[string]any{"sessionId": own, "kind": "interactive", "entrypoint": "cli"})
 	n.setAgents([]host.Agent{{Agent: "claude", PaneID: "w:p1", Cwd: "/work/repo",
 		AgentSession: &host.AgentSession{Kind: "id", Value: foreign}}})
-	if a, ok := n.panes.AgentOK(own); !ok || a.PaneID != "w:p1" {
-		t.Errorf("w:p1's claude runs %s, listed %v", own, n.panes.AgentsSnapshot())
+	if a, ok := n.panes.View().AgentOK(own); !ok || a.PaneID != "w:p1" {
+		t.Errorf("w:p1's claude runs %s, listed %v", own, n.panes.View().AgentsSnapshot())
 	}
-	if _, ok := n.panes.AgentOK(foreign); ok {
+	if _, ok := n.panes.View().AgentOK(foreign); ok {
 		t.Errorf("w:p1 taken for %s, which a claude elsewhere reported into it", foreign)
 	}
 }

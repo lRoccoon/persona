@@ -73,8 +73,8 @@ func TestCodexStartKeepsRolloutHome(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := codexSourceID(home, rawID, n.codexInventory().LegacyHome)
-			if s.SessionID != want || n.panes.Session("w1:p2") != want {
-				t.Fatalf("start returned %q, bound %q, want %q", s.SessionID, n.panes.Session("w1:p2"), want)
+			if s.SessionID != want || n.panes.View().Session("w1:p2") != want {
+				t.Fatalf("start returned %q, bound %q, want %q", s.SessionID, n.panes.View().Session("w1:p2"), want)
 			}
 			gotHome, thread, ok := n.codexThread(s.SessionID)
 			if !ok || gotHome != home || thread != rawID {
@@ -260,12 +260,10 @@ func TestCodexSamePromptStartsClaimDistinctThreads(t *testing.T) {
 	if first == second {
 		t.Fatalf("both starts returned the same rollout %q", first)
 	}
-	n.mu.Lock()
 	bound := map[string]bool{}
-	for _, id := range n.panes.All() {
+	for _, id := range n.panes.View().All() {
 		bound[id] = true
 	}
-	n.mu.Unlock()
 	if !bound[first] || !bound[second] {
 		t.Fatalf("starts did not bind their distinct rollouts: %q %q", first, second)
 	}

@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
-	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -355,12 +354,6 @@ const externalReviewTimeout = 5 * time.Minute
 
 type InboxExternalReview = w.InboxExternalReview
 
-func (b *inboxBook) sanitizeExternalCommandTitle(it *InboxItem, fallback string) {
-	if it.Source == inboxrun.SourceID {
-		it.Title = inboxrun.DisplayTitle(it.Title, it.Connector, it.AccountName, b.sourceName(it.Source), fallback)
-	}
-}
-
 // Reserve the review before the first list update. The worker checks live
 // recipients again after triage, before it grants any write access.
 func (b *inboxBook) prepareExternalReview(it *InboxItem, routes taskapp.ExternalRoutes, now time.Time) {
@@ -444,7 +437,7 @@ func (s *Service) expireExternalReviews(ctx context.Context, now time.Time) erro
 		it.InvalidateExternalReview()
 		if pending {
 			it.Tier, it.Reason = TierAction, i18n.T(b.UserLang(), "assistant-inbox_agent.timeout")
-			b.sanitizeExternalCommandTitle(it, it.Reason)
+			it.NameCommand(b.sourceName(it.Source), it.Reason)
 			b.NoteTierLocked(it)
 		}
 		b.Settle(write)
@@ -471,26 +464,4 @@ func authorizeExternalReview(ctx context.Context, it *InboxItem, session string,
 		return errSuggestion{err.Error()}
 	}
 	return nil
-}
-
-func (b *inboxBook) finishExternalReview(it *InboxItem, in suggestIn) {
-	explanation := firstNonEmpty(strings.TrimSpace(in.Summary), strings.TrimSpace(in.Recap), strings.TrimSpace(in.Note))
-	it.Summary = clip(oneLine(explanation), 80)
-	it.Reason = clip(oneLine(firstNonEmpty(strings.TrimSpace(in.Note), explanation)), 300)
-	it.Recap = clip(firstNonEmpty(strings.TrimSpace(in.Recap), explanation), recapMax)
-	it.TriagedAt, it.TriagedBy, it.TriageRev = it.Last, "model", inboxTriageRev
-	if in.Kind == SuggestConclusion && !in.Handback {
-		it.Tier = TierFYI
-		it.Suggestion = nil
-	} else {
-		it.Tier = TierAction
-		b.sanitizeExternalCommandTitle(it, firstNonEmpty(it.Summary, it.Reason))
-	}
-	if it.Handling != nil && it.Handling.State == HandlingLooking && it.Handling.SessionID == "" {
-		it.Handling = nil
-	}
-	// Filing a done conclusion already revoked the grant.
-	if it.ExternalReview != nil {
-		it.InvalidateExternalReview()
-	}
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,10 +32,61 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.PersonaTypography
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.cardLinkAnnotatedString
+import persona.core.domain.answer.AnswerAction
 import persona.core.domain.answer.OutboundBodySource
 import persona.core.domain.answer.OutboundPreviewFoldLines
+import persona.core.domain.answer.OutboundPreviewSummary
 import persona.core.domain.answer.outboundPreviewSummary
 import persona.core.domain.answer.permissionSummary
+
+/**
+ * Hoisted expansion and visual-overflow state of one outbound preview block (U1-V1/V2). The phone permission card
+ * shares it with the Allow and Always action gates so neither can approve while the canonical body is still folded
+ * or visually overflowing.
+ */
+@Stable
+class OutboundPreviewExpandState internal constructor() {
+    var expanded by mutableStateOf(false)
+        internal set
+    var hasVisualOverflow by mutableStateOf(false)
+        internal set
+
+    /** True while the canonical body is folded or visually overflowing and has not been expanded yet. */
+    fun blocksReview(preview: OutboundPreviewSummary): Boolean =
+        !expanded && (preview.bodyLines > OutboundPreviewFoldLines || hasVisualOverflow)
+}
+
+/** Remembers [OutboundPreviewExpandState] for one preview occurrence; a new card or body resets it. */
+@Composable
+fun rememberOutboundPreviewExpandState(interaction: Interaction): OutboundPreviewExpandState {
+    val preview = remember(interaction) { interaction.outboundPreviewSummary() }
+    return remember(interaction.id, interaction.createdAt, preview.body) { OutboundPreviewExpandState() }
+}
+
+/** True when the phone preview gate is open: no canonical preview body remains folded or visually overflowing. */
+fun outboundPreviewApprovalGateOpen(interaction: Interaction, state: OutboundPreviewExpandState): Boolean {
+    if (interaction.messagePreview == null) return true
+    val preview = interaction.outboundPreviewSummary()
+    if (preview.bodySource == OutboundBodySource.Absent || preview.body.isNullOrBlank()) return true
+    return !state.blocksReview(preview)
+}
+
+/**
+ * Whether a phone permission action passes the outbound preview gate. Allow, Always and OwnerReply all emit an
+ * allow decision, so all three wait for full preview review. [previewShown] is false for card bodies that do not
+ * render [OutboundPreviewBlock] (secret run/handoff or command input), so they never wait on a control the owner
+ * cannot reach.
+ */
+fun phoneOutboundActionAllowed(
+    interaction: Interaction,
+    action: AnswerAction,
+    state: OutboundPreviewExpandState,
+    previewShown: Boolean = true,
+): Boolean = when (action) {
+    AnswerAction.Allow, AnswerAction.Always, AnswerAction.OwnerReply ->
+        if (previewShown) outboundPreviewApprovalGateOpen(interaction, state) else true
+    else -> true
+}
 
 /** Shared by the request inbox and the conversation authorization panel. */
 @Composable
@@ -89,7 +141,11 @@ fun PermissionRequestSummary(request: Interaction, maxLines: Int = Int.MAX_VALUE
  * (or editable text through the separate editor), never the shortcut summary.
  */
 @Composable
-fun OutboundPreviewBlock(interaction: Interaction, modifier: Modifier = Modifier) {
+fun OutboundPreviewBlock(
+    interaction: Interaction,
+    modifier: Modifier = Modifier,
+    expandState: OutboundPreviewExpandState = rememberOutboundPreviewExpandState(interaction),
+) {
     val preview = remember(interaction) { interaction.outboundPreviewSummary() }
     val hasPreview = interaction.messagePreview != null
     if (!hasPreview) return
@@ -97,9 +153,8 @@ fun OutboundPreviewBlock(interaction: Interaction, modifier: Modifier = Modifier
     val type = PersonaTheme.type
     val body = preview.body.orEmpty()
     val showsBody = preview.bodySource != OutboundBodySource.Absent && body.isNotBlank()
-    var expanded by remember(interaction.id, interaction.createdAt, body) { mutableStateOf(false) }
-    var bodyOverflows by remember(body) { mutableStateOf(false) }
-    val toggleExpanded: () -> Unit = { expanded = !expanded }
+    val expanded = expandState.expanded
+    val toggleExpanded: () -> Unit = { expandState.expanded = !expandState.expanded }
     Column(
         modifier
             .fillMaxWidth()
@@ -116,6 +171,15 @@ fun OutboundPreviewBlock(interaction: Interaction, modifier: Modifier = Modifier
             ) {
                 Text(stringResource(R.string.chat_outbound_preview_to), style = type.caption, color = palette.ink3)
                 Text(target, Modifier.weight(1f), style = type.callout.copy(fontWeight = FontWeight.Medium), color = palette.ink)
+            }
+        }
+        preview.subject?.takeIf(String::isNotBlank)?.let { subject ->
+            Row(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("outbound-preview-subject"),
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            ) {
+                Text(stringResource(R.string.chat_outbound_preview_subject), style = type.caption, color = palette.ink3)
+                Text(subject, Modifier.weight(1f), style = type.callout.copy(fontWeight = FontWeight.Medium), color = palette.ink)
             }
         }
         if (preview.mentions.isNotEmpty()) {
@@ -169,10 +233,10 @@ fun OutboundPreviewBlock(interaction: Interaction, modifier: Modifier = Modifier
                     color = palette.ink,
                     maxLines = if (expanded) Int.MAX_VALUE else OutboundPreviewFoldLines,
                     overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { layout -> if (!expanded && layout.hasVisualOverflow) bodyOverflows = true },
+                    onTextLayout = { layout -> if (!expanded) expandState.hasVisualOverflow = layout.hasVisualOverflow },
                     modifier = Modifier.testTag("outbound-preview-body"),
                 )
-                if (bodyOverflows || body.lines().size > OutboundPreviewFoldLines || expanded) {
+                if (expandState.hasVisualOverflow || preview.bodyLines > OutboundPreviewFoldLines || expanded) {
                     JTextButton(
                         text = stringResource(
                             if (expanded) persona.core.designsystem.R.string.designsystem_show_less

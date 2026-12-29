@@ -94,7 +94,7 @@ Replace `linux-amd64` with your platform (`linux-arm64`, `darwin-arm64`, or `dar
 
 ## Offline and online behavior
 
-- **Offline Web UI bundle**: All assets under `web/privileged/board/` are sealed in `persona-extension.json` with SHA-256 digests and byte counts, make zero external network requests, and render untrusted text and Markdown strictly via DOM text APIs.
+- **Offline Web UI bundle**: All assets under `extensions/project-hub/web/privileged/board/` are sealed in `persona-extension.json` with SHA-256 digests and byte counts, make zero external network requests, and render untrusted text and Markdown strictly via DOM text APIs.
 - **Online Hub mode**: Connects through the scoped Extension SDK protocol for live sessions, to-dos, leaders, knowledge-base previews, and optional model/meeting sync.
 - **Controlled knowledge-base write-back**: Every knowledge-base mutation requires a fresh `projecthub_kb_preview` revision, explicit field selection, owner approval, and supports `undo` (`restore` or `unlock`).
 

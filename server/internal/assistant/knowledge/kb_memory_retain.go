@@ -75,8 +75,11 @@ func (c *Component) memoryRetainLane() *Lane {
 		var n int
 		if err == nil {
 			n, err = c.consumeSourceEvents(round, e, consumer, memoryRetainBatch, func(ctx context.Context, event kbwire.DurableEvent) error {
-				return c.settleMemoryRetainEvent(ctx, e, store, consumer, event, time.Now)
+				return c.scheduleRetainEvent(ctx, e, store, consumer, event)
 			})
+			if round.Err() == nil {
+				err = errors.Join(err, c.drainChatWindows(round, e, consumer, time.Now()))
+			}
 		}
 		if err != nil || n < memoryRetainBatch {
 			due = time.Now().Add(time.Minute)
@@ -124,7 +127,7 @@ func (c *Component) settleMemoryRetainEvent(ctx context.Context, e *kb.Engine, s
 			return err
 		}
 		ref := event.SourceRefs[progress.NextRef]
-		material, err := c.retainMaterial(ctx, e, consumer, ref, progress.Pending, event.Position)
+		material, err := c.retainMaterial(ctx, e, consumer, ref, progress.Pending, event)
 		if err != nil {
 			return err
 		}
@@ -149,6 +152,9 @@ func (c *Component) settleMemoryRetainEvent(ctx context.Context, e *kb.Engine, s
 				}
 				c.retainStatus(event.Position, "submitted")
 			case errors.Is(err, kbwire.ErrRetainClassificationChanged):
+				if err := c.supersedeSummary(ctx, consumer, event, ref); err != nil {
+					return err
+				}
 				c.host.Logf("kb: skipped memory retain at position %d because the source classification or identity changed", event.Position)
 			case errors.Is(err, kbwire.ErrRetainRememberConflict):
 				c.host.Logf("kb: skipped memory retain at position %d because the engine rejected the revised remembered document identity", event.Position)
@@ -174,13 +180,18 @@ func retainRetryDelay(attempt int) time.Duration {
 	return min(time.Minute*time.Duration(1<<min(max(attempt-1, 0), 6)), time.Hour)
 }
 
-func (c *Component) retainMaterial(ctx context.Context, e *kb.Engine, consumer kbwire.EventConsumer, ref kbwire.DurableSourceRef, pending *kbwire.RetainPending, position kbwire.EventPosition) (*kbwire.RetainMaterial, error) {
+func (c *Component) retainMaterial(ctx context.Context, e *kb.Engine, consumer kbwire.EventConsumer, ref kbwire.DurableSourceRef, pending *kbwire.RetainPending, event kbwire.DurableEvent) (*kbwire.RetainMaterial, error) {
+	position := event.Position
 	switch ref.Kind {
 	case kbwire.SourceRemember:
 		return c.retainRememberMaterial(ctx, e, consumer, ref, pending)
 	case kbwire.SourceSummary:
-		return c.retainSummaryMaterial(ctx, e, consumer, ref, pending, position)
+		return c.retainSummaryMaterial(ctx, e, consumer, ref, pending, event)
 	}
+	return c.retainChatMaterial(ctx, e, consumer, ref, pending, position)
+}
+
+func (c *Component) retainChatMaterial(ctx context.Context, e *kb.Engine, consumer kbwire.EventConsumer, ref kbwire.DurableSourceRef, pending *kbwire.RetainPending, position kbwire.EventPosition) (*kbwire.RetainMaterial, error) {
 	chat, raw, status, err := e.Store.ReadSourceRef(ref)
 	if err != nil {
 		return nil, err
@@ -242,7 +253,8 @@ func (c *Component) retainMaterial(ctx context.Context, e *kb.Engine, consumer k
 	if strings.TrimSpace(string(raw)) == "" {
 		return nil, nil
 	}
-	return &kbwire.RetainMaterial{Ref: ref, Context: kbwire.RetainContext("Conversation", chat.Name), ArchiveSource: chat.Source, Connector: chat.Connector, Categories: cats, Content: string(raw)}, nil
+	sourceContext := kbwire.RetainContext("Conversation", chat.Name) + "\nThe speaker label \"我\" identifies the local user, not the assistant." // i18n-ignore: literal archive speaker label
+	return &kbwire.RetainMaterial{Ref: ref, Context: sourceContext, ArchiveSource: chat.Source, Connector: chat.Connector, Categories: cats, Content: string(raw)}, nil
 }
 
 func (c *Component) retainRememberMaterial(ctx context.Context, e *kb.Engine, consumer kbwire.EventConsumer, ref kbwire.DurableSourceRef, pending *kbwire.RetainPending) (*kbwire.RetainMaterial, error) {
@@ -322,7 +334,23 @@ func (c *Component) retainStatus(position kbwire.EventPosition, status string) {
 	c.host.Logf("kb: retain position=%d status=%s", position, status)
 }
 
-func (c *Component) retainSummaryMaterial(ctx context.Context, e *kb.Engine, consumer kbwire.EventConsumer, ref kbwire.DurableSourceRef, pending *kbwire.RetainPending, position kbwire.EventPosition) (*kbwire.RetainMaterial, error) {
+// Only the matching summary segment may be retired. Project timeline entries
+// share its source ID but have independent lifetimes.
+func (c *Component) supersedeSummary(ctx context.Context, consumer kbwire.EventConsumer, event kbwire.DurableEvent, ref kbwire.DurableSourceRef) error {
+	if ref.Kind != kbwire.SourceSummary || strings.HasPrefix(string(ref.SourceRevision), "log-") || strings.HasPrefix(string(ref.SourceRevision), "decision-") {
+		return nil
+	}
+	writer, ok := c.memoryRetainer.(interface {
+		SupersedeMemorySummary(context.Context, kbwire.EventConsumer, kbwire.DurableEvent, kbwire.DurableSourceRef) error
+	})
+	if !ok {
+		return nil
+	}
+	return writer.SupersedeMemorySummary(ctx, consumer, event, ref)
+}
+
+func (c *Component) retainSummaryMaterial(ctx context.Context, e *kb.Engine, consumer kbwire.EventConsumer, ref kbwire.DurableSourceRef, pending *kbwire.RetainPending, event kbwire.DurableEvent) (*kbwire.RetainMaterial, error) {
+	position := event.Position
 	material, status, err := e.Store.ReadSummaryRef(ref)
 	if err != nil {
 		return nil, err
@@ -330,7 +358,7 @@ func (c *Component) retainSummaryMaterial(ctx context.Context, e *kb.Engine, con
 	switch status {
 	case kbwire.SourceUnavailable:
 		c.retainStatus(position, "unavailable")
-		return nil, nil
+		return nil, c.supersedeSummary(ctx, consumer, event, ref)
 	case kbwire.SourceSuperseded:
 		c.retainStatus(position, "superseded")
 		return nil, nil
@@ -338,14 +366,26 @@ func (c *Component) retainSummaryMaterial(ctx context.Context, e *kb.Engine, con
 	default:
 		return nil, kbwire.ErrSourceEventGap
 	}
+	if kind, id, ok := kb.SummarySourceEntity(string(ref.SourceID)); ok {
+		switch kind {
+		case kb.KindTopic, kb.KindDoc, kb.KindMeeting, kb.KindEvent, kb.KindRecording:
+			if pending != nil && pending.SharedWithWorkers {
+				return nil, nil
+			}
+			if e.ArchiveHidden(kind, id) || kb.PrivateProfileLine(material.Content) || outboundtext.PrivacySignal(material.Content) || outboundtext.PrivacySignal(material.Context) {
+				c.retainStatus(position, "unavailable")
+				return nil, c.supersedeSummary(ctx, consumer, event, ref)
+			}
+		}
+	}
 	if strings.ContainsRune(material.Content, 0) {
 		c.retainStatus(position, "invalid_content")
-		return nil, nil
+		return nil, c.supersedeSummary(ctx, consumer, event, ref)
 	}
 	cats, valid := retainCategories(material.Categories)
 	if !valid {
 		c.retainStatus(position, "invalid_classification")
-		return nil, nil
+		return nil, c.supersedeSummary(ctx, consumer, event, ref)
 	}
 	allowed, err := c.memoryRetainer.MemoryRetainAllowed(ctx, consumer, cats)
 	// Entity summary delivery is limited to non-sensitive material.
@@ -354,7 +394,7 @@ func (c *Component) retainSummaryMaterial(ctx context.Context, e *kb.Engine, con
 	}
 	if len(cats) != 0 {
 		c.retainStatus(position, "sensitive")
-		return nil, nil
+		return nil, c.supersedeSummary(ctx, consumer, event, ref)
 	}
 	if !allowed {
 		c.retainStatus(position, "denied")
@@ -368,11 +408,18 @@ func (c *Component) retainSummaryMaterial(ctx context.Context, e *kb.Engine, con
 		pending.Connector = material.Connector
 		material.Context = pending.Context
 	}
-	if kind, slug, ok := kb.SummarySourceEntity(string(ref.SourceID)); ok && kind == kb.KindProject {
+	kind, slug, _ := kb.SummarySourceEntity(string(ref.SourceID))
+	if kind == kb.KindPerson && e.ArchiveHidden(kind, slug) {
+		c.retainStatus(position, "unavailable")
+		return nil, c.supersedeSummary(ctx, consumer, event, ref)
+	}
+	if kind == kb.KindProject || kind == kb.KindPerson {
 		if kb.PrivateProfileLine(material.Content) || outboundtext.PrivacySignal(material.Content) {
 			c.retainStatus(position, "sensitive")
-			return nil, nil
+			return nil, c.supersedeSummary(ctx, consumer, event, ref)
 		}
+	}
+	if kind == kb.KindProject {
 		material.Project = slug
 		grant, ok := c.memoryRetainer.(interface{ WorkerMemoryWritable() bool })
 		material.SharedWithWorkers = ok && grant.WorkerMemoryWritable() && (pending == nil || pending.SharedWithWorkers)

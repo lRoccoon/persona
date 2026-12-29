@@ -144,8 +144,8 @@ func (b *Book) Publish(id string, it *record.InboxItem) {
 	b.Relist(id)
 }
 
-// Unpublish removes a newly staged item whose initial persistence failed, under b.mu.
-func (b *Book) Unpublish(id string) {
+// unpublish removes a newly staged item whose initial persistence failed, under b.mu.
+func (b *Book) unpublish(id string) {
 	delete(b.items, id)
 	b.Relist(id)
 }
@@ -154,7 +154,7 @@ func (b *Book) Unpublish(id string) {
 // hub. A flow holding or waiting for a lock of the item finds it gone and stops.
 func (b *Book) Drop(id string) {
 	b.closing.Finish(b.items[id], false, nil)
-	b.Unpublish(id)
+	b.unpublish(id)
 	delete(b.filing, id)
 	delete(b.acting, id)
 	b.flows.Forgotten(id)
@@ -181,7 +181,7 @@ func (b *Book) cardFilingInfoLocked(saved map[string]*record.InboxItem, failed m
 	}
 }
 
-func (b *Book) ObserveCardFiling(it *record.InboxItem) {
+func (b *Book) observeCardFiling(it *record.InboxItem) {
 	b.cardFiling.ObserveItem(it.ID, b.cardFilingInfoLocked(nil, nil))
 }
 
@@ -193,6 +193,14 @@ func (b *Book) commitCardFilingLocked(ids []string, saved map[string]*record.Inb
 	return b.cardFiling.CommitBatch(ids, failed, b.cardFilingInfoLocked(saved, failed))
 }
 
+// touchIfCurrent stamps a new generation when it is still live, under b.mu.
+func (b *Book) touchIfCurrent(it *record.InboxItem) (uint64, bool) {
+	if !b.isCurrent(it) {
+		return 0, false
+	}
+	return b.Touched(it.ID), true
+}
+
 // touched stamps a new per-id mutation generation under b.mu: a rollback checks its stamp to tell its own write
 // apart from a concurrent same-valued one (two reopens, two unlinks), which value equality cannot. The item changed,
 // so the list encodes it again.
@@ -202,28 +210,20 @@ func (b *Book) Touched(id string) uint64 {
 	return b.mark[id]
 }
 
-// IsCurrent reports whether it is still the live item pointer stored under its id, under b.mu.
-func (b *Book) IsCurrent(it *record.InboxItem) bool { return it != nil && b.items[it.ID] == it }
+// isCurrent reports whether it is still the live item pointer stored under its id, under b.mu.
+func (b *Book) isCurrent(it *record.InboxItem) bool { return it != nil && b.items[it.ID] == it }
 
-// MarkOf returns the current mutation generation of id, under b.mu.
-func (b *Book) MarkOf(id string) uint64 { return b.mark[id] }
+// markOf returns the current mutation generation of id, under b.mu.
+func (b *Book) markOf(id string) uint64 { return b.mark[id] }
 
-// SameMark reports whether it is still live and no mutation generation superseded gen, under b.mu.
-func (b *Book) SameMark(it *record.InboxItem, gen uint64) bool {
-	return b.IsCurrent(it) && b.mark[it.ID] == gen
+// sameMark reports whether it is still live and no mutation generation superseded gen, under b.mu.
+func (b *Book) sameMark(it *record.InboxItem, gen uint64) bool {
+	return b.isCurrent(it) && b.mark[it.ID] == gen
 }
 
-// TouchIfCurrent stamps a new generation when it is still live, under b.mu.
-func (b *Book) TouchIfCurrent(it *record.InboxItem) (uint64, bool) {
-	if !b.IsCurrent(it) {
-		return 0, false
-	}
-	return b.Touched(it.ID), true
-}
-
-// HoldsState reports whether it still matches the exact pointer, generation and serialized state left by a write.
-func (b *Book) HoldsState(it *record.InboxItem, gen uint64, applied []byte) bool {
-	return b.SameMark(it, gen) && bytes.Equal(record.StateOf(it), applied)
+// holdsState reports whether it still matches the exact pointer, generation and serialized state left by a write.
+func (b *Book) holdsState(it *record.InboxItem, gen uint64, applied []byte) bool {
+	return b.sameMark(it, gen) && bytes.Equal(record.StateOf(it), applied)
 }
 
 // Mutate applies mutate to item id under b.mu and settles an Write for conditional rollback on store failure.
@@ -376,7 +376,10 @@ func (b *Book) SnapshotListedOf(it *record.InboxItem) record.InboxItem {
 	return it.Listed()
 }
 
-func (b *Book) SnapshotListedLocked(id string, now time.Time) (record.InboxItem, bool) {
+// SnapshotListed is the item as the list shows it at now; false for one the list no longer shows.
+func (b *Book) SnapshotListed(id string, now time.Time) (record.InboxItem, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	it, ok := b.items[id]
 	if !ok || it.DoneAt != nil && it.DoneAt.Before(now.Add(-KeepDone)) {
 		return record.InboxItem{}, false
@@ -444,9 +447,9 @@ func (b *Book) File(it *record.InboxItem, at time.Time, by string) {
 	}
 }
 
-// NormalizeHandoff gives an item's hand-off the title its conversation has now; under b.mu. It says whether that
+// normalizeHandoff gives an item's hand-off the title its conversation has now; under b.mu. It says whether that
 // changed anything.
-func (b *Book) NormalizeHandoff(it *record.InboxItem) bool {
+func (b *Book) normalizeHandoff(it *record.InboxItem) bool {
 	return it != nil && it.Suggestion != nil && b.titles.NormalizeTitle(it.Suggestion.Kind, it.Suggestion.MachineID, it.Suggestion.SessionID, &it.Suggestion.TargetTitle)
 }
 
@@ -457,7 +460,7 @@ func (b *Book) RetitleHandoffs(roots [][2]string, logical []db.LogicalConversati
 	defer b.mu.Unlock()
 	if b.titles.Update(roots, logical, logicalOK, lang, sameMachine) {
 		for _, it := range b.items {
-			if b.NormalizeHandoff(it) {
+			if b.normalizeHandoff(it) {
 				b.Relist(it.ID)
 			}
 		}

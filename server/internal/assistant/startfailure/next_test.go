@@ -46,6 +46,11 @@ func TestKeptTab(t *testing.T) {
 			t.Errorf("%s: %q is kept past its time", code, pane)
 		}
 	}
+	kept["reason"] = "hooks_review"
+	if pane, _ := KeptTab(proto.CodeAgentStartStalled, kept, now); pane != "" {
+		t.Error("an owner-only review entered general terminal recovery")
+	}
+	delete(kept, "reason")
 	if pane, _ := KeptTab(proto.CodeStartLineRejected, kept, now); pane != "" {
 		t.Errorf("a start that keeps no tab has %q", pane)
 	}

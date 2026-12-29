@@ -50,6 +50,22 @@ describe("a model error's fix", () => {
     history.replaceState(null, "", "/");
   });
 
+  it("opens the Add Provider wizard when Fix it repairs not_logged_in on built-in claude (#48913)", () => {
+    history.replaceState(null, "", "/");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const fix = turnErrorFix("not_logged_in", "claude");
+    act(() => root.render(<ErrorBanner line={line("Not logged in · Please run /login")} onDismiss={() => {}} assistant fix={fix} />));
+    expect(host.textContent).toContain("claude ·");
+    const repair = [...host.querySelectorAll("button")].find((b) => b.textContent === "修复")!;
+    act(() => repair.click());
+    expect(location.pathname + location.search).toBe("/settings?tab=models&add=1");
+    act(() => root.unmount());
+    host.remove();
+    history.replaceState(null, "", "/");
+  });
+
   it("keeps the launcher on text-derived fallback fixes", () => {
     for (const kind of ["line", "banner"] as const) {
       history.replaceState(null, "", "/");

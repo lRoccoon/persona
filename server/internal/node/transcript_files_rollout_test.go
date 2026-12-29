@@ -59,9 +59,9 @@ func TestTranscriptPathOfARolloutAgentReadsNoProjects(t *testing.T) {
 	const traex, codex, gone = "0e000000-0000-4000-8000-0000000000b1", "0e000000-0000-4000-8000-0000000000b2", "0e000000-0000-4000-8000-0000000000b3"
 	writeMetaRollout(t, n.traexHome(), traex, `{"id":"`+traex+`","cwd":"/work/app","source":"cli"}`, time.Now())
 	writeRollout(t, home, codex, "/work/app", time.Now(), time.Now(), event("task_started"))
-	seedLiveAgentLocked(n, traex, host.Agent{Agent: traexAgent})
-	seedLiveAgentLocked(n, codex, host.Agent{Agent: "codex"})
-	seedLiveAgentLocked(n, gone, host.Agent{Agent: traexAgent})
+	seedLiveAgent(n, traex, host.Agent{Agent: traexAgent})
+	seedLiveAgent(n, codex, host.Agent{Agent: "codex"})
+	seedLiveAgent(n, gone, host.Agent{Agent: traexAgent})
 	before := n.projectGlobs.Load()
 	if got, want := n.transcriptPath(traex), rolloutPath(n.traexHome(), traex); got != want || want == "" {
 		t.Fatalf("compatible CLI thread: %q, want %q", got, want)
@@ -85,7 +85,7 @@ func TestTranscriptPathFollowsContinuationForRolloutAgent(t *testing.T) {
 	// The base was last written before the continuation began. Not dated time.Now(): Linux stamps a write with its
 	// coarse clock, up to a tick behind time.Now(), so the continuation written next read as the older file (#7381).
 	writeRollout(t, home, thread, "/work/app", time.Now(), time.Now().Add(-time.Hour))
-	seedLiveAgentLocked(n, thread, host.Agent{Agent: "codex"})
+	seedLiveAgent(n, thread, host.Agent{Agent: "codex"})
 	base := rolloutPath(n.codexHome(), thread)
 	if got := n.transcriptPath(thread); got != base || base == "" {
 		t.Fatalf("cached base = %q, want %q", got, base)
@@ -113,7 +113,7 @@ func TestSessionListOfParkedRolloutRowsReadsProjectsOnce(t *testing.T) {
 	for i := range 200 {
 		id := fmt.Sprintf("0e000000-0000-4000-8000-%012x", 0xe00+i)
 		writeMetaRollout(t, n.traexHome(), id, `{"id":"`+id+`","cwd":"/work/app","source":"cli"}`, time.Now())
-		seedLiveAgentLocked(n, id, host.Agent{Agent: traexAgent, AgentStatus: "offline"})
+		seedLiveAgent(n, id, host.Agent{Agent: traexAgent, AgentStatus: "offline"})
 		ids = append(ids, id)
 	}
 	n.sessionList(context.Background(), false) // finds every path

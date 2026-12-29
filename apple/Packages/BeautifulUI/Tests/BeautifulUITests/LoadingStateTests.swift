@@ -33,4 +33,40 @@ import Testing
             #expect(PixelLoader.opacity(.drive, cell: cell, elapsed: -1) == 0.15)
         }
     }
+
+    @Test func spinningArcMotionGatingRequiresVisibilityAndMotion() {
+        #expect(SpinningArc.shouldAnimate(eligible: true, reduceMotion: false, paused: false))
+        #expect(!SpinningArc.shouldAnimate(eligible: false, reduceMotion: false, paused: false))
+        #expect(!SpinningArc.shouldAnimate(eligible: true, reduceMotion: true, paused: false))
+        #expect(!SpinningArc.shouldAnimate(eligible: true, reduceMotion: false, paused: true))
+    }
+
+    @Test func spinningArcClampsFrameRateBounds() {
+        let defaults = SpinningArc.clampedFrameRate(minimum: SpinningArc.defaultMinimumFPS,
+                                                    preferred: SpinningArc.defaultPreferredFPS)
+        #expect(defaults.minimum == 10 && defaults.maximum == 30 && defaults.preferred == 30)
+
+        let inverted = SpinningArc.clampedFrameRate(minimum: 60, preferred: 24)
+        #expect(inverted.minimum == 24 && inverted.maximum == 24 && inverted.preferred == 24)
+
+        let nonFinite = SpinningArc.clampedFrameRate(minimum: .nan, preferred: .infinity)
+        #expect(nonFinite.minimum == 10 && nonFinite.maximum == 30 && nonFinite.preferred == 30)
+
+        let floored = SpinningArc.clampedFrameRate(minimum: 0, preferred: -5)
+        #expect(floored.minimum == 1 && floored.maximum == 1 && floored.preferred == 1)
+    }
+
+    @Test func visibleWorkStateTracksMountScrollTabAndScene() {
+        var state = BUIVisibleWorkState()
+        #expect(!state.eligible(tabActive: true, sceneActive: true))
+        state.mounted = true
+        #expect(state.eligible(tabActive: true, sceneActive: true))
+        #expect(!state.eligible(tabActive: false, sceneActive: true))
+        #expect(!state.eligible(tabActive: true, sceneActive: false))
+        state.onScreen = false
+        #expect(!state.eligible(tabActive: true, sceneActive: true))
+        state.unmount()
+        #expect(!state.mounted && state.onScreen)
+        #expect(!state.eligible(tabActive: true, sceneActive: true))
+    }
 }

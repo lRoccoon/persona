@@ -2,9 +2,9 @@
   "manifest_version": 1,
   "id": "shortcut",
   "name": "Shortcut 故事",
-  "version": "0.1.7",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
-  "description": "在 Persona 里处理 Shortcut 个人故事：查看自己负责的未完成故事、描述、评论和工作流；创建故事或更新工作流状态前在手机上确认。API token 加密存在 hub，不删除故事，不管理工作区。",
+  "description": "在 Persona 里处理 Shortcut 个人故事：查看自己负责的未完成故事、描述、评论和工作流；只读汇总到期与逾期故事，页面按到期状态快捷筛选并导出可复制 Markdown 故事简报；创建故事或更新工作流状态会修改远端 Shortcut 数据，并列入 confirm_always，是否弹出确认由运行时编排档位与 hub gate 决定。API token 加密存在 hub，不删除故事，不管理工作区。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/shortcut/README.md",
   "tags": ["Shortcut", "故事", "研发协作", "工作流"],
@@ -23,6 +23,7 @@
       "hosts": ["api.app.shortcut.com"], "agent_tools": ["shortcut_*"],
       "confirm_always": ["shortcut_create_story", "shortcut_update_story_state"]
     }],
+    "skills": [{"id": "shortcut", "title": "Shortcut stories", "dir": "skills/shortcut"}],
     "ui": [{"id": "shortcut", "title": "Shortcut 故事", "placement": "nav_page", "icon": "check"}]
   },
   "configuration": {"type": "object", "properties": {}},

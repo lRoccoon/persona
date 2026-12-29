@@ -537,7 +537,7 @@ func TestInboxReportedOnlyKeepsWaiting(t *testing.T) {
 	now := time.Now().UTC()
 	at := now.Add(4 * time.Hour)
 	h.Service.inbox.Hold()
-	h.Service.inbox.waitForOtherSide(it, &InboxFollow{Who: "张三", CheckAt: &at}, ViaAssistant, now, time.UTC, false)
+	h.Service.inbox.WaitForOtherSideLocked(it, &InboxFollow{Who: "张三", CheckAt: &at}, ViaAssistant, now, time.UTC, false)
 	// The look the turn came from: the conversation is looking, and its place before was waiting.
 	it.Handling.State = HandlingLooking
 	it.Agent.Back, it.Agent.Wake = HandlingWaiting, true

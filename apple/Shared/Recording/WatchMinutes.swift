@@ -25,6 +25,9 @@ nonisolated struct WatchMinutes: Codable, Hashable, Sendable {
 
     var meetings: [Meeting] = []
 
+    /// Empty minutes value, avoiding a constructor call in `@State` / stored property initializers (P3).
+    static let empty = WatchMinutes()
+
     /// The application context key.
     static let key = "personaMinutes"
     /// The newest meetings only, a few items each, each cut short: the context is meant for state, and it all reads on a wrist.

@@ -250,9 +250,12 @@ func testOutwardInboxSend(t *testing.T, mode string) {
 	case "comment":
 		_, err = h.Service.replyInboxAs(ctx, it.ID, text, "")
 	case "confirm":
-		_, err = h.Service.confirmReply(ctx, it, g, text, false, it.Last, "")
+		it.Suggestion = g
+		_, err = h.Service.actOnSuggestion(ctx, it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true)
 	case "handoff confirm":
-		_, err = h.Service.confirmHandedReply(ctx, it, g, text, false, "", SessionRef{SessionID: "conv1"}, "Example thread")
+		g.Conversation = &SessionRef{SessionID: "conv1"}
+		it.Suggestion = g
+		_, err = h.Service.actOnSuggestion(ctx, it.ID, suggestionReq{Version: 1, Action: suggestConfirm}, true)
 	}
 	mustDo(t, err)
 	got := outwardReceipts(t, h.Service.store())

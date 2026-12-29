@@ -877,7 +877,7 @@ export struct InboxWorkspacePage {
     return this.environment.isCompactSlab || Tokens.isCompactWidth(this.paneWidth);
   }
   private splitFilterToolbar(): boolean {
-    return this.environment.fontScale >= 1.25 && (this.phoneList || this.listCompact());
+    return this.phoneList || this.listCompact();
   }
   private hasInboxToolbarActions(): boolean {
     return this.inboxListPlacement.visibility.get('core/inbox.selection-actions') === 'pinned' ||
@@ -3567,8 +3567,8 @@ export struct InboxWorkspacePage {
       SmoothstepScrim({
         edge: 'bottom',
         color: Colors.grouped,
-        scrimHeight: 14,
-        solidFraction: 0,
+        scrimHeight: 24,
+        solidFraction: 0.2,
         identity: 'inbox.bottom.scrim'
       })
     }

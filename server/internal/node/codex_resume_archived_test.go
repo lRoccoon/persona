@@ -19,7 +19,7 @@ func TestStoppedCodexNativeArchiveAndGuardedResume(t *testing.T) {
 	withStop(t, 1, 50*time.Millisecond)
 	n.state.put(startThread, sessionState{Launcher: "cx", Cwd: cwd, Model: "gpt-7",
 		AppMode: "plan", Pane: "w1:p1", StartedAt: time.Now().Add(-time.Hour)})
-	seedLiveAgentLocked(n, startThread, host.Agent{Agent: "codex", PaneID: "w1:p1", TabID: "w1:t1",
+	seedLiveAgent(n, startThread, host.Agent{Agent: "codex", PaneID: "w1:p1", TabID: "w1:t1",
 		WorkspaceID: "w1", AgentStatus: proto.StatusIdle})
 	quitsOn(f, "w1:p1", startThread, nil, shellPane("w1:p1", "w1:t1", "w1", cwd, startThread))
 	if res, err := request(t, n, "session.stop", map[string]any{

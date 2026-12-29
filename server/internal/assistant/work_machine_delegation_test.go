@@ -144,7 +144,7 @@ func TestInboxResumesOnLegacyWorkMachine(t *testing.T) {
 	it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingLooking, MachineID: "work", SessionID: "twin-session"}
 	h.Service.inbox.Hold()
 	h.Service.inbox.look().Items()[it.ID] = it
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteInstructed, Text: "Update"}, true, now)
+	it.Tell(inboxNote{Name: prompts.NoteInstructed, Text: "Update"}, true, now)
 	h.Service.inbox.Release()
 	h.Service.originSet(ctx, "work", "twin-session", OriginInbox, it.ID, "")
 	if _, found := h.Service.conversationsByEvent(ctx)[it.ID]; !found {

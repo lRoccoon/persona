@@ -23,6 +23,8 @@ An exact numeric ID can belong to Cursor or a light transcript. A reparse can ch
 the same record (#48734). Save the input generation before a rewrite. A changed time and identical words
 cannot distinguish another prompt from an append. The 4,000-code-point snapshot and omitted count check
 the displayed content only. Keep an unverified snapshot and never use a missing time as the epoch (#48781).
+Test a cached preview against a newer full read in both directions. An existing token must match, while
+an older compact star needs its own original time before the client can mark a numeric block (#48859).
 
 ## A submitted Orca row can move after handover (#48621)
 

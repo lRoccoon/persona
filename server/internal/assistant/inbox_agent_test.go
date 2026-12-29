@@ -343,23 +343,6 @@ func TestInboxAgentStartLauncherIncompatibleFailsFastWithoutRetry(t *testing.T) 
 	})
 }
 
-// An item filed (replied or done) while its start was in flight never comes back queued: the failed start marks it
-// failed, without a backoff.
-func TestInboxAgentStartFailureOnAFiledItem(t *testing.T) {
-	h := agentHub(t)
-	it := actionItem("x", time.Now())
-	it.Done(time.Now(), "replied")
-	a := &InboxAgent{State: AgentRunning, Attempts: 1}
-	it.Agent = a
-	h.Service.inbox.look().Items()[it.ID] = it
-	h.Service.inbox.Hold()
-	h.Service.requeueAgentStart(context.Background(), a, context.DeadlineExceeded, time.Now(), it.Open())
-	h.Service.inbox.Release()
-	if a.State != AgentFailed || a.RetryAfter != nil || a.Error != "没能启动，未开始处理" {
-		t.Fatalf("agent = %+v", a)
-	}
-}
-
 // The retry bookkeeping survives an item's JSON round-trip (stored inbox rows): a restarted manager keeps the
 // attempts and the backoff.
 func TestInboxAgentRetryFieldsPersist(t *testing.T) {

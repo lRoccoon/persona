@@ -69,7 +69,7 @@ func TestDesktopDeletedOnlyEntryHidesObservedTranscripts(t *testing.T) {
 	}
 
 	// Hiding the offline copy must not hide or duplicate the same session while it is live.
-	seedLiveAgentLocked(n, current, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/src/app"})
+	seedLiveAgent(n, current, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/src/app"})
 	forgetOfflineScan()
 	var liveRows []proto.Session
 	for _, s := range n.sessionList(context.Background(), false) {

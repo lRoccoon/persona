@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -63,9 +64,7 @@ func (n *Node) shellPane(ctx context.Context, pane string) (string, error) {
 }
 
 func (n *Node) hasPane(pane string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for _, l := range n.hostBook.Layouts() {
+	for _, l := range n.panes.View().Layouts() {
 		for p := range l.Panes() {
 			if p.PaneID == pane {
 				return true
@@ -100,17 +99,16 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 	if len(hs) == 0 {
 		return proto.PanesResponse{}, errNoHost
 	}
-	n.mu.Lock()
+	v := n.panes.View()
 	stale := false
 	for _, h := range hs {
-		l, ok := n.hostBook.LayoutOf(h.Kind())
+		l, ok := v.LayoutOf(h.Kind())
 		if !ok || time.Since(l.At()) > paneListMaxAge {
 			stale = true
 		}
 	}
-	n.mu.Unlock()
 	if stale {
-		if err := n.refreshHosts(ctx); err != nil && !n.hasLayout() {
+		if err := n.refreshHosts(ctx); err != nil && !n.panes.View().HasLayout() {
 			return proto.PanesResponse{}, err
 		}
 	}
@@ -131,9 +129,10 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	sessionOf := n.paneSessionsLocked()
+	v = n.panes.View()
+	sessionOf := paneSessions(v)
 	for _, h := range hs {
-		l, ok := n.hostBook.LayoutOf(h.Kind())
+		l, ok := v.LayoutOf(h.Kind())
 		if !ok {
 			continue
 		}
@@ -165,7 +164,7 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 			item := proto.PaneItem{Pane: p.PaneID, Terminal: panePrefix + p.PaneID, TabID: proto.PaneTabID(p.TabID),
 				WorkspaceID: proto.PaneWorkspaceID(p.WorkspaceID), Agent: p.Agent, Status: proto.PaneItemStatus(p.AgentStatus),
 				Title: p.Title, Cwd: p.Cwd, SessionID: wireids.SessionID(sessionOf[p.PaneID])}
-			if id := n.personaTabLocked(p); validID(id) && p.Agent == "" && item.SessionID == "" {
+			if id := n.personaTabLocked(v, p); validID(id) && p.Agent == "" && item.SessionID == "" {
 				item.AgentSession = id // the terminal a stopped agent left (stopped.go)
 			}
 			ph.Panes = append(ph.Panes, item)
@@ -175,11 +174,11 @@ func (n *Node) listPanes(ctx context.Context) (proto.PanesResponse, error) {
 	return out, nil
 }
 
-// paneSessionsLocked maps each pane an agent session of the node runs in to that session (the lowest id when two
-// claim a pane, the same one every time). n.mu is held.
-func (n *Node) paneSessionsLocked() map[string]string {
+// paneSessions maps each pane an agent session of the node runs in to that session (the lowest id when two
+// claim a pane, the same one every time).
+func paneSessions(v panes.View) map[string]string {
 	sessionOf := map[string]string{}
-	for id, a := range n.panes.Agents() {
+	for id, a := range v.Agents() {
 		if a.PaneID == "" {
 			continue
 		}
@@ -191,9 +190,9 @@ func (n *Node) paneSessionsLocked() map[string]string {
 }
 
 // plainShellLocked says whether p is a plain shell as panes.list lists it: no agent in it, no agent session of the
-// node's on it (sessionOf, paneSessionsLocked), and not the terminal a stopped agent left (agent_session). n.mu is held.
-func (n *Node) plainShellLocked(p host.Agent, sessionOf map[string]string) bool {
-	return p.Agent == "" && sessionOf[p.PaneID] == "" && !validID(n.personaTabLocked(p))
+// node's on it (sessionOf, paneSessions), and not the terminal a stopped agent left (agent_session). n.mu is held.
+func (n *Node) plainShellLocked(v panes.View, p host.Agent, sessionOf map[string]string) bool {
+	return p.Agent == "" && sessionOf[p.PaneID] == "" && !validID(n.personaTabLocked(v, p))
 }
 
 // paneAbilities is what the menu methods (panes_actions.go, rename.go) can do on h, from what h implements: the
@@ -220,12 +219,6 @@ func (n *Node) runsHere(h host.Host) bool {
 	}
 	_, names := h.(host.ForegroundNamer)
 	return names
-}
-
-func (n *Node) hasLayout() bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.hostBook.HasLayout()
 }
 
 // newShell opens a plain shell: a new tab in workspace ws of the host kind (herdr tab create --no-focus, so the
@@ -414,15 +407,14 @@ func (n *Node) firstLaunchSpace(kind string) string {
 		if _, ok := h.(host.Launcher); !ok || (kind != "" && h.Kind() != kind) {
 			continue
 		}
-		n.mu.Lock()
-		l, _ := n.hostBook.LayoutOf(h.Kind())
+		v := n.panes.View()
+		l, _ := v.LayoutOf(h.Kind())
 		ids := make([]string, 0, l.SpaceCount())
 		for id, s := range l.Spaces() {
 			if !homeSpaceCandidate(h, s) {
 				ids = append(ids, id)
 			}
 		}
-		n.mu.Unlock()
 		if len(ids) > 0 {
 			slices.Sort(ids)
 			return ids[0]
@@ -433,9 +425,7 @@ func (n *Node) firstLaunchSpace(kind string) string {
 
 // spaceOf is a workspace of a host's last layout.
 func (n *Node) spaceOf(kind, ws string) (host.Space, bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	l, ok := n.hostBook.LayoutOf(kind)
+	l, ok := n.panes.View().LayoutOf(kind)
 	if !ok {
 		return host.Space{}, false
 	}

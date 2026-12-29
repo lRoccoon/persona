@@ -106,6 +106,10 @@ func (e *Engine) refreshGroupMemberSummaries(people []string) {
 }
 
 func (e *Engine) writePersonSummary(pid string) error {
+	return e.savePersonSummary(pid, true)
+}
+
+func (e *Engine) savePersonSummary(pid string, retain bool) error {
 	e.Store.personMu.Lock()
 	defer e.Store.personMu.Unlock()
 	p, ok, err := e.Store.PersonStrict(pid)
@@ -119,7 +123,7 @@ func (e *Engine) writePersonSummary(pid string) error {
 	if err != nil {
 		return err
 	}
-	return e.Store.PutSummary(KindPerson, pid, e.renderPersonSummary(p, profiles))
+	return e.Store.saveSummary(KindPerson, pid, e.renderPersonSummary(p, profiles), false, retain)
 }
 
 func (e *Engine) renderPersonSummary(p *Person, profiles map[string]storedProfile) string {

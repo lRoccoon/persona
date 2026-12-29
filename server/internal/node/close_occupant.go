@@ -96,13 +96,12 @@ func (n *Node) lookKeptHerdrPane(ctx context.Context, hh *herdrHost, target herd
 	if current, _ := n.state.get(id); current.Pane != "" && current.Pane != pane {
 		return keptPaneLook{}, busy()
 	}
-	n.mu.Lock()
-	_, running := n.panes.AgentOK(id)
-	bound := n.panes.Session(pane) != "" && n.panes.Session(pane) != id
-	for _, a := range n.panes.Agents() {
+	v := n.panes.View()
+	_, running := v.AgentOK(id)
+	bound := v.Session(pane) != "" && v.Session(pane) != id
+	for _, a := range v.Agents() {
 		bound = bound || a.PaneID == pane
 	}
-	n.mu.Unlock()
 	if running || bound && look.agent == nil {
 		return keptPaneLook{}, busy()
 	}

@@ -107,9 +107,7 @@ func TestOrcaKeptCloseRechecksCachedTerminal(t *testing.T) {
 				t.Fatal(err)
 			}
 			if inventory {
-				n.mu.Lock()
-				seedLiveAgentLocked(n, sidA, host.Agent{Agent: "claude", PaneID: created.Pane.String()})
-				n.mu.Unlock()
+				seedLiveAgent(n, sidA, host.Agent{Agent: "claude", PaneID: created.Pane.String()})
 			} else {
 				n.bindPane(created.Pane.String(), sidA)
 			}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -258,7 +259,7 @@ func (n *Node) planSessionClear(ctx context.Context, id, title, engine string, a
 			return nil, clearUnsupported("the original Antigravity conversation could not be identified for recovery")
 		}
 		p.agyCleared = []string{p.agyConversation}
-		if raw := reportedAgyConversation(a); raw != "" && raw != p.agyConversation {
+		if raw := panebind.ReportedConversation(a); raw != "" && raw != p.agyConversation {
 			p.agyCleared = append(p.agyCleared, raw)
 		}
 		if p.execution.Model == "" {
@@ -320,38 +321,14 @@ func (n *Node) restartClearedSession(ctx context.Context, p *sessionClearLaunch,
 	}
 	// A pane can outlive its process's cached identity. Drop the binding only after confirming that the shell is back.
 	n.mu.Lock()
-	n.panes.ClearPane(n.paneGrantsLocked(), a.PaneID, p.id)
 	if p.engine == agyAgent {
-		candidates := append([]string(nil), p.agyCleared...)
-		p.agyCleared = nil
-		addCleared := func(conv string) {
-			if conv == "" || n.agyIsClearedLocked(a.PaneID, conv) {
-				return
-			}
-			n.addAgyClearedLocked(a.PaneID, conv)
-			p.agyCleared = append(p.agyCleared, conv)
-		}
-		for _, conv := range candidates {
-			addCleared(conv)
-		}
-		addCleared(p.agyConversation)
-		addCleared(reportedAgyConversation(a))
-		addCleared(n.agyReports[a.PaneID].conversation)
-		for raw := range n.hostBook.AgyRawForPane(a.PaneID) {
-			addCleared(raw)
-		}
-		for _, agents := range n.hostBook.AllAgents() {
-			for _, raw := range agents {
-				if raw.PaneID == a.PaneID {
-					addCleared(reportedAgyConversation(raw))
-				}
-			}
-		}
-		delete(n.agyReports, a.PaneID)
-		delete(n.agyBound, a.PaneID)
+		known := append(slices.Clone(p.agyCleared), p.agyConversation, panebind.ReportedConversation(a))
+		p.agyCleared = n.panes.ClearAgyPane(n.paneGrants(), a.PaneID, p.id, known...)
 		delete(n.agyShown, p.id)
+	} else {
+		n.panes.ClearPane(n.paneGrants(), a.PaneID, p.id)
 	}
-	mark := n.personaTabLocked(a)
+	mark := n.personaTabLocked(n.panes.View(), a)
 	n.mu.Unlock()
 	// The cleared conversation restarts with a fresh session id; drop the old
 	// session's in-memory fold "Always" grants with it (fold_grants.go).
@@ -389,11 +366,7 @@ func (n *Node) restartClearedSession(ctx context.Context, p *sessionClearLaunch,
 		n.logf("session %s: clear start failed: %v; recovery: %v", p.id, startErr, err)
 		if err != nil {
 			if p.engine == agyAgent {
-				n.mu.Lock()
-				for _, conv := range p.agyCleared {
-					n.removeAgyClearedLocked(a.PaneID, conv)
-				}
-				n.mu.Unlock()
+				n.panes.UnclearAgy(a.PaneID, p.agyCleared...)
 			}
 			return "", refusal(proto.CodeClearFailedStopped, fmt.Sprintf("the fresh start failed (%v), and the previous session could not resume (%v)", startErr, err), nil)
 		}
@@ -447,11 +420,7 @@ func (n *Node) restoreClearedSession(ctx context.Context, p *sessionClearLaunch,
 		st.Cwd = p.cwd
 		return n.resumeCodex(ctx, launch, p.id, st, argv, "", a.WorkspaceID, "")
 	case agyAgent:
-		n.mu.Lock()
-		for _, conv := range p.agyCleared {
-			n.removeAgyClearedLocked(a.PaneID, conv) // rollback deliberately resumes the conversation that was excluded
-		}
-		n.mu.Unlock()
+		n.panes.UnclearAgy(a.PaneID, p.agyCleared...) // rollback deliberately resumes the conversation that was excluded
 		launch, err := n.launcherFor(h.Kind())
 		if err != nil {
 			return err

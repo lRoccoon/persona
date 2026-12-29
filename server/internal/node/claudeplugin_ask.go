@@ -130,10 +130,9 @@ func (n *Node) answerPluginAsk(id, pane, rev string, keys []string, k pluginAskK
 func (n *Node) pluginAskSession(id string) (pane string, pid int, dir, why string) {
 	return claude.PluginAskSessionFlow(id,
 		func() (string, string, bool, bool) {
-			n.mu.Lock()
-			defer n.mu.Unlock()
-			a, ok := n.panes.AgentOK(id)
-			return a.Agent, a.PaneID, ok, n.panes.OnAgentsList(id)
+			v := n.panes.View()
+			a, ok := v.AgentOK(id)
+			return a.Agent, a.PaneID, ok, v.OnAgentsList(id)
 		},
 		n.personaStartedSessionsOnly.Load,
 		func() bool { return n.startedByPersona(&proto.Session{SessionID: id}) },
@@ -173,14 +172,12 @@ func answersPluginAsk(pid int) bool {
 }
 
 func (n *Node) answersPluginAskFor(pid int) bool {
-	n.mu.Lock()
 	var ids []string
-	for id, a := range n.panes.Agents() {
+	for id, a := range n.panes.View().Agents() {
 		if a.Agent == "claude" {
 			ids = append(ids, id)
 		}
 	}
-	n.mu.Unlock()
 	return claude.PluginAskAnswersFor(pid, ids, func(id string) (int, bool) {
 		run, ok := n.sessionRun(id)
 		return run.PID, ok

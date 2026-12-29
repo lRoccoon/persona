@@ -2,6 +2,7 @@ package kbtools
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/extmgr"
+	"github.com/nwverse/persona/server/internal/extmgr/memoryhost"
+	"github.com/nwverse/persona/server/internal/extwire"
 )
 
 func MergeProviderReads(reads []extmgr.MemorySourceRead) memoryapp.Merged {
@@ -79,15 +82,56 @@ func ReadScene(ctx context.Context, provider interface{ MemorySourcesGeneration(
 }
 
 // Automatic reads require complete results. Only a screened personal main turn may include owner-only entries.
-func recallPrimaryFacts(ctx context.Context, reader memorySearchReader, p wire.MemoryEntriesParams, includeAssistantOnly bool) (memoryapp.Merged, bool) {
+// timeoutScope attributes a caller budget to its independent timeout backoff; empty leaves the read exempt.
+func recallPrimaryFacts(ctx context.Context, reader memorySearchReader, p wire.MemoryEntriesParams, includeAssistantOnly bool, timeoutScope extwire.MemoryTimeoutScope) (memoryapp.Merged, bool) {
 	p.Query = memoryapp.TurnEntityQuery(p.Query)
 	if ctx.Err() != nil || !memoryQueryAllowed(p.Query) {
 		return memoryapp.Merged{}, false
 	}
 	bounds := extmgr.DefaultMemoryReadBounds()
-	bounds.TotalMost, bounds.AnswerMost, bounds.MaxPages = 256<<10, 128<<10, 2
+	bounds.TotalMost, bounds.AnswerMost, bounds.MaxPages = 256<<10, 128<<10, 0
+	bounds.TimeoutScope = timeoutScope
 	reads := reader.PrimaryMemorySceneReads(ctx, bounds, p, includeAssistantOnly)
+	classifyPrimaryReads(ctx, reads)
 	return mergePrimaryRecall(ctx, reads, true)
+}
+
+// classifyPrimaryReads records the dominant provider-read reason for the
+// automatic-injection trace. It inspects error classes and result shapes only,
+// never query or entry content.
+func classifyPrimaryReads(ctx context.Context, reads []extmgr.MemorySourceRead) {
+	if injectTraceFrom(ctx) == nil {
+		return
+	}
+	switch {
+	case ctx.Err() == context.DeadlineExceeded:
+		noteInjectReason(ctx, injectTimeout)
+	case slices.ContainsFunc(reads, func(r extmgr.MemorySourceRead) bool {
+		return errors.Is(r.Err, memoryhost.ErrSourceBackoff)
+	}):
+		noteInjectReason(ctx, injectSourceBackoff)
+	case slices.ContainsFunc(reads, func(r extmgr.MemorySourceRead) bool {
+		return r.Err != nil
+	}):
+		noteInjectReason(ctx, injectSourceUnavailable)
+	case len(reads) == 0:
+		noteInjectReason(ctx, injectSourceUnavailable)
+	case !hasReturnedEntries(reads):
+		// A healthy source that answered with no entries is a confirmed empty
+		// result, distinct from a failed or incomplete strict read.
+		noteInjectReason(ctx, injectSourceEmpty)
+	}
+}
+
+func hasReturnedEntries(reads []extmgr.MemorySourceRead) bool {
+	for _, r := range reads {
+		for _, page := range r.Pages {
+			if len(page.Entries) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func mergePrimaryRecall(ctx context.Context, reads []extmgr.MemorySourceRead, strict bool) (memoryapp.Merged, bool) {

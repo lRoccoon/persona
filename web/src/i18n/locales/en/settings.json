@@ -255,5 +255,7 @@
   "cursor_default_permission_mode_saved": "Saved Cursor default permission mode",
   "more_settings": "More settings",
   "more_settings_hint_one": "{count} more category",
-  "more_settings_hint_other": "{count} more categories"
+  "more_settings_hint_other": "{count} more categories",
+  "launcher_not_found": "No provider named “{name}” was found. It may have been removed, or not set up yet.",
+  "launcher_claude_not_found": "Claude Code isn't installed or configured on your computers yet. You can add a model provider with an API key instead."
 }

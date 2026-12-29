@@ -8,30 +8,106 @@ import PersonalTodos
 // the todos it opened (one per task), and the items the hub inserted into the conversation (its feed). The hub's
 // shapes are in docs/protocol/protocol.md「Tasks and the chat feed」.
 
-/// A to-do another one waits for before its Agent starts, as the hub reads it (`assistantwire.PlanTaskPrerequisite`,
-/// #25039): its title (empty when the reader may not see it) and whether it is done.
-nonisolated struct TodoPrerequisite: Codable, Hashable, Sendable {
-    var todoID: String
-    var title: String?
-    var done: Bool
+/// Nonisolated namespace for `Tasks.swift` wire structs that use property wrappers under
+/// `-default-isolation MainActor` without tripping Swift's mutable-property isolation check.
+nonisolated enum TasksWireScope {
+    /// A to-do another one waits for before its Agent starts, as the hub reads it (`assistantwire.PlanTaskPrerequisite`,
+    /// #25039): its title (empty when the reader may not see it) and whether it is done.
+    struct TodoPrerequisite: Codable, Hashable, Sendable {
+        var todoID: String
+        var title: String? = nil
+        @DefaultFalse var done: Bool = false
 
-    enum CodingKeys: String, CodingKey {
-        case todoID = "todo_id", title, done
+        enum CodingKeys: String, CodingKey {
+            case todoID = "todo_id", title, done
+        }
     }
 
-    init(todoID: String, title: String? = nil, done: Bool = false) {
-        self.todoID = todoID
-        self.title = title
-        self.done = done
+    /// Narrow Core Task write reply envelope (`{task, still_running?}`) consuming `PersonaWire.TaskWritten` directly.
+    struct CoreTaskWriteReply: Decodable, Sendable {
+        var task: TaskWritten
+        @LossyOptional var stillRunning: StillRunningWork? = nil
+
+        enum CodingKeys: String, CodingKey { case task, stillRunning = "still_running" }
     }
 
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        todoID = try c.decode(String.self, forKey: .todoID)
-        title = try c.decodeIfPresent(String.self, forKey: .title)
-        done = (try? c.decodeIfPresent(Bool.self, forKey: .done)) ?? false
+    /// Read-only goal review for a task with no formal criteria (`goal_review`, schema/wire/criterion-evidence.schema.json).
+    struct TodoGoalReview: Codable, Hashable, Sendable {
+        @DefaultEmpty var text: String = ""
+        @LossyOptional var checked: Bool? = nil
+        @LossyOptional var met: Bool? = nil
+        @LossyOptional var evidence: String? = nil
+        @LossyOptional var artifacts: [TaskSupervision.Artifact]? = nil
+
+        enum CodingKeys: String, CodingKey { case text, checked, met, evidence, artifacts }
+    }
+
+    /// A completion check (`check`, #3180): `verdict` is `done`, `not_done`, `waiting`, `needs_user`, `undelivered` or
+    /// `unsure` (others may come), `reason` the judge's line in the user's language, `at` when it judged.
+    struct TodoCheck: Codable, Hashable, Sendable {
+        @DefaultEmpty var verdict: String = ""
+        @LossyOptional var reason: String? = nil
+        @LossyOptional var at: Date? = nil
+
+        enum CodingKeys: String, CodingKey { case verdict, reason, at }
+    }
+
+    /// Why nobody works on an open to-do (`orphaned`, #3618): `error` (its agent closed after a model error nothing
+    /// retries), `offline` (its computer is not connected) or `closed` (the tabs of its agents are closed and nothing
+    /// wakes them); `since` is when the hub first saw it so. Kept as the hub sent it: a reason this build does not know
+    /// says only that nobody is working on it.
+    struct TodoOrphaned: Codable, Hashable, Sendable {
+        @LossyOptional var reason: String? = nil
+        @LossyOptional var since: Date? = nil
+
+        enum CodingKeys: String, CodingKey { case reason, since }
+
+        /// The reason in a few words; nil for one this build does not know.
+        var reasonText: String? {
+            switch reason {
+            case "error": String(localized: "closed after an error")
+            case "offline": String(localized: "computer offline")
+            case "closed": String(localized: "closed [Orphaned]")
+            default: nil
+            }
+        }
+
+        /// "Nobody is working on this · closed after an error".
+        var line: String {
+            let lead = String(localized: "Nobody is working on this")
+            guard let reasonText else { return lead }
+            return String(localized: "\(lead) · \(reasonText)")
+        }
+    }
+
+    /// Where a task's finished work stands (`delivery`): `live`, `pr`, `merged`, `off` or `none`, what holds it and who
+    /// can unhold it. Kept as the hub sent it; a state this build does not know is just not one of those.
+    struct TodoDelivery: Codable, Hashable, Sendable {
+        @DefaultEmpty var state: String = ""
+        @LossyOptional var gate: String? = nil
+        @LossyOptional var unblock: String? = nil
+        @LossyOptional var at: Date? = nil
+
+        var waitsForOwner: Bool {
+            unblock == "user" && (state == "pr" || state == "merged" || state == "off")
+        }
+
+        /// An owner hold its Agent reported on a supervised task that the supervisor has not read yet (`unblock`
+        /// `supervisor`, #13191): the supervisor's to turn into a decision, park or send on, never the owner's Needs You.
+        var heldForSupervisor: Bool {
+            unblock == "supervisor" && (state == "pr" || state == "merged" || state == "off")
+        }
+
+        enum CodingKeys: String, CodingKey { case state, gate, unblock, at }
     }
 }
+
+typealias TodoPrerequisite = TasksWireScope.TodoPrerequisite
+typealias CoreTaskWriteReply = TasksWireScope.CoreTaskWriteReply
+typealias TodoGoalReview = TasksWireScope.TodoGoalReview
+typealias TodoCheck = TasksWireScope.TodoCheck
+typealias TodoOrphaned = TasksWireScope.TodoOrphaned
+typealias TodoDelivery = TasksWireScope.TodoDelivery
 
 /// One task of a plan, as the assistant proposed it (and the user may have edited it).
 nonisolated struct PlanTask: Codable, Hashable, Sendable {
@@ -207,33 +283,33 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         permission = try c.decodeIfPresent(String.self, forKey: .permission)
-        permissionDeferred = (try? c.decodeIfPresent(Bool.self, forKey: .permissionDeferred)) ?? nil
-        permissionConfirmation = (try? c.decodeIfPresent(TaskPermissionPreview.self, forKey: .permissionConfirmation)) ?? nil
-        nativePermission = (try? c.decodeIfPresent(String.self, forKey: .nativePermission)) ?? nil
+        permissionDeferred = c.decodeLossyIfPresent(Bool.self, forKey: .permissionDeferred)
+        permissionConfirmation = c.decodeLossyIfPresent(TaskPermissionPreview.self, forKey: .permissionConfirmation)
+        nativePermission = c.decodeLossyIfPresent(String.self, forKey: .nativePermission)
         ultracode = try c.decodeIfPresent(Bool.self, forKey: .ultracode)
         readonly = try c.decodeIfPresent(Bool.self, forKey: .readonly)
         why = try c.decodeIfPresent(String.self, forKey: .why)
         todoID = try c.decodeIfPresent(String.self, forKey: .todoID)
         todoWriteSeq = try c.decodeIfPresent(UInt64.self, forKey: .todoWriteSeq)
         error = try c.decodeIfPresent(String.self, forKey: .error)
-        queue = (try? c.decodeIfPresent(Queue.self, forKey: .queue)) ?? nil
-        after = (try? c.decodeIfPresent([String].self, forKey: .after)) ?? nil
-        prerequisites = (try? c.decodeIfPresent([TodoPrerequisite].self, forKey: .prerequisites)) ?? nil
-        errorCode = (try? c.decodeIfPresent(String.self, forKey: .errorCode)) ?? nil
-        errorArgs = (try? c.decodeIfPresent([String: String].self, forKey: .errorArgs)) ?? nil
-        retryWith = (try? c.decodeIfPresent([String].self, forKey: .retryWith)) ?? nil
+        queue = c.decodeLossyIfPresent(Queue.self, forKey: .queue)
+        after = c.decodeLossyIfPresent([String].self, forKey: .after)
+        prerequisites = c.decodeLossyIfPresent([TodoPrerequisite].self, forKey: .prerequisites)
+        errorCode = c.decodeLossyIfPresent(String.self, forKey: .errorCode)
+        errorArgs = c.decodeLossyIfPresent([String: String].self, forKey: .errorArgs)
+        retryWith = c.decodeLossyIfPresent([String].self, forKey: .retryWith)
         continues = try c.decodeIfPresent(String.self, forKey: .continues)
-        reuseTodo = (try? c.decodeIfPresent(String.self, forKey: .reuseTodo)) ?? nil
-        reservedTodoID = (try? c.decodeIfPresent(String.self, forKey: .reservedTodoID)) ?? nil
-        brief = (try? c.decodeIfPresent(TaskBrief.self, forKey: .brief)) ?? nil
-        schedule = (try? c.decodeIfPresent(String.self, forKey: .schedule)).flatMap { $0?.isEmpty == false ? $0 : nil }
-        scheduleTitle = (try? c.decodeIfPresent(String.self, forKey: .scheduleTitle)) ?? nil
+        reuseTodo = c.decodeLossyIfPresent(String.self, forKey: .reuseTodo)
+        reservedTodoID = c.decodeLossyIfPresent(String.self, forKey: .reservedTodoID)
+        brief = c.decodeLossyIfPresent(TaskBrief.self, forKey: .brief)
+        schedule = c.decodeLossyIfPresent(String.self, forKey: .schedule).flatMap { $0.isEmpty ? nil : $0 }
+        scheduleTitle = c.decodeLossyIfPresent(String.self, forKey: .scheduleTitle)
         tier = try c.decodeIfPresent(String.self, forKey: .tier)
-        skipped = (try? c.decodeIfPresent(Bool.self, forKey: .skipped)) ?? nil
-        coveredBy = (try? c.decodeIfPresent(PlanTaskCoveredBy.self, forKey: .coveredBy)) ?? nil
-        dispatch = try? c.decodeIfPresent(Dispatch.self, forKey: .dispatch)
-        resolved = try? c.decodeIfPresent(ResolvedLaunch.self, forKey: .resolved)
-        rolePipeline = (try? c.decodeIfPresent(RolePipelineSpec.self, forKey: .rolePipeline)) ?? nil
+        skipped = c.decodeLossyIfPresent(Bool.self, forKey: .skipped)
+        coveredBy = c.decodeLossyIfPresent(PlanTaskCoveredBy.self, forKey: .coveredBy)
+        dispatch = c.decodeLossyIfPresent(Dispatch.self, forKey: .dispatch)
+        resolved = c.decodeLossyIfPresent(ResolvedLaunch.self, forKey: .resolved)
+        rolePipeline = c.decodeLossyIfPresent(RolePipelineSpec.self, forKey: .rolePipeline)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -278,11 +354,9 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
 }
 
 nonisolated struct TaskPlan: Codable, Hashable, Identifiable, Sendable {
-    enum State: String, Codable, Sendable {
+    enum State: String, Codable, UnknownFallbackEnum {
         case open, started, dismissed, unknown
-        init(from decoder: Decoder) throws {
-            self = State(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-        }
+        static func unknownFallback(_ rawValue: String) -> Self { .unknown }
     }
 
     var id: String
@@ -350,7 +424,7 @@ nonisolated extension TaskPlan {
                   state: try c.decode(State.self, forKey: .state),
                   createdAt: try c.decodeIfPresent(Date.self, forKey: .createdAt),
                   updatedAt: try c.decodeIfPresent(Date.self, forKey: .updatedAt),
-                  suggestion: (try? c.decodeIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion)) ?? nil,
+                  suggestion: c.decodeLossyIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion),
                   space: try c.decodeIfPresent(String.self, forKey: .space),
                   start: try c.decodeIfPresent(PlanStartView.self, forKey: .start))
     }
@@ -496,13 +570,11 @@ nonisolated struct FeedTaskCard: Codable, Hashable, Identifiable, Sendable {
 }
 
 nonisolated struct FeedItem: Codable, Hashable, Identifiable, Sendable {
-    enum Kind: String, Codable, Sendable {
+    enum Kind: String, Codable, UnknownFallbackEnum {
         case plan, task, answered, receipt, routed, today, message, view, notice, review, report, brief, unknown
         /// A hand-off conversation's write-back to an inbox item (#5932): `ref` is the item, `body` a `HandoffCardBody`.
         case inboxSuggestion = "inbox_suggestion"
-        init(from decoder: Decoder) throws {
-            self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-        }
+        static func unknownFallback(_ rawValue: String) -> Self { .unknown }
     }
 
     var id: String
@@ -790,8 +862,8 @@ nonisolated struct TodayBody: Codable, Hashable, Sendable {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decode(String.self, forKey: .id)
-            title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
-            at = ((try? c.decodeIfPresent(String.self, forKey: .at)) ?? nil).flatMap(JSON.parseDate)
+            title = c.decodeLossy(String.self, forKey: .title, default: "")
+            at = c.decodeLossyIfPresent(String.self, forKey: .at).flatMap(JSON.parseDate)
         }
     }
     nonisolated struct Meeting: Codable, Hashable, Sendable { var start: Date; var end: Date; var title: String }
@@ -916,20 +988,6 @@ nonisolated enum TodoDomain: Equatable, Sendable {
     case personal
 }
 
-/// Narrow Core Task write reply envelope (`{task, still_running?}`) consuming `PersonaWire.TaskWritten` directly.
-nonisolated struct CoreTaskWriteReply: Decodable, Sendable {
-    var task: TaskWritten
-    var stillRunning: StillRunningWork?
-
-    enum CodingKeys: String, CodingKey { case task, stillRunning = "still_running" }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        task = try c.decode(TaskWritten.self, forKey: .task)
-        stillRunning = (try? c.decodeIfPresent(StillRunningWork.self, forKey: .stillRunning)) ?? nil
-    }
-}
-
 #if os(iOS) && !SHARE_EXTENSION && canImport(PersonalTodos)
 /// Personal To-dos single-item reply envelope (`{item}`) consuming `PersonalTodos.PersonalTodoItem` directly.
 nonisolated struct PersonalTodoReply: Decodable, Sendable {
@@ -945,8 +1003,8 @@ nonisolated struct PersonalTodoListEnvelope: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        items = try? c.decodeIfPresent([PersonalTodoItem].self, forKey: .items)
-        due = ((try? c.decodeIfPresent(TodoBoardDue.self, forKey: .due)) ?? nil).flatMap {
+        items = c.decodeLossyIfPresent([PersonalTodoItem].self, forKey: .items)
+        due = c.decodeLossyIfPresent(TodoBoardDue.self, forKey: .due).flatMap {
             $0.groups.contains { TodoBoardDueKey.all.contains($0.key) } ? $0 : nil
         }
     }
@@ -965,8 +1023,8 @@ nonisolated struct PersonalTodoListEnvelope: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        items = try? c.decodeIfPresent([PersonalTodoFallbackItem].self, forKey: .items)
-        due = ((try? c.decodeIfPresent(TodoBoardDue.self, forKey: .due)) ?? nil).flatMap {
+        items = c.decodeLossyIfPresent([PersonalTodoFallbackItem].self, forKey: .items)
+        due = c.decodeLossyIfPresent(TodoBoardDue.self, forKey: .due).flatMap {
             $0.groups.contains { TodoBoardDueKey.all.contains($0.key) } ? $0 : nil
         }
     }
@@ -1144,33 +1202,6 @@ nonisolated enum TodoRevisionAnswer: Equatable, Sendable {
     case unchanged
     /// Another one (nil: the hub named none): the list is read again.
     case changed(String?)
-}
-
-/// Read-only goal review for a task with no formal criteria (`goal_review`, schema/wire/criterion-evidence.schema.json).
-nonisolated struct TodoGoalReview: Codable, Hashable, Sendable {
-    var text: String
-    var checked: Bool?
-    var met: Bool?
-    var evidence: String?
-    var artifacts: [TaskSupervision.Artifact]?
-
-    init(text: String, checked: Bool? = nil, met: Bool? = nil, evidence: String? = nil,
-         artifacts: [TaskSupervision.Artifact]? = nil) {
-        self.text = text
-        self.checked = checked
-        self.met = met
-        self.evidence = evidence
-        self.artifacts = artifacts
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
-        checked = try? c.decodeIfPresent(Bool.self, forKey: .checked)
-        met = try? c.decodeIfPresent(Bool.self, forKey: .met)
-        evidence = try? c.decodeIfPresent(String.self, forKey: .evidence)
-        artifacts = (try? c.decodeIfPresent([TaskSupervision.Artifact].self, forKey: .artifacts)) ?? nil
-    }
 }
 
 /// A todo (docs/assistant/todos.md); a task is one whose `origin` is an assistant conversation.
@@ -1439,7 +1470,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         startError = try c.decodeIfPresent(String.self, forKey: .startError)
         doneBy = try c.decodeIfPresent(String.self, forKey: .doneBy)
         doneReason = try c.decodeIfPresent(String.self, forKey: .doneReason)
-        cancelledAt = (try? c.decodeIfPresent(Date.self, forKey: .cancelledAt)) ?? nil
+        cancelledAt = c.decodeLossyIfPresent(Date.self, forKey: .cancelledAt)
         cancelledReason = try c.decodeIfPresent(String.self, forKey: .cancelledReason)
         agents = try c.decodeIfPresent([Agent].self, forKey: .agents) ?? []
         spaces = try c.decodeIfPresent([Space].self, forKey: .spaces)
@@ -1447,58 +1478,58 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         // A hub before #2776 / #2768 sends neither: old payloads decode as before.
         stage = try c.decodeIfPresent(String.self, forKey: .stage)
         prURL = try c.decodeIfPresent(String.self, forKey: .prURL)
-        prStatus = (try? c.decodeIfPresent(TodoPRStatus.self, forKey: .prStatus)) ?? nil
-        otherPRs = (try? c.decodeIfPresent([TodoPRStatus].self, forKey: .otherPRs)) ?? nil
+        prStatus = c.decodeLossyIfPresent(TodoPRStatus.self, forKey: .prStatus)
+        otherPRs = c.decodeLossyIfPresent([TodoPRStatus].self, forKey: .otherPRs)
         // Optional and new (#3124): one that does not decode is as if there were none, never the whole todo failing.
-        supervision = (try? c.decodeIfPresent(TaskSupervision.self, forKey: .supervision)) ?? nil
+        supervision = c.decodeLossyIfPresent(TaskSupervision.self, forKey: .supervision)
         // New (#1683): absent from older hubs; one that does not decode is as if there were none.
-        dueAt = (try? c.decodeIfPresent(Date.self, forKey: .dueAt)) ?? nil
-        dueDate = (try? c.decodeIfPresent(String.self, forKey: .dueDate)) ?? nil
-        remindAt = (try? c.decodeIfPresent(Date.self, forKey: .remindAt)) ?? nil
-        remindedAt = (try? c.decodeIfPresent(Date.self, forKey: .remindedAt)) ?? nil
-        priority = (try? c.decodeIfPresent(String.self, forKey: .priority)) ?? nil
-        ask = (try? c.decodeIfPresent(TodoAsk.self, forKey: .ask)) ?? nil
+        dueAt = c.decodeLossyIfPresent(Date.self, forKey: .dueAt)
+        dueDate = c.decodeLossyIfPresent(String.self, forKey: .dueDate)
+        remindAt = c.decodeLossyIfPresent(Date.self, forKey: .remindAt)
+        remindedAt = c.decodeLossyIfPresent(Date.self, forKey: .remindedAt)
+        priority = c.decodeLossyIfPresent(String.self, forKey: .priority)
+        ask = c.decodeLossyIfPresent(TodoAsk.self, forKey: .ask)
         // New (#3206): absent from older hubs; one that does not decode is as if there were none.
-        reopenedAt = (try? c.decodeIfPresent(Date.self, forKey: .reopenedAt)) ?? nil
+        reopenedAt = c.decodeLossyIfPresent(Date.self, forKey: .reopenedAt)
         // New (#5707): absent from older hubs; one that does not decode is as if it was never seen.
-        seenAt = (try? c.decodeIfPresent(Date.self, forKey: .seenAt)) ?? nil
-        delivery = (try? c.decodeIfPresent(TodoDelivery.self, forKey: .delivery)) ?? nil
-        lineage = (try? c.decodeIfPresent([TodoLineageStep].self, forKey: .lineage)) ?? nil
+        seenAt = c.decodeLossyIfPresent(Date.self, forKey: .seenAt)
+        delivery = c.decodeLossyIfPresent(TodoDelivery.self, forKey: .delivery)
+        lineage = c.decodeLossyIfPresent([TodoLineageStep].self, forKey: .lineage)
         manager = try c.decodeIfPresent(String.self, forKey: .manager)
         // New: only on an open task whose latest review needs the owner; one that does not decode is as if there were none.
-        decisionReview = (try? c.decodeIfPresent(DecisionReview.self, forKey: .decisionReview)) ?? nil
-        decisionLater = (try? c.decodeIfPresent(TodoDecisionLater.self, forKey: .decisionLater)) ?? nil
+        decisionReview = c.decodeLossyIfPresent(DecisionReview.self, forKey: .decisionReview)
+        decisionLater = c.decodeLossyIfPresent(TodoDecisionLater.self, forKey: .decisionLater)
         // New (#3618): absent from older hubs; one that does not decode is as if there were none.
-        orphaned = (try? c.decodeIfPresent(TodoOrphaned.self, forKey: .orphaned)) ?? nil
+        orphaned = c.decodeLossyIfPresent(TodoOrphaned.self, forKey: .orphaned)
         // New (#2581): absent with none and from older hubs; "" is none too.
-        project = ((try? c.decodeIfPresent(String.self, forKey: .project)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        project = c.decodeLossyIfPresent(String.self, forKey: .project).flatMap { $0.isEmpty ? nil : $0 }
         // New (#3582): absent on older hubs and caches; an unknown value is an ordinary to-do, never a decode failure.
-        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? nil
+        kind = c.decodeLossyIfPresent(String.self, forKey: .kind)
         // New (#3180): absent before the first check and from older hubs; one that does not decode is as if there were none.
-        check = (try? c.decodeIfPresent(TodoCheck.self, forKey: .check)) ?? nil
+        check = c.decodeLossyIfPresent(TodoCheck.self, forKey: .check)
         // New (#10226): absent for a to-do that is no step, never restored or not put off, and from older hubs; one that
         // does not decode is as if there were none.
-        partOf = ((try? c.decodeIfPresent(String.self, forKey: .partOf)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
-        after = (try? c.decodeIfPresent([String].self, forKey: .after)) ?? nil
-        prerequisites = (try? c.decodeIfPresent([TodoPrerequisite].self, forKey: .prerequisites)) ?? nil
-        restoredAt = (try? c.decodeIfPresent(Date.self, forKey: .restoredAt)) ?? nil
-        somedayUntil = (try? c.decodeIfPresent(Date.self, forKey: .somedayUntil)) ?? nil
-        scheduleOnly = try? c.decodeIfPresent(Bool.self, forKey: .scheduleOnly)
+        partOf = c.decodeLossyIfPresent(String.self, forKey: .partOf).flatMap { $0.isEmpty ? nil : $0 }
+        after = c.decodeLossyIfPresent([String].self, forKey: .after)
+        prerequisites = c.decodeLossyIfPresent([TodoPrerequisite].self, forKey: .prerequisites)
+        restoredAt = c.decodeLossyIfPresent(Date.self, forKey: .restoredAt)
+        somedayUntil = c.decodeLossyIfPresent(Date.self, forKey: .somedayUntil)
+        scheduleOnly = c.decodeLossyIfPresent(Bool.self, forKey: .scheduleOnly)
         // New (#3380, #11590): absent from older hubs; one that does not decode is as if there were none.
-        stageKind = (try? c.decodeIfPresent(String.self, forKey: .stageKind)) ?? nil
-        stageDone = (try? c.decodeIfPresent(Bool.self, forKey: .stageDone)) ?? false
+        stageKind = c.decodeLossyIfPresent(String.self, forKey: .stageKind)
+        stageDone = c.decodeLossy(Bool.self, forKey: .stageDone, default: false)
         // New (#16168): server-computed waiting reason; absent on non-waiting rows and older hubs.
-        wait = (try? c.decodeIfPresent(TodoWait.self, forKey: .wait)) ?? nil
-        goalReview = (try? c.decodeIfPresent(TodoGoalReview.self, forKey: .goalReview)) ?? nil
+        wait = c.decodeLossyIfPresent(TodoWait.self, forKey: .wait)
+        goalReview = c.decodeLossyIfPresent(TodoGoalReview.self, forKey: .goalReview)
         // Role-orchestration pipeline summary and direction scope; lenient so older hubs and malformed payloads decode safely.
-        rolePipeline = (try? c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)) ?? nil
-        directionID = ((try? c.decodeIfPresent(String.self, forKey: .directionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
-        effectiveDirectionID = ((try? c.decodeIfPresent(String.self, forKey: .effectiveDirectionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
-        corePhase = (try? c.decodeIfPresent(String.self, forKey: .corePhase)) ?? nil
-        askPending = (try? c.decodeIfPresent(Bool.self, forKey: .askPending)) ?? nil
-        coreIdle = (try? c.decodeIfPresent(CoreTaskIdle.self, forKey: .coreIdle)) ?? nil
-        coreNeeds = (try? c.decodeIfPresent(CoreTaskNeeds.self, forKey: .coreNeeds)) ?? nil
-        failedStartSuperseded = (try? c.decodeIfPresent(Bool.self, forKey: .failedStartSuperseded)) ?? nil
+        rolePipeline = c.decodeLossyIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)
+        directionID = c.decodeLossyIfPresent(String.self, forKey: .directionID).flatMap { $0.isEmpty ? nil : $0 }
+        effectiveDirectionID = c.decodeLossyIfPresent(String.self, forKey: .effectiveDirectionID).flatMap { $0.isEmpty ? nil : $0 }
+        corePhase = c.decodeLossyIfPresent(String.self, forKey: .corePhase)
+        askPending = c.decodeLossyIfPresent(Bool.self, forKey: .askPending)
+        coreIdle = c.decodeLossyIfPresent(CoreTaskIdle.self, forKey: .coreIdle)
+        coreNeeds = c.decodeLossyIfPresent(CoreTaskNeeds.self, forKey: .coreNeeds)
+        failedStartSuperseded = c.decodeLossyIfPresent(Bool.self, forKey: .failedStartSuperseded)
     }
 
     /// An ended task cannot keep an old decision card alive.
@@ -1637,104 +1668,6 @@ nonisolated extension RolePipelineStageKind {
         case .unknown(let raw):
             raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "Stage") : raw
         }
-    }
-}
-
-/// A completion check (`check`, #3180): `verdict` is `done`, `not_done`, `waiting`, `needs_user`, `undelivered` or
-/// `unsure` (others may come), `reason` the judge's line in the user's language, `at` when it judged.
-nonisolated struct TodoCheck: Codable, Hashable, Sendable {
-    var verdict: String
-    var reason: String?
-    var at: Date?
-
-    enum CodingKeys: String, CodingKey { case verdict, reason, at }
-
-    init(verdict: String, reason: String? = nil, at: Date? = nil) {
-        self.verdict = verdict
-        self.reason = reason
-        self.at = at
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        verdict = (try? c.decodeIfPresent(String.self, forKey: .verdict)) ?? ""
-        reason = (try? c.decodeIfPresent(String.self, forKey: .reason)) ?? nil
-        at = (try? c.decodeIfPresent(Date.self, forKey: .at)) ?? nil
-    }
-}
-
-/// Why nobody works on an open to-do (`orphaned`, #3618): `error` (its agent closed after a model error nothing
-/// retries), `offline` (its computer is not connected) or `closed` (the tabs of its agents are closed and nothing
-/// wakes them); `since` is when the hub first saw it so. Kept as the hub sent it: a reason this build does not know
-/// says only that nobody is working on it.
-nonisolated struct TodoOrphaned: Codable, Hashable, Sendable {
-    var reason: String?
-    var since: Date?
-
-    enum CodingKeys: String, CodingKey { case reason, since }
-
-    init(reason: String? = nil, since: Date? = nil) {
-        self.reason = reason
-        self.since = since
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
-        since = try? c.decodeIfPresent(Date.self, forKey: .since)
-    }
-
-    /// The reason in a few words; nil for one this build does not know.
-    var reasonText: String? {
-        switch reason {
-        case "error": String(localized: "closed after an error")
-        case "offline": String(localized: "computer offline")
-        case "closed": String(localized: "closed [Orphaned]")
-        default: nil
-        }
-    }
-
-    /// "Nobody is working on this · closed after an error".
-    var line: String {
-        let lead = String(localized: "Nobody is working on this")
-        guard let reasonText else { return lead }
-        return String(localized: "\(lead) · \(reasonText)")
-    }
-}
-
-/// Where a task's finished work stands (`delivery`): `live`, `pr`, `merged`, `off` or `none`, what holds it and who
-/// can unhold it. Kept as the hub sent it; a state this build does not know is just not one of those.
-nonisolated struct TodoDelivery: Codable, Hashable, Sendable {
-    var state: String
-    var gate: String?
-    var unblock: String?
-    var at: Date?
-
-    var waitsForOwner: Bool {
-        unblock == "user" && (state == "pr" || state == "merged" || state == "off")
-    }
-
-    /// An owner hold its Agent reported on a supervised task that the supervisor has not read yet (`unblock`
-    /// `supervisor`, #13191): the supervisor's to turn into a decision, park or send on, never the owner's Needs You.
-    var heldForSupervisor: Bool {
-        unblock == "supervisor" && (state == "pr" || state == "merged" || state == "off")
-    }
-
-    enum CodingKeys: String, CodingKey { case state, gate, unblock, at }
-
-    init(state: String, gate: String? = nil, unblock: String? = nil, at: Date? = nil) {
-        self.state = state
-        self.gate = gate
-        self.unblock = unblock
-        self.at = at
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? ""
-        gate = (try? c.decodeIfPresent(String.self, forKey: .gate)) ?? nil
-        unblock = (try? c.decodeIfPresent(String.self, forKey: .unblock)) ?? nil
-        at = (try? c.decodeIfPresent(Date.self, forKey: .at)) ?? nil
     }
 }
 
@@ -2172,7 +2105,7 @@ nonisolated extension APIClient {
             enum CodingKeys: String, CodingKey { case view }
             init(from decoder: Decoder) throws {
                 todo = try TodoItem(from: decoder)
-                view = (try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(TodoSummary.self, forKey: .view)) ?? nil
+                view = (try? decoder.container(keyedBy: CodingKeys.self))?.decodeLossyIfPresent(TodoSummary.self, forKey: .view)
             }
         }
         /// The todos_v2 board, of which the app reads only `due` (#19376). A board or a `due` that does not decode, or a
@@ -2181,7 +2114,7 @@ nonisolated extension APIClient {
             var due: TodoBoardDue?
             enum CodingKeys: String, CodingKey { case due }
             init(from decoder: Decoder) throws {
-                let read = (try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(TodoBoardDue.self, forKey: .due)) ?? nil
+                let read = (try? decoder.container(keyedBy: CodingKeys.self))?.decodeLossyIfPresent(TodoBoardDue.self, forKey: .due)
                 due = read.flatMap { found in found.groups.contains { TodoBoardDueKey.all.contains($0.key) } ? found : nil }
             }
         }
@@ -2198,9 +2131,9 @@ nonisolated extension APIClient {
             let rows = try c.decode([Listed].self, forKey: .todos)
             todos = rows.map(\.todo)
             for row in rows { if let view = row.view { views[row.todo.id] = view } }
-            counts = (try? c.decodeIfPresent(TodoCounts.self, forKey: .counts)) ?? nil
-            todoWriteSeq = (try? c.decodeIfPresent(UInt64.self, forKey: .todoWriteSeq)) ?? nil
-            due = ((try? c.decodeIfPresent(Board.self, forKey: .board)) ?? nil)?.due
+            counts = c.decodeLossyIfPresent(TodoCounts.self, forKey: .counts)
+            todoWriteSeq = c.decodeLossyIfPresent(UInt64.self, forKey: .todoWriteSeq)
+            due = c.decodeLossyIfPresent(Board.self, forKey: .board)?.due
         }
     }
     private struct ItemResponse: Decodable { var item: FeedItem }

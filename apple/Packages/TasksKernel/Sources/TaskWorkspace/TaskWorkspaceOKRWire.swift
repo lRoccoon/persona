@@ -20,16 +20,14 @@ public struct DirectionOKRBoardQuery: Equatable, Sendable {
         page: Int? = nil,
         observationID: String? = nil
     ) {
-        let trimmedTenure = tenureID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.tenureID = trimmedTenure?.isEmpty == false ? trimmedTenure : nil
+        self.tenureID = NonEmptyString.normalize(tenureID)
         self.includePresentation = includePresentation
         if includePresentation, let page, page >= 1 {
             self.page = page
         } else {
             self.page = nil
         }
-        let trimmedObs = observationID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if includePresentation, let trimmedObs, !trimmedObs.isEmpty {
+        if includePresentation, let trimmedObs = NonEmptyString.normalize(observationID) {
             self.observationID = trimmedObs
         } else {
             self.observationID = nil
@@ -69,26 +67,27 @@ public func isDirectionOKRUnavailable(_ error: any Error) -> Bool {
 
 // MARK: - Wire Enums (Forward-Compatible)
 
-public enum DirectionOKRCyclePhase: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRCyclePhase: UnknownFallbackEnum {
     case planning
     case tracking
     case review
     case closed
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "planning": self = .planning
         case "tracking": self = .tracking
         case "review": self = .review
         case "closed": self = .closed
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRCycleStatus: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRCycleStatus: UnknownFallbackEnum {
     case draft
     case active
     case paused
@@ -96,52 +95,55 @@ public enum DirectionOKRCycleStatus: Equatable, Hashable, Sendable, Decodable {
     case archived
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "draft": self = .draft
         case "active": self = .active
         case "paused": self = .paused
         case "completed": self = .completed
         case "archived": self = .archived
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRMetricDirection: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRMetricDirection: UnknownFallbackEnum {
     case lowerIsBetter
     case higherIsBetter
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "lower_is_better": self = .lowerIsBetter
         case "higher_is_better": self = .higherIsBetter
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRSeriesRole: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRSeriesRole: UnknownFallbackEnum {
     case primary
     case control
     case history
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "primary": self = .primary
         case "control": self = .control
         case "history": self = .history
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRMeasurementTrust: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRMeasurementTrust: UnknownFallbackEnum {
     case missing
     case trusted
     case provisional
@@ -149,20 +151,21 @@ public enum DirectionOKRMeasurementTrust: Equatable, Hashable, Sendable, Decodab
     case definitionChanged
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "missing": self = .missing
         case "trusted": self = .trusted
         case "provisional": self = .provisional
         case "untrusted": self = .untrusted
         case "definition_changed": self = .definitionChanged
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRTargetStatus: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRTargetStatus: UnknownFallbackEnum {
     case notConfigured
     case noBaseline
     case noMeasurement
@@ -171,40 +174,42 @@ public enum DirectionOKRTargetStatus: Equatable, Hashable, Sendable, Decodable {
     case incomparable
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "not_configured": self = .notConfigured
         case "no_baseline": self = .noBaseline
         case "no_measurement": self = .noMeasurement
         case "achieved": self = .achieved
         case "not_achieved": self = .notAchieved
         case "incomparable": self = .incomparable
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRBudgetStatus: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRBudgetStatus: UnknownFallbackEnum {
     case notConfigured
     case unknown
     case within
     case exceeded
     case other(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "not_configured": self = .notConfigured
         case "unknown": self = .unknown
         case "within": self = .within
         case "exceeded": self = .exceeded
-        default: self = .other(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .other(rawValue) }
 }
 
-public enum DirectionOKRBudgetAnomaly: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRBudgetAnomaly: UnknownFallbackEnum {
     case notConfigured
     case unknown
     case none
@@ -212,20 +217,21 @@ public enum DirectionOKRBudgetAnomaly: Equatable, Hashable, Sendable, Decodable 
     case persistentExceeded
     case other(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "not_configured": self = .notConfigured
         case "unknown": self = .unknown
         case "none": self = .none
         case "pending_retest": self = .pendingRetest
         case "persistent_exceeded": self = .persistentExceeded
-        default: self = .other(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .other(rawValue) }
 }
 
-public enum DirectionOKRChangeSignificance: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRChangeSignificance: UnknownFallbackEnum {
     case observing
     case normalJitter
     case pendingRetest
@@ -234,21 +240,22 @@ public enum DirectionOKRChangeSignificance: Equatable, Hashable, Sendable, Decod
     case incomparable
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "observing": self = .observing
         case "normal_jitter": self = .normalJitter
         case "pending_retest": self = .pendingRetest
         case "confirmed_change": self = .confirmedChange
         case "no_change": self = .noChange
         case "incomparable": self = .incomparable
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRAttributionStatus: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRAttributionStatus: UnknownFallbackEnum {
     case none
     case verifiedSelf
     case verifiedExternal
@@ -256,92 +263,97 @@ public enum DirectionOKRAttributionStatus: Equatable, Hashable, Sendable, Decoda
     case unverified
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "none": self = .none
         case "verified_self": self = .verifiedSelf
         case "verified_external": self = .verifiedExternal
         case "mixed": self = .mixed
         case "unverified": self = .unverified
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRFreshnessState: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRFreshnessState: UnknownFallbackEnum {
     case fresh
     case stale
     case missing
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "fresh": self = .fresh
         case "stale": self = .stale
         case "missing": self = .missing
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRCollectionState: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRCollectionState: UnknownFallbackEnum {
     case active
     case unauthorized
     case offline
     case unconfigured
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "active": self = .active
         case "unauthorized": self = .unauthorized
         case "offline": self = .offline
         case "unconfigured": self = .unconfigured
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRBindingState: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRBindingState: UnknownFallbackEnum {
     case off
     case unbound
     case unavailable
     case bound
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "off": self = .off
         case "unbound": self = .unbound
         case "unavailable": self = .unavailable
         case "bound": self = .bound
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRPresentationKind: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRPresentationKind: UnknownFallbackEnum {
     case table
     case matrixGrid
     case chart
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "table": self = .table
         case "matrix_grid": self = .matrixGrid
         case "chart": self = .chart
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
-public enum DirectionOKRPresentationStatus: Equatable, Hashable, Sendable, Decodable {
+public enum DirectionOKRPresentationStatus: UnknownFallbackEnum {
     case active
     case unconfigured
     case contractChanged
@@ -350,18 +362,19 @@ public enum DirectionOKRPresentationStatus: Equatable, Hashable, Sendable, Decod
     case viewTooLarge
     case unknown(String)
 
-    public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        switch raw {
+    public init?(knownWireValue: String) {
+        switch knownWireValue {
         case "active": self = .active
         case "unconfigured": self = .unconfigured
         case "contract_changed": self = .contractChanged
         case "coherence_conflict": self = .coherenceConflict
         case "no_facts": self = .noFacts
         case "view_too_large": self = .viewTooLarge
-        default: self = .unknown(raw)
+        default: return nil
         }
     }
+
+    public static func unknownFallback(_ rawValue: String) -> Self { .unknown(rawValue) }
 }
 
 // MARK: - Wire Structs
@@ -393,10 +406,10 @@ public struct DirectionOKRControls: Decodable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.uiVisible = (try? c.decodeIfPresent(Bool.self, forKey: .uiVisible)) ?? true
-        self.targetAccepted = (try? c.decodeIfPresent(Bool.self, forKey: .targetAccepted)) ?? false
-        self.collectionAuthorized = (try? c.decodeIfPresent(Bool.self, forKey: .collectionAuthorized)) ?? false
-        self.alertsSubscribed = (try? c.decodeIfPresent(Bool.self, forKey: .alertsSubscribed)) ?? false
+        self.uiVisible = c.decodeLossy(Bool.self, forKey: .uiVisible, default: true)
+        self.targetAccepted = c.decodeLossy(Bool.self, forKey: .targetAccepted, default: false)
+        self.collectionAuthorized = c.decodeLossy(Bool.self, forKey: .collectionAuthorized, default: false)
+        self.alertsSubscribed = c.decodeLossy(Bool.self, forKey: .alertsSubscribed, default: false)
     }
 }
 
@@ -450,15 +463,15 @@ public struct DirectionOKRCycle: Decodable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
-        self.directionID = (try? c.decodeIfPresent(String.self, forKey: .directionID)) ?? ""
-        self.tenureID = (try? c.decodeIfPresent(String.self, forKey: .tenureID)) ?? ""
+        self.directionID = c.decodeLossy(String.self, forKey: .directionID, default: "")
+        self.tenureID = c.decodeLossy(String.self, forKey: .tenureID, default: "")
         self.title = try c.decode(String.self, forKey: .title)
-        self.objective = try? c.decodeIfPresent(String.self, forKey: .objective)
+        self.objective = c.decodeLossyIfPresent(String.self, forKey: .objective)
         self.phase = try c.decode(DirectionOKRCyclePhase.self, forKey: .phase)
         self.periodStart = decodeOptionalOKRDate(from: c, forKey: .periodStart)
         self.periodEnd = decodeOptionalOKRDate(from: c, forKey: .periodEnd)
         self.status = try c.decode(DirectionOKRCycleStatus.self, forKey: .status)
-        self.revision = try? c.decodeIfPresent(UInt64.self, forKey: .revision)
+        self.revision = c.decodeLossyIfPresent(UInt64.self, forKey: .revision)
     }
 }
 
@@ -478,8 +491,8 @@ public struct DirectionOKRCycleSnapshot: Decodable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.cycle = try c.decode(DirectionOKRCycle.self, forKey: .cycle)
-        self.metrics = (try? c.decodeIfPresent([DirectionOKRMetricSpec].self, forKey: .metrics)) ?? []
-        self.revision = (try? c.decodeIfPresent(UInt64.self, forKey: .revision)) ?? 0
+        self.metrics = c.decodeLossy([DirectionOKRMetricSpec].self, forKey: .metrics, default: [])
+        self.revision = c.decodeLossy(UInt64.self, forKey: .revision, default: 0)
         self.updatedAt = decodeOptionalOKRDate(from: c, forKey: .updatedAt)
     }
 }
@@ -512,15 +525,15 @@ public struct DirectionOKRMetricSpec: Decodable, Equatable, Identifiable, Sendab
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
-        self.directionID = (try? c.decodeIfPresent(String.self, forKey: .directionID)) ?? ""
+        self.directionID = c.decodeLossy(String.self, forKey: .directionID, default: "")
         self.title = try c.decode(String.self, forKey: .title)
-        self.unit = try? c.decodeIfPresent(String.self, forKey: .unit)
-        self.statistic = try? c.decodeIfPresent(String.self, forKey: .statistic)
-        self.direction = (try? c.decode(DirectionOKRMetricDirection.self, forKey: .direction)) ?? .higherIsBetter
-        self.baseline = try? c.decodeIfPresent(Double.self, forKey: .baseline)
-        self.target = try? c.decodeIfPresent(Double.self, forKey: .target)
-        self.budgetLimit = try? c.decodeIfPresent(Double.self, forKey: .budgetLimit)
-        self.definitionVersion = (try? c.decodeIfPresent(String.self, forKey: .definitionVersion)) ?? ""
+        self.unit = c.decodeLossyIfPresent(String.self, forKey: .unit)
+        self.statistic = c.decodeLossyIfPresent(String.self, forKey: .statistic)
+        self.direction = c.decodeLossy(DirectionOKRMetricDirection.self, forKey: .direction, default: .higherIsBetter)
+        self.baseline = c.decodeLossyIfPresent(Double.self, forKey: .baseline)
+        self.target = c.decodeLossyIfPresent(Double.self, forKey: .target)
+        self.budgetLimit = c.decodeLossyIfPresent(Double.self, forKey: .budgetLimit)
+        self.definitionVersion = c.decodeLossy(String.self, forKey: .definitionVersion, default: "")
     }
 }
 
@@ -542,10 +555,10 @@ public struct DirectionOKRMetricSeries: Decodable, Equatable, Identifiable, Send
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
-        self.metricID = (try? c.decodeIfPresent(String.self, forKey: .metricID)) ?? ""
-        self.envFingerprint = (try? c.decodeIfPresent(String.self, forKey: .envFingerprint)) ?? ""
-        self.role = (try? c.decode(DirectionOKRSeriesRole.self, forKey: .role)) ?? .primary
-        self.baselineObservationID = try? c.decodeIfPresent(String.self, forKey: .baselineObservationID)
+        self.metricID = c.decodeLossy(String.self, forKey: .metricID, default: "")
+        self.envFingerprint = c.decodeLossy(String.self, forKey: .envFingerprint, default: "")
+        self.role = c.decodeLossy(DirectionOKRSeriesRole.self, forKey: .role, default: .primary)
+        self.baselineObservationID = c.decodeLossyIfPresent(String.self, forKey: .baselineObservationID)
     }
 }
 
@@ -616,33 +629,33 @@ public struct DirectionOKRSeriesState: Decodable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.series = try c.decode(DirectionOKRMetricSeries.self, forKey: .series)
-        self.baseline = (try? c.decodeIfPresent(Double.self, forKey: .baseline)) ?? 0
-        self.current = try? c.decodeIfPresent(Double.self, forKey: .current)
-        self.netChange = try? c.decodeIfPresent(Double.self, forKey: .netChange)
-        self.verifiedSelf = (try? c.decodeIfPresent(Double.self, forKey: .verifiedSelf)) ?? 0
-        self.verifiedExternal = (try? c.decodeIfPresent(Double.self, forKey: .verifiedExternal)) ?? 0
-        self.unverified = (try? c.decodeIfPresent(Double.self, forKey: .unverified)) ?? 0
-        self.progressRatio = try? c.decodeIfPresent(Double.self, forKey: .progressRatio)
-        self.changeRate = try? c.decodeIfPresent(Double.self, forKey: .changeRate)
-        self.measurementTrust = (try? c.decode(DirectionOKRMeasurementTrust.self, forKey: .measurementTrust)) ?? .missing
-        self.targetStatus = (try? c.decode(DirectionOKRTargetStatus.self, forKey: .targetStatus)) ?? .notConfigured
-        self.budgetStatus = (try? c.decode(DirectionOKRBudgetStatus.self, forKey: .budgetStatus)) ?? .notConfigured
-        self.budgetAnomaly = try? c.decodeIfPresent(DirectionOKRBudgetAnomaly.self, forKey: .budgetAnomaly)
-        self.changeSignificance = (try? c.decode(DirectionOKRChangeSignificance.self, forKey: .changeSignificance)) ?? .observing
-        self.attributionStatus = (try? c.decode(DirectionOKRAttributionStatus.self, forKey: .attributionStatus)) ?? .none
-        self.baselineObservationID = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .baselineObservationID))
-        self.currentObservationID = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .currentObservationID))
+        self.baseline = c.decodeLossy(Double.self, forKey: .baseline, default: 0)
+        self.current = c.decodeLossyIfPresent(Double.self, forKey: .current)
+        self.netChange = c.decodeLossyIfPresent(Double.self, forKey: .netChange)
+        self.verifiedSelf = c.decodeLossy(Double.self, forKey: .verifiedSelf, default: 0)
+        self.verifiedExternal = c.decodeLossy(Double.self, forKey: .verifiedExternal, default: 0)
+        self.unverified = c.decodeLossy(Double.self, forKey: .unverified, default: 0)
+        self.progressRatio = c.decodeLossyIfPresent(Double.self, forKey: .progressRatio)
+        self.changeRate = c.decodeLossyIfPresent(Double.self, forKey: .changeRate)
+        self.measurementTrust = c.decodeLossy(DirectionOKRMeasurementTrust.self, forKey: .measurementTrust, default: .missing)
+        self.targetStatus = c.decodeLossy(DirectionOKRTargetStatus.self, forKey: .targetStatus, default: .notConfigured)
+        self.budgetStatus = c.decodeLossy(DirectionOKRBudgetStatus.self, forKey: .budgetStatus, default: .notConfigured)
+        self.budgetAnomaly = c.decodeLossyIfPresent(DirectionOKRBudgetAnomaly.self, forKey: .budgetAnomaly)
+        self.changeSignificance = c.decodeLossy(DirectionOKRChangeSignificance.self, forKey: .changeSignificance, default: .observing)
+        self.attributionStatus = c.decodeLossy(DirectionOKRAttributionStatus.self, forKey: .attributionStatus, default: .none)
+        self.baselineObservationID = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .baselineObservationID))
+        self.currentObservationID = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .currentObservationID))
         self.lastMeasuredAt = decodeOptionalOKRDate(from: c, forKey: .lastMeasuredAt)
-        self.freshnessState = try? c.decodeIfPresent(DirectionOKRFreshnessState.self, forKey: .freshnessState)
-        self.collectionState = try? c.decodeIfPresent(DirectionOKRCollectionState.self, forKey: .collectionState)
+        self.freshnessState = c.decodeLossyIfPresent(DirectionOKRFreshnessState.self, forKey: .freshnessState)
+        self.collectionState = c.decodeLossyIfPresent(DirectionOKRCollectionState.self, forKey: .collectionState)
         self.updatedAt = decodeOptionalOKRDate(from: c, forKey: .updatedAt)
     }
 }
 
 public struct DirectionOKRMetricBoard: Decodable, Equatable, Identifiable, Sendable {
     public let metric: DirectionOKRMetricSpec
-    public let primarySeriesID: String?
-    public let series: [DirectionOKRSeriesState]
+    @NonEmptyString public private(set) var primarySeriesID: String? = nil
+    @DefaultEmpty public private(set) var series: [DirectionOKRSeriesState] = []
 
     public var id: String { metric.id }
 
@@ -659,13 +672,6 @@ public struct DirectionOKRMetricBoard: Decodable, Equatable, Identifiable, Senda
         case metric
         case primarySeriesID = "primary_series_id"
         case series
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.metric = try c.decode(DirectionOKRMetricSpec.self, forKey: .metric)
-        self.primarySeriesID = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .primarySeriesID))
-        self.series = (try? c.decodeIfPresent([DirectionOKRSeriesState].self, forKey: .series)) ?? []
     }
 }
 
@@ -744,42 +750,42 @@ public struct DirectionOKRPresentationView: Decodable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.status = try c.decode(DirectionOKRPresentationStatus.self, forKey: .status)
-        self.reason = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .reason))
-        let rev = try? c.decodeIfPresent(UInt64.self, forKey: .layoutRevision)
+        self.reason = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .reason))
+        let rev = c.decodeLossyIfPresent(UInt64.self, forKey: .layoutRevision)
         self.layoutRevision = (rev ?? 0) > 0 ? rev : nil
-        self.schemaVersion = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .schemaVersion))
-        self.contractFingerprint = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .contractFingerprint))
-        self.observationID = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .observationID))
-        self.factDigest = nonEmptyTrimmed(try? c.decodeIfPresent(String.self, forKey: .factDigest))
+        self.schemaVersion = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .schemaVersion))
+        self.contractFingerprint = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .contractFingerprint))
+        self.observationID = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .observationID))
+        self.factDigest = NonEmptyString.normalize(c.decodeLossyIfPresent(String.self, forKey: .factDigest))
         self.measuredAt = decodeOptionalOKRDate(from: c, forKey: .measuredAt)
-        self.freshnessState = try? c.decodeIfPresent(DirectionOKRFreshnessState.self, forKey: .freshnessState)
-        self.kind = try? c.decodeIfPresent(DirectionOKRPresentationKind.self, forKey: .kind)
-        if let rawPage = try? c.decodeIfPresent(Int.self, forKey: .page), rawPage >= 1 {
+        self.freshnessState = c.decodeLossyIfPresent(DirectionOKRFreshnessState.self, forKey: .freshnessState)
+        self.kind = c.decodeLossyIfPresent(DirectionOKRPresentationKind.self, forKey: .kind)
+        if let rawPage = c.decodeLossyIfPresent(Int.self, forKey: .page), rawPage >= 1 {
             self.page = rawPage
         } else {
             self.page = nil
         }
-        if let rawPageSize = try? c.decodeIfPresent(Int.self, forKey: .pageSize), rawPageSize >= 1 {
+        if let rawPageSize = c.decodeLossyIfPresent(Int.self, forKey: .pageSize), rawPageSize >= 1 {
             self.pageSize = rawPageSize
         } else {
             self.pageSize = nil
         }
-        if let rawTotalRows = try? c.decodeIfPresent(Int.self, forKey: .totalRows), rawTotalRows >= 0 {
+        if let rawTotalRows = c.decodeLossyIfPresent(Int.self, forKey: .totalRows), rawTotalRows >= 0 {
             self.totalRows = rawTotalRows
         } else {
             self.totalRows = nil
         }
-        self.hasMore = try? c.decodeIfPresent(Bool.self, forKey: .hasMore)
+        self.hasMore = c.decodeLossyIfPresent(Bool.self, forKey: .hasMore)
 
         // Decode `view` whether emitted as a nested JSON object or as an encoded JSON string.
         let decodedRaw: JSONValue?
-        if let rawValue = try? c.decodeIfPresent(JSONValue.self, forKey: .view) {
+        if let rawValue = c.decodeLossyIfPresent(JSONValue.self, forKey: .view) {
             switch rawValue {
             case .object:
                 decodedRaw = rawValue
             case .string(let jsonString):
                 if let data = jsonString.data(using: .utf8),
-                   let parsed = try? JSONDecoder().decode(JSONValue.self, from: data),
+                   let parsed = try? JSON.plainDecoder.decode(JSONValue.self, from: data),
                    case .object = parsed {
                     decodedRaw = parsed
                 } else {
@@ -793,8 +799,8 @@ public struct DirectionOKRPresentationView: Decodable, Equatable, Sendable {
         }
         self.rawView = decodedRaw
         if let decodedRaw,
-           let encoded = try? JSONEncoder().encode(decodedRaw),
-           let parsedView = try? JSONDecoder().decode(ExtensionView.self, from: encoded) {
+           let encoded = try? JSON.plainEncoder.encode(decodedRaw),
+           let parsedView = try? JSON.plainDecoder.decode(ExtensionView.self, from: encoded) {
             self.view = parsedView
         } else {
             self.view = nil
@@ -825,14 +831,14 @@ public struct DirectionOKRBoard: Decodable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.directionID = (try? c.decodeIfPresent(String.self, forKey: .directionID)) ?? ""
-        self.tenureID = (try? c.decodeIfPresent(String.self, forKey: .tenureID)) ?? ""
-        self.controls = (try? c.decodeIfPresent(DirectionOKRControls.self, forKey: .controls)) ?? DirectionOKRControls()
-        self.controlsRevision = (try? c.decodeIfPresent(UInt64.self, forKey: .controlsRevision)) ?? 0
-        self.collectionBinding = try? c.decodeIfPresent(DirectionOKRCollectionBinding.self, forKey: .collectionBinding)
-        self.cycle = try? c.decodeIfPresent(DirectionOKRCycleSnapshot.self, forKey: .cycle)
-        self.metrics = (try? c.decodeIfPresent([DirectionOKRMetricBoard].self, forKey: .metrics)) ?? []
-        self.presentation = try? c.decodeIfPresent(DirectionOKRPresentationView.self, forKey: .presentation)
+        self.directionID = c.decodeLossy(String.self, forKey: .directionID, default: "")
+        self.tenureID = c.decodeLossy(String.self, forKey: .tenureID, default: "")
+        self.controls = c.decodeLossy(DirectionOKRControls.self, forKey: .controls, default: DirectionOKRControls())
+        self.controlsRevision = c.decodeLossy(UInt64.self, forKey: .controlsRevision, default: 0)
+        self.collectionBinding = c.decodeLossyIfPresent(DirectionOKRCollectionBinding.self, forKey: .collectionBinding)
+        self.cycle = c.decodeLossyIfPresent(DirectionOKRCycleSnapshot.self, forKey: .cycle)
+        self.metrics = c.decodeLossy([DirectionOKRMetricBoard].self, forKey: .metrics, default: [])
+        self.presentation = c.decodeLossyIfPresent(DirectionOKRPresentationView.self, forKey: .presentation)
     }
 
     /// True when the board carries a cycle, at least one metric, or an active/meaningful presentation.
@@ -1131,19 +1137,12 @@ public enum DirectionOKRPresentationValidator {
 
 // MARK: - Internal Helpers
 
-private func nonEmptyTrimmed(_ value: String?) -> String? {
-    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-        return nil
-    }
-    return trimmed
-}
-
 private func decodeOptionalOKRDate<K: CodingKey>(
     from container: KeyedDecodingContainer<K>,
     forKey key: K
 ) -> Date? {
-    guard let raw = try? container.decodeIfPresent(String.self, forKey: key),
-          let trimmed = nonEmptyTrimmed(raw),
+    guard let raw = container.decodeLossyIfPresent(String.self, forKey: key),
+          let trimmed = NonEmptyString.normalize(raw),
           let date = JSON.parseDate(trimmed) else {
         return nil
     }

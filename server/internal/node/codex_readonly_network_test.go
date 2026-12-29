@@ -422,7 +422,7 @@ func TestCodexReadOnlyTerminalAndPreparedTurnOneEnableNetwork(t *testing.T) {
 				t.Fatalf("prepared reporting approval_mode for %s: %v", name, cfg)
 			}
 		}
-		if g, ok := n.readonlyRegistry().Grant(tok); !ok || g.Session() != s.SessionID || g.Pane() != "w1:p2" {
+		if g, ok := n.readonlyReports.Make().Grant(tok); !ok || g.Session() != s.SessionID || g.Pane() != "w1:p2" {
 			t.Fatalf("prepared thread grant = %+v ok=%v", g, ok)
 		}
 	})
@@ -441,8 +441,8 @@ func TestCodexReadOnlyTerminalAndPreparedTurnOneEnableNetwork(t *testing.T) {
 		if !errors.As(err, &coded) || coded.Code != codeReadonlyReportChannel {
 			t.Fatalf("thread/start rejection = %v", err)
 		}
-		if n.readonlyRegistry().Len() != 0 {
-			t.Fatalf("rejected start kept %d grants", n.readonlyRegistry().Len())
+		if n.readonlyReports.Make().Len() != 0 {
+			t.Fatalf("rejected start kept %d grants", n.readonlyReports.Make().Len())
 		}
 	})
 

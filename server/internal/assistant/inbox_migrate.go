@@ -23,7 +23,7 @@ import (
 
 // migratedConnectorID is the connector a migrated item's reply goes through: the plugin's that took Feishu over
 // (the hub answers that it cannot be replied to while none did).
-const migratedConnectorID = "lark"
+const migratedConnectorID = record.MigratedConnectorID
 
 // migratedKey is "<source>\x00<record.MigratedThread>", what applyMigrated finds an item's thread by, built as one string: a
 // collection keys every item of the inbox.
@@ -367,17 +367,13 @@ func sameTime(a, b *time.Time) bool { return inboxview.SameJSONTime(a, b) }
 // is the one the hub would have used itself, so a retry across the move is still dropped by the Lark gateway.
 func (s *Service) replyMigrated(ctx context.Context, r inboxReplyReq) (bool, error) {
 	it := r.item
-	b := &s.inbox
 	clientID := ""
 	if it.Lark != nil {
 		clientID = r.clientID
 		if !validClientID(clientID) {
 			clientID = namedClientID(r.id + "\n" + r.text)
 		}
-		b.Hold()
-		sent := !suggestionSendOnly(ctx) && r.once.Repeated(clientID, r.live.DoneBy == "replied", r.live.Open())
-		b.Release()
-		if sent {
+		if s.repeatedReply(ctx, r, clientID) {
 			return true, nil
 		}
 	}
@@ -406,16 +402,13 @@ func (s *Service) replyMigrated(ctx context.Context, r inboxReplyReq) (bool, err
 }
 
 // migratedDocStatus moves a document row's status through the plugin; the item's rows come back with its next things.
-func (s *Service) migratedDocStatus(ctx context.Context, it *InboxItem, ch DocChange) (InboxItem, error) {
-	b := &s.inbox
-	b.Hold()
-	thread, itemID, last := record.MigratedThread(it), it.ID, it.Last
-	b.Release()
-	if _, err := s.connectorReply(ctx, migratedConnectorID, connector.InboxReply{Thread: thread, ItemID: itemID, Last: last,
+// was is a copy of the item.
+func (s *Service) migratedDocStatus(ctx context.Context, was *InboxItem, ch DocChange) (InboxItem, error) {
+	if _, err := s.connectorReply(ctx, migratedConnectorID, connector.InboxReply{Thread: record.MigratedThread(was), ItemID: was.ID, Last: was.Last,
 		Changes: []connector.StatusChange{{Ref: ch.Ref, Field: ch.Field, Value: ch.Value}}}, ""); err != nil {
 		return InboxItem{}, err
 	}
-	return b.SnapshotListedOf(it), nil
+	return s.inbox.SnapshotListedOf(was), nil
 }
 
 // The client ids a Feishu reply goes with (the same the plugin, and the hub before it, derive): the Lark gateway drops a

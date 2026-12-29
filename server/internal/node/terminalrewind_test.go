@@ -42,7 +42,7 @@ func terminalRewindNode(t *testing.T, sim *claudeSim, lines []string) (*Node, st
 		t.Fatal(err)
 	}
 	n := rewindNode(t, sim, "claude", proto.StatusDone)
-	seedLiveAgentsLocked(n, map[string]host.Agent{terminalRewindID: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone}})
+	seedLiveAgents(n, map[string]host.Agent{terminalRewindID: {Agent: "claude", PaneID: "w1:p1", Cwd: "/work/repo", AgentStatus: proto.StatusDone}})
 	n.paths, n.metas, n.bgScans = map[string]string{terminalRewindID: p}, map[string]quickMeta{}, map[string]*bgScan{}
 	n.files, n.watches = map[string]*transcript.File{}, map[string]*watch{}
 	row := func() proto.Session {

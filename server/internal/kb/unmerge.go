@@ -41,6 +41,9 @@ type UserUpdate struct {
 	// Refresh (projects): rewrite the summary at the next round, ahead of the rewrite cooldown (pacing.go). Only the
 	// user's own paths send it; the background writers' news waits for the cooldown.
 	Refresh bool `json:"refresh,omitempty"`
+	// RepublishSummary (projects): publish a receipt for the current summary bytes without rewriting them. Owner
+	// only; the normal retain lane still applies classification, privacy and worker grants.
+	RepublishSummary bool `json:"republish_summary,omitempty"`
 	// NotOwner: the update comes through a path the owner lets others use (an extension's token on the HTTP API, a
 	// conversation that writes to other people) rather than from the owner or the assistant. It may not ask for a
 	// rewrite now (ErrNotOwner), and a merge or unmerge it makes only marks the projects: their rewrite waits for the
@@ -62,6 +65,7 @@ type UserUpdate struct {
 	Create               *bool    `json:"create,omitempty"`
 	StableIdentity       []Handle `json:"stable_identity,omitempty"`
 	OpID                 string   `json:"op_id,omitempty"`
+	retainSummary        bool
 	projectTarget        *replayProjectTarget
 	replayReceipt        *opReplayEntry
 	replayTree           treeEdit
@@ -79,7 +83,7 @@ func (e *Engine) ApplyUserWithRetain(kind, id string, u UserUpdate) (string, err
 	return e.applyUser(kind, id, u, !u.NotOwner)
 }
 
-func (e *Engine) applyUser(kind, id string, u UserUpdate, retain bool) (string, error) {
+func (e *Engine) applyUser(kind, id string, u UserUpdate, ownerRetain bool) (string, error) {
 	if len(u.RetireMemory) > 0 {
 		// RetireMemory is a memory.jsonl tombstone operation handled by the kb_update tool before ApplyUser. The HTTP
 		// entity update must not silently drop it; the owner DELETE route follows in a later PR (#33599).
@@ -99,10 +103,29 @@ func (e *Engine) applyUser(kind, id string, u UserUpdate, retain bool) (string, 
 	if u.Refresh && u.NotOwner {
 		return "", ErrNotOwner
 	}
+	if u.RepublishSummary && (u.NotOwner || kind != KindProject) {
+		if u.NotOwner {
+			return "", ErrNotOwner
+		}
+		return "", errors.New("republish_summary applies to projects")
+	}
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
 	if u.AckTimelineThrough != nil || u.AckTimelineHash != "" {
 		return e.ackStandaloneLocked(kind, id, u)
+	}
+	// A local-only owner edit may retire a prior private revision, but must never publish its text.
+	retain := ownerRetain && !u.LocalOnly
+	u.retainSummary = retain
+	if u.RepublishSummary {
+		if !ownerRetain {
+			return "", ErrNotOwner
+		}
+		slug, status, err := e.RepublishProjectSummary(id)
+		if err != nil {
+			return slug, err
+		}
+		return slug + ":" + status, nil
 	}
 	var saved string
 	var err error
@@ -114,7 +137,7 @@ func (e *Engine) applyUser(kind, id string, u UserUpdate, retain bool) (string, 
 		}
 		saved, err = e.applyUserLocked(kind, id, u)
 	}
-	if err == nil && retain && u.Summary != "" && !u.Unmerge && u.MergeInto == "" {
+	if err == nil && retain && (kind == KindChat || kind == KindProject) && u.Summary != "" && !u.Unmerge && u.MergeInto == "" {
 		if err := e.Store.publishSummary(kind, saved, u.Summary); err != nil {
 			return saved, fmt.Errorf("saved %s/%s but its durable memory event failed: %w", kind, saved, err)
 		}
@@ -122,6 +145,14 @@ func (e *Engine) applyUser(kind, id string, u UserUpdate, retain bool) (string, 
 	if err == nil && retain && kind == KindProject && u.Log != "" && !u.Unmerge && u.MergeInto == "" {
 		if err := e.Store.publishProjectLog(saved, u); err != nil {
 			return saved, fmt.Errorf("saved project log but its durable memory event failed: %w", err)
+		}
+	}
+	if err == nil && ownerRetain && (u.Note != "" || (kind == KindTopic && u.Name != "")) {
+		switch kind {
+		case KindTopic, KindDoc, KindMeeting, KindEvent:
+			if err := e.Store.publishPrivateEdit(kind, saved, u); err != nil {
+				return saved, err
+			}
 		}
 	}
 	return saved, err

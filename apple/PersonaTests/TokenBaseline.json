@@ -2,11 +2,8 @@
   "Persona\/App\/PerfSignpost.swift" : {
     "fixedFrame" : 1
   },
-  "Persona\/DesignSystem\/AgentMark.swift" : {
-    "rawSymbol" : 1
-  },
   "Persona\/DesignSystem\/Components.swift" : {
-    "padding" : 3
+    "padding" : 2
   },
   "Persona\/DesignSystem\/ThemedIcon.swift" : {
     "rawSymbol" : 2

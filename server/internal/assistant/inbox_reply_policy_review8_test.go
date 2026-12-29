@@ -221,7 +221,7 @@ func TestInboxReplyPolicyReportedProgressCannotEvictRewriteAuthorizationLegacySc
 		h.Service.inbox.ChainAdd(it, InboxChainEntry{Kind: ChainReported, Detail: "synthetic-progress-" + strconv.Itoa(i)})
 	}
 	h.Service.inbox.Release()
-	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Changed replacement after rewrite instruction eviction"}`); !errors.Is(err, errReplyPolicyDenied) {
+	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Changed replacement after rewrite instruction eviction"}`); !errors.Is(err, record.ErrReplyPolicyDenied) {
 		t.Fatalf("evicted rewrite instruction authorized an unclassified replacement: %v", err)
 	}
 	if g := record.CurrentSuggestion(it); g == nil || g.Text != ordinary {
@@ -272,7 +272,7 @@ func checkFailedPublicationMarkerSurvivesConcurrentMetadataReload(t *testing.T, 
 	}
 	restarted.inbox.Hold()
 	loaded := restarted.inbox.look().Items()[it.ID]
-	g := mirroredLegacyReply(loaded)
+	g := record.MirroredLegacyReply(loaded)
 	restarted.inbox.Release()
 	if g == nil {
 		t.Fatal("reload lost the unpublished mirror")
@@ -372,7 +372,7 @@ func TestInboxReplyPolicyOmittedSourcesNonLarkCoverAllStagesLegacySchema(t *test
 	})
 	t.Run("suggestion", func(t *testing.T) {
 		h, _, it := replyPolicyReview8NonLarkLegacy(t)
-		if _, err := suggestTool(t, h, `{"kind":"reply","text":"Restricted non-Lark draft with omitted sources"}`); !errors.Is(err, errReplyPolicyDenied) {
+		if _, err := suggestTool(t, h, `{"kind":"reply","text":"Restricted non-Lark draft with omitted sources"}`); !errors.Is(err, record.ErrReplyPolicyDenied) {
 			t.Errorf("omitted sources excluded non-Lark suggestion authorization: %v", err)
 		}
 		if record.CurrentSuggestion(it) != nil {
@@ -549,7 +549,7 @@ var legacyReplyPolicySchema = replyPolicySchema{
 		it.ReplyClassifiedOf, it.ReplyPolicyRev = record.ReplyPolicyContentVersion(it), "test-v1"
 		it.ReplyReviewed = false
 	},
-	denied:   func(err error) bool { return errors.Is(err, errReplyPolicyDenied) },
+	denied:   func(err error) bool { return errors.Is(err, record.ErrReplyPolicyDenied) },
 	draft:    func(t *testing.T, h *inboxHub, text string) { h.in.model = fakeModel(t, text) },
 	classify: func(*testing.T, *inboxHub) {},
 }
@@ -732,7 +732,7 @@ func TestInboxReplyPolicyOmittedSourcesNonLarkCoverAllStages(t *testing.T) {
 			replyPolicyTestSetContentVersion(it, record.ReplyPolicyContentVersion(it))
 			// The compiled revision covers Sources too; the default test-policy helper would otherwise reject this fixture
 			// before the reserved-send window it is meant to exercise.
-			replyPolicyTestEnsureSnapshot(it).PolicyRevision = compileReplyPolicy(authorized).revision
+			replyPolicyTestEnsureSnapshot(it).PolicyRevision = record.CompileReplyPolicy(authorized).Revision()
 		}
 		g := finalReviewInstallMirror(h, it, "Authorized non-Lark mirror before the source list changes")
 		h.in.setModel(fakeModel(t, `{"category":"ordinary_coordination"}`))

@@ -266,7 +266,7 @@ func TestOrcaRekeyedTerminalNeedsLiveProof(t *testing.T) {
 func TestOrcaCloseDoesNotUseCachedLiveAgentAfterExit(t *testing.T) {
 	f := newOrcaCloseFixture(t)
 	f.n.mu.Lock()
-	seedLiveAgentLocked(f.n, sidA, host.Agent{PaneID: f.owner.Pane, Agent: "claude", AgentStatus: proto.StatusIdle})
+	seedLiveAgent(f.n, sidA, host.Agent{PaneID: f.owner.Pane, Agent: "claude", AgentStatus: proto.StatusIdle})
 	f.n.mu.Unlock()
 	if _, err := request(t, f.n, "session.close", map[string]any{"session_id": sidA}); err != nil {
 		t.Fatal(err)

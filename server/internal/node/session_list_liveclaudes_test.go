@@ -24,9 +24,9 @@ func TestSessionListScansLiveClaudesOnceAcrossOfflineAndLiveRows(t *testing.T) {
 	liveBypassID := listID(101)
 	livePlainID := listID(102)
 	liveOtherID := listID(103)
-	seedLiveAgentLocked(n, liveBypassID, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/work/app", PaneID: "w1:p1"})
-	seedLiveAgentLocked(n, livePlainID, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/work/app", PaneID: "w1:p2"})
-	seedLiveAgentLocked(n, liveOtherID, host.Agent{Agent: agyAgent, AgentStatus: proto.StatusIdle, Cwd: "/work/app", PaneID: "w1:p3"})
+	seedLiveAgent(n, liveBypassID, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/work/app", PaneID: "w1:p1"})
+	seedLiveAgent(n, livePlainID, host.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/work/app", PaneID: "w1:p2"})
+	seedLiveAgent(n, liveOtherID, host.Agent{Agent: agyAgent, AgentStatus: proto.StatusIdle, Cwd: "/work/app", PaneID: "w1:p3"})
 
 	pid := os.Getpid()
 	writeClaudeSession(t, n.home, pid, liveBypassID, "cli")

@@ -19,7 +19,7 @@ func TestDirsRecentExcludesAssistantDirectories(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "custom-data")
 	t.Setenv("PERSONA_HOME", root)
-	n := &Node{home: home, metas: map[string]quickMeta{}, panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil)}
+	n := &Node{home: home, metas: map[string]quickMeta{}, panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil)}
 	newest := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	for i, path := range []string{
 		filepath.Join(home, ".persona", "assistant"),
@@ -30,7 +30,7 @@ func TestDirsRecentExcludesAssistantDirectories(t *testing.T) {
 			t.Fatal(err)
 		}
 		n.metas[fmt.Sprint(i)] = quickMeta{cwd: path, mtime: newest}
-		seedLiveAgentLocked(n, fmt.Sprint(i), host.Agent{Cwd: path})
+		seedLiveAgent(n, fmt.Sprint(i), host.Agent{Cwd: path})
 	}
 	alias := filepath.Join(home, "alias", "assistant")
 	if err := os.MkdirAll(filepath.Dir(alias), 0o700); err != nil {
@@ -53,7 +53,7 @@ func TestDirsRecentExcludesAssistantDirectories(t *testing.T) {
 	n.metas["app-older"] = quickMeta{cwd: project, mtime: newest.Add(-3 * time.Hour)}
 	n.metas["assistant-project"] = quickMeta{cwd: assistantProject, mtime: newest.Add(-2 * time.Hour)}
 	n.metas["missing"] = quickMeta{cwd: filepath.Join(home, "missing"), mtime: newest}
-	seedLiveAgentLocked(n, "live", host.Agent{Cwd: liveProject})
+	seedLiveAgent(n, "live", host.Agent{Cwd: liveProject})
 
 	dirs, err := n.dirs("~")
 	if err != nil {
@@ -71,7 +71,7 @@ func TestDirsRecentExcludesAssistantDirectories(t *testing.T) {
 	if !dirs.Recent[0].LastUsed.Equal(newest.Add(-time.Hour)) {
 		t.Errorf("project last used = %v", dirs.Recent[0].LastUsed)
 	}
-	if len(n.metas) != 8 || n.panes.AgentCount() != 4 {
+	if len(n.metas) != 8 || n.panes.View().AgentCount() != 4 {
 		t.Fatal("directory suggestions must preserve existing session metadata and agents")
 	}
 	if _, err := n.dirs(filepath.Join(root, "assistant")); err != nil {
@@ -94,7 +94,7 @@ func TestRecentDirsAppliesLimitAfterExcludingAssistant(t *testing.T) {
 	if err := os.MkdirAll(assistant, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	seedLiveAgentsLocked(n, map[string]host.Agent{"assistant": {Cwd: assistant}})
+	seedLiveAgents(n, map[string]host.Agent{"assistant": {Cwd: assistant}})
 	n.metas[assistant] = quickMeta{cwd: assistant, mtime: time.Unix(100, 0)}
 	got := n.recentDirs()
 	if len(got) != 15 {

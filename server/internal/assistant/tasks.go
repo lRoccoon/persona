@@ -615,14 +615,7 @@ func newTasksState() tasksState {
 // ---- plans and the feed: storage ----
 
 func (p *TaskPlan) storedRow() db.TaskPlanRow {
-	return db.TaskPlanRow{
-		ID:           p.ID,
-		Conversation: p.Conversation,
-		Tasks:        marshalPlanTasks(p.Tasks),
-		State:        p.State,
-		CreatedAt:    p.CreatedAt,
-		UpdatedAt:    p.UpdatedAt,
-	}
+	return db.TaskPlanRow{ID: p.ID, Conversation: p.Conversation, Tasks: marshalPlanTasks(p.Tasks), State: p.State, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
 }
 
 func (s *Service) savePlan(ctx context.Context, p *TaskPlan) error {
@@ -925,16 +918,22 @@ func (s *Service) appendFeedItem(ctx context.Context, id string, once bool, conv
 }
 
 // broadcastFeedItem tells the apps of a feed item, unless its conversation is deleted (as event does). The message is a
-// literal with its event type, so the hub's TestBroadcastTypes reads it.
+// literal with its event type, so the hub's TestBroadcastTypes reads it. A plan or task item also carries the same
+// source-authoritative timeline projection a feed read reports, so live clients share the settled-dispatch verdict.
 func (s *Service) broadcastFeedItem(ctx context.Context, conversation string, item FeedItem) {
 	if s.conversationIDAvailable(ctx, conversation) != nil {
 		return
 	}
-	s.broadcastEvent(ctx, assistantwire.FeedEvent{
-		Conversation: conversation,
-		Item:         item,
-		Type:         assistantwire.FeedItemChanged,
-	})
+	ev := assistantwire.FeedEvent{Conversation: conversation, Item: item, Type: assistantwire.FeedItemChanged}
+	if item.Kind == feedPlan || item.Kind == feedTask {
+		plans := s.feedPlans(ctx, []FeedItem{item})
+		cards, err := s.taskCards(records.OptionalInventory(ctx), []FeedItem{item}, plans)
+		if err != nil {
+			cards = nil
+		}
+		ev.TimelineEntries = feed.LiveTimelineEntries(item, plans, cards)
+	}
+	s.broadcastEvent(ctx, ev)
 }
 
 const feedPage = 500
@@ -1590,8 +1589,9 @@ func (s *Service) taskRoutes() {
 			items = []FeedItem{}
 		}
 		var cards []TaskCard
+		projectionPlans := maps.Clone(plans)
 		if cardErr == nil {
-			cards, cardErr = s.taskCards(cardCtx, items, plans, tail.TodoIDs()...)
+			cards, cardErr = s.taskCards(cardCtx, items, projectionPlans, tail.TodoIDs()...)
 		}
 		if cardErr != nil && !errors.Is(cardErr, records.ErrInventoryBusy) {
 			s.logf("feed: task card projection: %v", cardErr)
@@ -1601,7 +1601,7 @@ func (s *Service) taskRoutes() {
 		}
 		out := map[string]any{"items": items, "plans": plans, "task_cards": cards}
 		if query.Get(feed.TimelineMetaQuery) == "1" {
-			out["timeline_entries"] = feed.TimelineEntries(items, plans, cards)
+			out["timeline_entries"] = feed.TimelineEntries(items, projectionPlans, cards)
 		}
 		if tray, known := s.fleet.live.trays.Of(wireids.ConversationID(id)); known && !ext {
 			out["tray"] = tray // the conversation's tray as the last live round sorted it (#25810)

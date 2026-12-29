@@ -44,7 +44,7 @@ func (c *Component) AgentKnowledgeCall(ctx context.Context, name string, args js
 		if memory != nil {
 			decoder.DisallowUnknownFields()
 		}
-		if !json.Valid(args) || decoder.Decode(&a) != nil || strings.TrimSpace(a.Query) == "" || len(a.Query) > 256 {
+		if !json.Valid(args) || decoder.Decode(&a) != nil || strings.TrimSpace(a.Query) == "" {
 			return proto.TextResult("invalid knowledge search arguments", true)
 		}
 		paths, truncated := []string{}, false

@@ -326,7 +326,7 @@ func checkWorkbenchTransientSendRechecksPolicyAfterMutexWait(t *testing.T, v rep
 			h.Service.inbox.Hold()
 			v.restricted(it)
 			h.Service.inbox.Release()
-			if mirroredLegacyReply(it) != nil {
+			if record.MirroredLegacyReply(it) != nil {
 				t.Fatal("test setup unexpectedly has a mirror")
 			}
 			entered := make(chan struct{})

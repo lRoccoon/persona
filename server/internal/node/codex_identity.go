@@ -101,7 +101,7 @@ func (n *Node) otherProduct(id string) bool {
 	file := n.codices.claudeIDs[id]
 	n.codices.mu.Unlock()
 	n.mu.Lock()
-	a, live := n.panes.AgentOK(id)
+	a, live := n.panes.View().AgentOK(id)
 	path := n.paths[id]
 	n.mu.Unlock()
 	return codexdaemon.OtherProduct(file, live && a.Agent != "codex", strings.Contains(path, "/projects/"), n.ownedAssistantSource(id))

@@ -250,16 +250,14 @@ func (n *Node) syncCodexCards(ctx context.Context) {
 
 // codexCardsNow reads the open cards of every live Codex and compatible variants session, or of only one.
 func (n *Node) codexCardsNow(ctx context.Context, only string) []codexCard {
-	n.mu.Lock()
 	agents := map[string]codexAgent{}
-	for id, a := range n.panes.Agents() {
+	for id, a := range n.panes.View().Agents() {
 		// botmux's sessions are answered in Feishu, as its Claude Code ones: their screens are botmux's.
 		if (a.Agent == "codex" || a.Agent == traexAgent) && a.PaneID != "" && host.ParsePane(a.PaneID).Kind != host.Botmux &&
 			(only == "" || id == only) {
 			agents[id] = codexAgent{kind: a.Agent, pane: a.PaneID, cwd: a.Cwd, pid: a.ForegroundPID, readDialog: codexDialogDue(a)}
 		}
 	}
-	n.mu.Unlock()
 	for id, a := range agents {
 		// A joined thread's app-server hands Persona its approvals and overlay questions itself (codex_remote_asks.go):
 		// only its async questions, which are messages rather than requests, are read here.

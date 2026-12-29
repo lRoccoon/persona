@@ -24,3 +24,5 @@ schema/extension/protocol.schema.json HubCapability.storage_records extensions/h
 sdk/go/ext/host_pressure.go sdk:ext.Hub.HostPressure extensions/enkeep-memory/internal/pressure/client.go extensions/search-as-code/pressure.go
 schema/extension/channel.schema.json rpc:program.channel.press extensions/telegram-bot/internal/tgbot/program.go extensions/dingtalk/internal/dingtalk/program.go
 sdk/go/ext/calls.go sdk:ext.Hub.ChannelPress extensions/telegram-bot/internal/tgbot/program.go extensions/dingtalk/internal/dingtalk/program.go
+schema/extension/machines.schema.json rpc:program.nodes.call extensions/onepassword/nodeapi.go extensions/persona-adb/hub.go
+sdk/go/ext/nodes.go sdk:ext.Hub.NodesCall extensions/onepassword/nodeapi.go extensions/persona-adb/hub.go

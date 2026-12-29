@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,20 +20,26 @@ func (s *Store) ProjectFactCheck(slug string) func(string) (time.Time, bool) {
 		return deny
 	}
 	s.mu.Lock()
-	rows, _, err := s.projectMemoryRecordsLocked(slug)
+	rows, _, err := s.readProjectMemoryLocked(slug, true)
 	s.mu.Unlock()
 	if err != nil {
 		return deny
 	}
 	normalize := func(text string) string { return strings.ToLower(strings.Join(strings.Fields(text), " ")) }
 	choices := map[string]string{}
-	superseded := map[string]bool{}
-	for _, r := range rows {
+	successors := map[string]*ProjectMemoryRecord{}
+	for i := range rows {
+		r := &rows[i]
 		if r.Type == ProjectMemoryDecision {
 			choices[r.ID] = normalize(r.Decision)
 		}
 		if r.SupersedesID != "" {
-			superseded[r.SupersedesID] = true
+			// Multiple successors cannot prove an unambiguous promotion.
+			if _, exists := successors[r.SupersedesID]; exists {
+				successors[r.SupersedesID] = nil
+			} else {
+				successors[r.SupersedesID] = r
+			}
 		}
 	}
 	if len(choices) == 0 {
@@ -48,10 +55,18 @@ func (s *Store) ProjectFactCheck(slug string) func(string) (time.Time, bool) {
 		return deny
 	}
 	var obsolete []string
-	for id, choice := range choices {
-		if superseded[id] && choice != "" {
-			obsolete = append(obsolete, choice)
+	for i := range rows {
+		old := &rows[i]
+		next, hidden := successors[old.ID]
+		if !hidden || choices[old.ID] == "" {
+			continue
 		}
+		if next != nil && unchangedPromotion(old, next) {
+			if _, replaced := successors[next.ID]; !replaced {
+				continue
+			}
+		}
+		obsolete = append(obsolete, choices[old.ID])
 	}
 	logs := map[string]kbwire.DurableSourceRef{}
 	if len(obsolete) > 0 {
@@ -92,4 +107,29 @@ func (s *Store) ProjectFactCheck(slug string) func(string) (time.Time, bool) {
 		}
 		return time.Time{}, key != "" && strings.Contains(summary, key)
 	}
+}
+
+// Settlement copies an agent report into a new accepted row. Only that exact
+// transition preserves the claim. Equal choices alone can hide a changed
+// question or rationale, and a later restoration cannot erase a retirement.
+func unchangedPromotion(old, next *ProjectMemoryRecord) bool {
+	if old.Verification != ProjectMemoryAgentReported || next.Type != ProjectMemoryDecision ||
+		next.Verification != ProjectMemoryAccepted || old.TodoID == "" || old.TodoID != next.TodoID ||
+		old.Question != next.Question || old.Decision != next.Decision || old.Reason != next.Reason {
+		return false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, next.RecordedAt); err != nil {
+		return false
+	}
+	id, ok := strings.CutPrefix(next.ID, "accepted:"+old.TodoID+":")
+	if !ok {
+		return false
+	}
+	done, index, ok := strings.Cut(id, "/promote/decision/")
+	if !ok {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, done)
+	n, parseErr := strconv.Atoi(index)
+	return err == nil && parseErr == nil && n > 0
 }

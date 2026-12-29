@@ -23,7 +23,7 @@ func (b *Book) DoneDays(loc *time.Location, connectors, extVis bool, visCfg *ass
 // DoneDaysLocked is DoneDays for a caller that already holds mu.
 func (b *Book) DoneDaysLocked(loc *time.Location, connectors, extVis bool, visCfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) []db.InboxDay {
 	return inboxcontext.CollectDoneTimes(b.items, loc, func(it *record.InboxItem) (*time.Time, bool) {
-		ok := it.DoneAt != nil && (connectors || it.Connector == nil) && (!extVis || b.VisibilityAllowedLocked(it, visCfg, allowed))
+		ok := it.DoneAt != nil && (connectors || it.Connector == nil) && (!extVis || b.visibilityAllowedLocked(it, visCfg, allowed))
 		return it.DoneAt, ok
 	}, func(day string, count int) db.InboxDay { return db.InboxDay{Day: day, Count: count} })
 }
@@ -43,7 +43,7 @@ func (b *Book) StoredListedIfVisible(it *record.InboxItem, extVis bool, visCfg *
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.Stored(it)
-	if extVis && !b.VisibilityAllowedLocked(it, visCfg, allowed) {
+	if extVis && !b.visibilityAllowedLocked(it, visCfg, allowed) {
 		return record.InboxItem{}, false
 	}
 	return it.Listed(), true
@@ -67,7 +67,7 @@ func (b *Book) DoneItemsLocked(q db.InboxDoneQuery, extVis bool, visCfg *assista
 		if it.DoneAt == nil || (!q.Connectors && it.Connector != nil) || !q.Matches(it.Source, it.SourceLabel) {
 			return false
 		}
-		return !extVis || b.VisibilityAllowedLocked(it, visCfg, allowed)
+		return !extVis || b.visibilityAllowedLocked(it, visCfg, allowed)
 	}, func(it *record.InboxItem) time.Time { return *it.DoneAt }, func(it *record.InboxItem) string { return it.ID })
 	out := make([]record.InboxItem, 0, len(kept))
 	for _, it := range kept {

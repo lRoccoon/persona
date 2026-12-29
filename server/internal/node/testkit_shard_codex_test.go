@@ -629,7 +629,7 @@ func codexNode(t *testing.T, status string, lines ...string) (*Node, *fakeHerdr,
 	if err := os.WriteFile(path, []byte(cxToday(strings.Join(append([]string{cxMeta}, lines...), "\n"))+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seedLiveAgentLocked(n, cxID, host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: status, Cwd: "/private/tmp/project"})
+	seedLiveAgent(n, cxID, host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: status, Cwd: "/private/tmp/project"})
 	return n, f, path
 }
 

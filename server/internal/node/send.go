@@ -498,16 +498,14 @@ func (n *Node) refreshFinishedHerdrPane(pane string) { n.refreshPaneAfterExit(pa
 func (n *Node) refreshExitedPane(pane string) { n.refreshPaneAfterExit(pane, false) }
 
 func (n *Node) refreshPaneAfterExit(pane string, herdrOnly bool) {
-	h, ref := n.hosts.Pane(pane)
+	h, _ := n.hosts.Pane(pane)
 	if h, ok := h.(*herdrHost); ok {
-		n.codexWaitEnded(n.evictHerdrPane(h, pane))
+		h.NamedSessions().EvictPane(pane)
+		n.codexWaitEnded(n.panes.EvictPane(n.paneGrants(), pane))
 	} else if herdrOnly {
 		return
 	} else {
-		n.mu.Lock()
-		ended, _ := n.forgetPaneAgentsLocked(pane, ref.Kind)
-		n.mu.Unlock()
-		n.codexWaitEnded(ended)
+		n.codexWaitEnded(n.panes.EvictAgent(n.paneGrants(), pane))
 	}
 	n.panesChanged()
 	n.notifySessionsSoon()

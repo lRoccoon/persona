@@ -134,11 +134,17 @@ final class TerminalUploads {
     private(set) var names: [String] = []
     /// Bumped when the panel leaves its pane (another session, closed): uploads that end later paste nothing.
     @ObservationIgnored private var generation = 0
+    #if DEBUG
+    @ObservationIgnored private var debugSampleChecked = false
+    #endif
 
     var status: String? { names.isEmpty ? nil : TerminalPaste.uploadingText(names) }
 
-    init() {
+    /// Applies `-showTerminalUpload YES` once when the terminal pane mounts, keeping `@State` initialization trivial (P3).
+    func applyDebugSampleIfNeeded() {
         #if DEBUG
+        guard !debugSampleChecked else { return }
+        debugSampleChecked = true
         // `-showTerminalUpload YES`: the bar as if two files were on their way, for screenshots.
         if UserDefaults.standard.bool(forKey: "showTerminalUpload") { names = ["截图.png", "build.log"] } // i18n-ignore
         #endif

@@ -677,7 +677,7 @@ func TestInboxCheckOneSlotAcrossTwoMatters(t *testing.T) {
 	h.Service.inbox.Hold()
 	h.Service.inbox.look().Items()[second.ID] = second
 	second.Follow = &InboxFollow{Who: "李四", Next: "等他回预算", CheckAt: &at}
-	h.Service.inbox.noteHandling(second, "server", "s2")
+	h.Service.inbox.NoteHandlingLocked(second, "server", "s2")
 	second.SetHandling(HandlingWaiting, "", now)
 	// Give the first matter the older check time, so its order in the pass is deterministic.
 	older := now.Add(-time.Hour)

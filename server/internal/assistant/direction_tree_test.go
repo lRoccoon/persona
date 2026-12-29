@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -381,14 +382,7 @@ func TestDirectionTreeRouteShape(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Directions) != 3 {
 		t.Fatalf("%v %s", err, rec.Body)
 	}
-	keys := func(m map[string]json.RawMessage) []string {
-		var out []string
-		for k := range m {
-			out = append(out, k)
-		}
-		slices.Sort(out)
-		return out
-	}
+	keys := func(m map[string]json.RawMessage) []string { return slices.Sorted(maps.Keys(m)) }
 	if k := keys(got.Directions[0]); !slices.Equal(k, []string{"counts", "id", "name", "running", "tasks"}) {
 		t.Fatalf("a direction's fields: %v", k)
 	}
@@ -782,60 +776,34 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 	if e.s.fleet.interactions == nil {
 		e.s.fleet.interactions = map[string]*pending{}
 	}
-	e.s.fleet.interactions["ix_tree_held"] = &pending{ix: proto.Interaction{
-		ID: "ix_tree_held", MachineID: "mac", SessionID: "s-held",
-		Kind: proto.IxPermission, ToolName: "Bash", Delegating: true,
-		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}}
-	e.s.fleet.interactions["ix_tree_owner"] = &pending{ix: proto.Interaction{
-		ID: "ix_tree_owner", MachineID: "mac", SessionID: "s-owner-ask",
-		Kind: proto.IxQuestion, ToolName: "AskUserQuestion", Delegating: false,
-		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}}
+	addIX := func(id, sid, kind, tool string, delegating bool) {
+		e.s.fleet.interactions[id] = &pending{ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: sid, Kind: kind, ToolName: tool, Delegating: delegating, CreatedAt: recent, ExpiresAt: now.Add(time.Hour)}}
+	}
+	addIX("ix_tree_held", "s-held", proto.IxPermission, "Bash", true)
+	addIX("ix_tree_owner", "s-owner-ask", proto.IxQuestion, "AskUserQuestion", false)
 	e.s.fleet.mu.Unlock()
 
+	leadATask := func(title, sid, agentTitle string, edit func(*Todo)) string {
+		return e.task(title, func(td *Todo) {
+			td.DirectionID, td.Supervision = "conv_lead_a", &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
+			td.Agents = []TodoAgent{{MachineID: "mac", SessionID: sid, Title: agentTitle}}
+			if edit != nil {
+				edit(td)
+			}
+		})
+	}
 	var userCheckIDs []string
 	for i := range 6 {
-		id := e.task("Read-only verification "+string(rune('A'+i)), func(td *Todo) {
-			td.DirectionID = "conv_lead_a"
-			td.Supervision = &Supervision{
-				Supervisor: "conv_lead_a",
-				State:      reviewUserCheck,
-				UpdatedAt:  recent,
-				Reviews:    []TaskReview{{At: recent, Verdict: reviewAccepted, UserCheck: true}},
-			}
-			td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-idle", Title: "Done run"}}
-		})
-		userCheckIDs = append(userCheckIDs, id)
+		userCheckIDs = append(userCheckIDs, leadATask("Read-only verification "+string(rune('A'+i)), "s-idle", "Done run", func(td *Todo) {
+			td.Supervision.State, td.Supervision.Reviews = reviewUserCheck, []TaskReview{{At: recent, Verdict: reviewAccepted, UserCheck: true}}
+		}))
 	}
-	sup503ID := e.task("Supervised 503 task", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-503-sup", Title: "Supervised 503"}}
+	sup503ID := leadATask("Supervised 503 task", "s-503-sup", "Supervised 503", nil)
+	heldID := leadATask("Supervisor-held task", "s-held", "Supervisor-held card", nil)
+	decideID := leadATask("Owner decision task", "s-idle", "Done run", func(td *Todo) {
+		td.Supervision.State, td.Supervision.Reviews = reviewNeedsUser, []TaskReview{{At: recent, Verdict: reviewNeedsUser, Reason: "Choose rollout"}}
 	})
-	// One supervisor-held delegating card (C-class): held by supervisor.
-	heldID := e.task("Supervisor-held task", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-held", Title: "Supervisor-held card"}}
-	})
-	// Two genuine A-class tasks under lead A: one needs_user decision, one direct owner card.
-	decideID := e.task("Owner decision task", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{
-			Supervisor: "conv_lead_a",
-			State:      reviewNeedsUser,
-			UpdatedAt:  recent,
-			Reviews:    []TaskReview{{At: recent, Verdict: reviewNeedsUser, Reason: "Choose rollout"}},
-		}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-idle", Title: "Done run"}}
-	})
-	directCardID := e.task("Direct owner ask task", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-owner-ask", Title: "Direct owner card"}}
-	})
-	// One unsupervised 503 interrupted task (in secretary group): must STILL alert owner in Needs you.
+	directCardID := leadATask("Direct owner ask task", "s-owner-ask", "Direct owner card", nil)
 	unsup503ID := e.task("Personal terminal 503 task", func(td *Todo) {
 		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-503-own", Title: "Unsupervised 503"}}
 	})
@@ -857,17 +825,10 @@ func TestDirectionTreeUnifiesNeedsYouWithProjectionAndSeparatesUserCheck(t *test
 			t.Errorf("user_check task %s state = %q, want %q", id, stA[id], treeReview)
 		}
 	}
-	if stA[sup503ID] != treeWorking {
-		t.Errorf("supervised 503 task state = %q, want %q", stA[sup503ID], treeWorking)
-	}
-	if stA[heldID] != treeWorking {
-		t.Errorf("supervisor-held card task state = %q, want %q", stA[heldID], treeWorking)
-	}
-	if stA[decideID] != treeNeedsYou {
-		t.Errorf("needs_user decision task state = %q, want %q", stA[decideID], treeNeedsYou)
-	}
-	if stA[directCardID] != treeNeedsYou {
-		t.Errorf("direct owner ask task state = %q, want %q", stA[directCardID], treeNeedsYou)
+	for id, want := range map[string]string{sup503ID: treeWorking, heldID: treeWorking, decideID: treeNeedsYou, directCardID: treeNeedsYou} {
+		if stA[id] != want {
+			t.Errorf("task %s state = %q, want %q", id, stA[id], want)
+		}
 	}
 	if stSec := stateOf(sec); stSec[unsup503ID] != treeNeedsYou {
 		t.Errorf("unsupervised 503 task state = %q, want %q", stSec[unsup503ID], treeNeedsYou)
@@ -967,76 +928,36 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 	if e.s.fleet.interactions == nil {
 		e.s.fleet.interactions = map[string]*pending{}
 	}
-	e.s.fleet.interactions["ix-alpha-direct-ro"] = &pending{ix: proto.Interaction{
-		ID: "ix-alpha-direct-ro", MachineID: "mac", SessionID: "s-alpha-direct",
-		Kind: proto.IxPermission, ToolName: "Read", Delegating: true,
-		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}}
-	e.s.fleet.interactions["ix-alpha-sub-ro"] = &pending{ix: proto.Interaction{
-		ID: "ix-alpha-sub-ro", MachineID: "mac", SessionID: "s-alpha-sub",
-		Kind: proto.IxPermission, ToolName: "Read", Delegating: true,
-		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}, route: cardroute.Ask("t", "", nil, []string{"conv_lead_a"}, time.Now())}
-	// Claimed card must be ignored by pendingOf and heldOnlySessions.
-	e.s.fleet.interactions["ix-alpha-claimed"] = &pending{claimed: true, ix: proto.Interaction{
-		ID: "ix-alpha-claimed", MachineID: "mac", SessionID: "s-alpha-direct",
-		Kind: proto.IxPermission, ToolName: "Bash", Delegating: false,
-		CreatedAt: older, ExpiresAt: now.Add(time.Hour),
-	}}
-	// Beta mixed run: older held card + newer escalated owner card -> must surface as needs_you.
-	e.s.fleet.interactions["ix-beta-held-old"] = &pending{ix: proto.Interaction{
-		ID: "ix-beta-held-old", MachineID: "mac", SessionID: "s-beta-mixed",
-		Kind: proto.IxPermission, ToolName: "Read", Delegating: true,
-		CreatedAt: older, ExpiresAt: now.Add(time.Hour),
-	}}
-	e.s.fleet.interactions["ix-beta-escalated"] = &pending{ix: proto.Interaction{
-		ID: "ix-beta-escalated", MachineID: "mac", SessionID: "s-beta-mixed",
-		Kind: proto.IxPermission, ToolName: "Bash", Delegating: false,
-		CreatedAt: recent, ExpiresAt: now.Add(time.Hour),
-	}}
+	putIX := func(id, sid, tool string, delegating, claimed bool, at time.Time, rt *cardroute.Route) {
+		e.s.fleet.interactions[id] = &pending{claimed: claimed, route: rt, ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: sid, Kind: proto.IxPermission, ToolName: tool, Delegating: delegating, CreatedAt: at, ExpiresAt: now.Add(time.Hour)}}
+	}
+	putIX("ix-alpha-direct-ro", "s-alpha-direct", "Read", true, false, recent, nil)
+	putIX("ix-alpha-sub-ro", "s-alpha-sub", "Read", true, false, recent, cardroute.Ask("t", "", nil, []string{"conv_lead_a"}, time.Now()))
+	putIX("ix-alpha-claimed", "s-alpha-direct", "Bash", false, true, older, nil)
+	putIX("ix-beta-held-old", "s-beta-mixed", "Read", true, false, older, nil)
+	putIX("ix-beta-escalated", "s-beta-mixed", "Bash", false, false, recent, nil)
 	e.s.fleet.mu.Unlock()
 
-	directHeldID := e.task("dir-alpha direct held permission", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-direct", Title: "Alpha direct"}}
+	supTask := func(title, lead string, agents []TodoAgent, edit func(*Todo)) string {
+		return e.task(title, func(td *Todo) {
+			td.DirectionID, td.Supervision, td.Agents = lead, &Supervision{Supervisor: lead, UpdatedAt: recent}, agents
+			if edit != nil {
+				edit(td)
+			}
+		})
+	}
+	directHeldID := supTask("dir-alpha direct held permission", "conv_lead_a", []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-direct", Title: "Alpha direct"}}, nil)
+	foldedHeldID := supTask("dir-alpha folded subagent held permission", "conv_lead_a", []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-parent", Title: "Alpha parent"}, {MachineID: "mac", SessionID: "s-alpha-mid", Title: "Alpha mid"}}, nil)
+	failedStartID := supTask("dir-alpha supervised failed start", "conv_lead_a", nil, func(td *Todo) {
+		td.DoneAt, td.StartError = &recent, "Worker failed to boot"
 	})
-	foldedHeldID := e.task("dir-alpha folded subagent held permission", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-parent", Title: "Alpha parent"}, {MachineID: "mac", SessionID: "s-alpha-mid", Title: "Alpha mid"}}
+	userCheckID := supTask("dir-alpha user check", "conv_lead_a", []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-idle", Title: "Alpha idle"}}, func(td *Todo) {
+		td.Supervision.State, td.Supervision.Reviews = reviewUserCheck, []TaskReview{{At: recent, Verdict: reviewAccepted, UserCheck: true}}
 	})
-	failedStartID := e.task("dir-alpha supervised failed start", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{Supervisor: "conv_lead_a", UpdatedAt: recent}
-		td.DoneAt = &recent
-		td.StartError = "Worker failed to boot"
+	genuineDecideID := supTask("dir-alpha owner decision", "conv_lead_a", []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-idle", Title: "Alpha idle"}}, func(td *Todo) {
+		td.Supervision.State, td.Supervision.Reviews = reviewNeedsUser, []TaskReview{{At: recent, Verdict: reviewNeedsUser, Reason: "Confirm release channel"}}
 	})
-	userCheckID := e.task("dir-alpha user check", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{
-			Supervisor: "conv_lead_a",
-			State:      reviewUserCheck,
-			UpdatedAt:  recent,
-			Reviews:    []TaskReview{{At: recent, Verdict: reviewAccepted, UserCheck: true}},
-		}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-idle", Title: "Alpha idle"}}
-	})
-	genuineDecideID := e.task("dir-alpha owner decision", func(td *Todo) {
-		td.DirectionID = "conv_lead_a"
-		td.Supervision = &Supervision{
-			Supervisor: "conv_lead_a",
-			State:      reviewNeedsUser,
-			UpdatedAt:  recent,
-			Reviews:    []TaskReview{{At: recent, Verdict: reviewNeedsUser, Reason: "Confirm release channel"}},
-		}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-alpha-idle", Title: "Alpha idle"}}
-	})
-	mixedBetaID := e.task("dir-beta mixed cards", func(td *Todo) {
-		td.DirectionID = "conv_lead_b"
-		td.Supervision = &Supervision{Supervisor: "conv_lead_b", UpdatedAt: recent}
-		td.Agents = []TodoAgent{{MachineID: "mac", SessionID: "s-beta-mixed", Title: "Beta mixed"}}
-	})
+	mixedBetaID := supTask("dir-beta mixed cards", "conv_lead_b", []TodoAgent{{MachineID: "mac", SessionID: "s-beta-mixed", Title: "Beta mixed"}}, nil)
 
 	tr := e.s.directionTree(ctx, now)
 	dirAlpha := tr.Directions[0]
@@ -1052,14 +973,13 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 	alphaTasks := taskMap(dirAlpha)
 	betaTasks := taskMap(dirBeta)
 
-	if alphaTasks[directHeldID].State != treeWorking {
-		t.Errorf("direct held task state = %q, want %q", alphaTasks[directHeldID].State, treeWorking)
+	for id, want := range map[string]string{directHeldID: treeWorking, foldedHeldID: treeWorking, failedStartID: treeWorking, userCheckID: treeReview, genuineDecideID: treeNeedsYou} {
+		if alphaTasks[id].State != want {
+			t.Errorf("alpha task %s state = %q, want %q", id, alphaTasks[id].State, want)
+		}
 	}
 	if got := alphaTasks[directHeldID].Agents[0].State; got != proto.StateWorking {
 		t.Errorf("direct held agent state = %q, want %q", got, proto.StateWorking)
-	}
-	if alphaTasks[foldedHeldID].State != treeWorking {
-		t.Errorf("folded held task state = %q, want %q", alphaTasks[foldedHeldID].State, treeWorking)
 	}
 	for _, a := range alphaTasks[foldedHeldID].Agents { // the parent and the task Agent the sub-agent passes on its way up
 		if a.State != proto.StateWorking {
@@ -1071,46 +991,25 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 	if _, lead := e.s.routedTo("ix-alpha-sub-ro", "conv_lead_a", false); mid || !lead || len(e.f.pushed()) != 0 {
 		t.Errorf("answers: task Agent %v, its supervisor %v; pushes %d: want the supervisor's alone, none", mid, lead, len(e.f.pushed()))
 	}
-	if alphaTasks[failedStartID].State != treeWorking {
-		t.Errorf("supervised failed start state = %q, want %q", alphaTasks[failedStartID].State, treeWorking)
-	}
-	// An open personal verification is the optional "to verify" layer (#15638/#15680): calm review and
-	// counts.user_check, kept out of red Needs you on every surface, including the authoritative projection.
-	if alphaTasks[userCheckID].State != treeReview {
-		t.Errorf("user_check task state = %q, want %q", alphaTasks[userCheckID].State, treeReview)
-	}
-	if dirAlpha.Counts.UserCheck != 1 {
-		t.Errorf("dir-alpha counts = %+v, want UserCheck=1 for the personal verification", dirAlpha.Counts)
-	}
-	if alphaTasks[genuineDecideID].State != treeNeedsYou {
-		t.Errorf("owner decision task state = %q, want %q", alphaTasks[genuineDecideID].State, treeNeedsYou)
-	}
-	if !dirAlpha.Running {
-		t.Errorf("dir-alpha Running = false, want true while supervisor handles held agent cards")
-	}
-	if dirAlpha.Counts.NeedsYou != 1 {
-		t.Fatalf("dir-alpha counts = %+v, want NeedsYou=1 (the owner decision; the personal verification is calm user_check)", dirAlpha.Counts)
+	if !dirAlpha.Running || dirAlpha.Counts.UserCheck != 1 || dirAlpha.Counts.NeedsYou != 1 {
+		t.Fatalf("dir-alpha running=%v counts=%+v, want running=true UserCheck=1 NeedsYou=1", dirAlpha.Running, dirAlpha.Counts)
 	}
 	if got := dirAlpha.Counts.Working + dirAlpha.Counts.NeedsYou + dirAlpha.Counts.Stuck + dirAlpha.Counts.Review + dirAlpha.Counts.Planned; got != len(dirAlpha.Tasks) {
 		t.Fatalf("dir-alpha 5-state sum = %d, len(tasks) = %d", got, len(dirAlpha.Tasks))
 	}
-	if betaTasks[mixedBetaID].State != treeNeedsYou || dirBeta.Counts.NeedsYou != 1 {
+	if betaTasks[mixedBetaID].State != treeNeedsYou || dirBeta.Counts.NeedsYou != 1 || betaTasks[mixedBetaID].Agents[0].State != proto.StateNeedsYou {
 		t.Fatalf("dir-beta mixed task = %+v counts = %+v, want needs_you=1", betaTasks[mixedBetaID], dirBeta.Counts)
 	}
-	if got := betaTasks[mixedBetaID].Agents[0].State; got != proto.StateNeedsYou {
-		t.Errorf("mixed agent state = %q, want %q", got, proto.StateNeedsYou)
+	sumNeeds := func(tree directionTree) int {
+		n := 0
+		for _, d := range tree.Directions {
+			n += d.Counts.NeedsYou
+		}
+		return n
 	}
-
-	// Cross-surface agreement: sum of direction tree NeedsYou == projection Counts.NeedsYou.
-	projCounts := e.s.todoProjectionOf(ctx, e.s.treeTodos(), now).counts()
-	treeNeeds := 0
-	for _, d := range tr.Directions {
-		treeNeeds += d.Counts.NeedsYou
+	if treeNeeds, projNeeds := sumNeeds(tr), e.s.todoProjectionOf(ctx, e.s.treeTodos(), now).counts().NeedsYou; treeNeeds != projNeeds || treeNeeds != 2 {
+		t.Fatalf("before escalation: treeNeeds=%d projCounts.NeedsYou=%d, want both 2", treeNeeds, projNeeds)
 	}
-	if treeNeeds != projCounts.NeedsYou || treeNeeds != 2 {
-		t.Fatalf("before escalation: treeNeeds=%d projCounts.NeedsYou=%d, want both 2", treeNeeds, projCounts.NeedsYou)
-	}
-
 	// Escalate the folded sub-agent's card to the user: counts must move to 2 in dir-alpha and 3 overall.
 	e.s.fleet.mu.Lock()
 	e.s.fleet.interactions["ix-alpha-sub-ro"].ix.Delegating = false
@@ -1128,13 +1027,8 @@ func TestDirectionTreeSupervisorHeldDirectAndFoldedSubagentCards(t *testing.T) {
 	if dirAlphaAfter.Counts.NeedsYou != 2 {
 		t.Fatalf("after escalation: dir-alpha counts=%+v, want NeedsYou=2", dirAlphaAfter.Counts)
 	}
-	projAfter := e.s.todoProjectionOf(ctx, e.s.treeTodos(), now).counts()
-	treeNeedsAfter := 0
-	for _, d := range trAfter.Directions {
-		treeNeedsAfter += d.Counts.NeedsYou
-	}
-	if treeNeedsAfter != projAfter.NeedsYou || treeNeedsAfter != 3 {
-		t.Fatalf("after escalation: treeNeeds=%d projCounts.NeedsYou=%d, want both 3", treeNeedsAfter, projAfter.NeedsYou)
+	if treeNeedsAfter, projAfter := sumNeeds(trAfter), e.s.todoProjectionOf(ctx, e.s.treeTodos(), now).counts().NeedsYou; treeNeedsAfter != projAfter || treeNeedsAfter != 3 {
+		t.Fatalf("after escalation: treeNeeds=%d projCounts.NeedsYou=%d, want both 3", treeNeedsAfter, projAfter)
 	}
 }
 
@@ -1345,80 +1239,29 @@ func TestDirectionTreeWaitingAndParkedTasks(t *testing.T) {
 		})
 	}
 
+	park := func(at time.Time, reason, waitingOn string, ev *ParkEvidence) func(*Todo) {
+		return func(td *Todo) {
+			td.Supervision.State = reviewParked
+			td.Supervision.Reviews = []TaskReview{{At: at, Verdict: reviewParked, Reason: reason, Until: future, WaitingOn: waitingOn, Evidence: ev}}
+			td.Supervision.Parked = td.Supervision.parked()
+		}
+	}
 	// Direction A: parked/externally waiting tasks only — counts.working must stay 0 and running must stay false.
-	parkedPR := makeTask("Parked on PR merge review", "conv_lead_a", "s-idle", func(td *Todo) {
-		td.Supervision.State = reviewParked
-		td.Supervision.Reviews = []TaskReview{{
-			At:        recent,
-			Verdict:   reviewParked,
-			Reason:    "Waiting for upstream PR review and merge",
-			Until:     future,
-			WaitingOn: parkExternalEvent,
-			Evidence: &ParkEvidence{
-				Kind:   "merge_review",
-				Target: "PR #31233",
-				URL:    "https://github.com/example/app/pull/31233",
-				Wake:   "PR merged",
-			},
-		}}
-		td.Supervision.Parked = td.Supervision.parked()
-	})
-	parkedExternal := makeTask("Parked on external event", "conv_lead_a", "s-idle", func(td *Todo) {
-		td.Supervision.State = reviewParked
-		td.Supervision.Reviews = []TaskReview{{
-			At:        recent,
-			Verdict:   reviewParked,
-			Reason:    "Waiting on CI rollout",
-			Until:     future,
-			WaitingOn: parkExternalEvent,
-		}}
-		td.Supervision.Parked = td.Supervision.parked()
-	})
-	parkedPerson := makeTask("Parked on person reply", "conv_lead_a", "s-idle", func(td *Todo) {
-		td.Supervision.State = reviewParked
-		td.Supervision.Reviews = []TaskReview{{
-			At:        recent,
-			Verdict:   reviewParked,
-			Reason:    "Waiting on design review reply",
-			Until:     future,
-			WaitingOn: parkSomeoneElse,
-		}}
-		td.Supervision.Parked = td.Supervision.parked()
-	})
-	parkedDate := makeTask("Parked until scheduled date", "conv_lead_a", "s-idle", func(td *Todo) {
-		td.Supervision.State = reviewParked
-		td.Supervision.Reviews = []TaskReview{{
-			At:        recent,
-			Verdict:   reviewParked,
-			Reason:    "Recheck next release window",
-			Until:     future,
-			WaitingOn: parkDate,
-		}}
-		td.Supervision.Parked = td.Supervision.parked()
-	})
+	parkedPR := makeTask("Parked on PR merge review", "conv_lead_a", "s-idle", park(recent, "Waiting for upstream PR review and merge", parkExternalEvent,
+		&ParkEvidence{Kind: "merge_review", Target: "PR #31233", URL: "https://github.com/example/app/pull/31233", Wake: "PR merged"}))
+	parkedExternal := makeTask("Parked on external event", "conv_lead_a", "s-idle", park(recent, "Waiting on CI rollout", parkExternalEvent, nil))
+	parkedPerson := makeTask("Parked on person reply", "conv_lead_a", "s-idle", park(recent, "Waiting on design review reply", parkSomeoneElse, nil))
+	parkedDate := makeTask("Parked until scheduled date", "conv_lead_a", "s-idle", park(recent, "Recheck next release window", parkDate, nil))
 	runtimeWait := makeTask("Structured phase waiting", "conv_lead_a", "s-idle", func(td *Todo) {
 		td.Phase = assistantwire.TaskPhaseWaiting
 		td.WaitState = &assistantwire.TaskWaitState{
-			WaitingOn: assistantwire.WaitExternal,
-			Target:    assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: "https://github.com/example/app/pull/42"},
-			Reason:    "Waiting for checks",
-			Until:     future,
+			WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: "https://github.com/example/app/pull/42"},
+			Reason: "Waiting for checks", Until: future,
 		}
 	})
-
 	// Direction B: parked task whose agent resumed working, plus an owner-wait task.
-	resumedParked := makeTask("Parked task with resumed agent", "conv_lead_b", "s-run", func(td *Todo) {
-		td.Supervision.State = reviewParked
-		td.Supervision.Reviews = []TaskReview{{
-			At:        past,
-			Verdict:   reviewParked,
-			Reason:    "Waiting on PR",
-			Until:     future,
-			WaitingOn: parkExternalEvent,
-			Evidence:  &ParkEvidence{Kind: "merge_review", Target: "PR #77", URL: "https://github.com/example/app/pull/77"},
-		}}
-		td.Supervision.Parked = td.Supervision.parked()
-	})
+	resumedParked := makeTask("Parked task with resumed agent", "conv_lead_b", "s-run", park(past, "Waiting on PR", parkExternalEvent,
+		&ParkEvidence{Kind: "merge_review", Target: "PR #77", URL: "https://github.com/example/app/pull/77"}))
 	ownerWait := makeTask("Owner decision wait", "conv_lead_b", "s-idle", func(td *Todo) {
 		td.Supervision.State = reviewNeedsUser
 		td.Supervision.Reviews = []TaskReview{{At: recent, Verdict: reviewNeedsUser, Reason: "Choose rollout tier"}}
@@ -1499,40 +1342,31 @@ func TestDirectionTreeBurstDuringSync(t *testing.T) {
 	}
 }
 
+func assertPendingTimerStops(t *testing.T, mu *sync.Mutex, timer **time.Timer, armed *bool, soon, stop func()) {
+	t.Helper()
+	soon()
+	mu.Lock()
+	if *timer == nil || !*armed {
+		mu.Unlock()
+		t.Fatal("soon did not arm the real-clock timer")
+	}
+	mu.Unlock()
+	stop()
+	mu.Lock()
+	defer mu.Unlock()
+	if *timer != nil || *armed {
+		t.Fatalf("after stop: timer=%v armed=%v, want nil/false", *timer != nil, *armed)
+	}
+}
+
 func TestDirectionsStopStopsPendingTimer(t *testing.T) {
 	e := directionEnv(t, &memStore{})
 	e.s.directions.after = nil
-	e.s.directionsSoon()
-	b := &e.s.directions
-	b.mu.Lock()
-	if b.timer == nil || !b.armed {
-		b.mu.Unlock()
-		t.Fatal("directionsSoon did not arm the real-clock timer")
-	}
-	b.mu.Unlock()
-	e.s.directionsStop()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.timer != nil || b.armed {
-		t.Fatalf("after directionsStop: timer=%v armed=%v, want nil/false", b.timer != nil, b.armed)
-	}
+	assertPendingTimerStops(t, &e.s.directions.mu, &e.s.directions.timer, &e.s.directions.armed, e.s.directionsSoon, e.s.directionsStop)
 }
 
 func TestDirectionTreeStopStopsPendingTimer(t *testing.T) {
 	e := directionEnv(t, &memStore{})
 	e.s.dtree.after = nil
-	e.s.directionTreeSoon()
-	b := &e.s.dtree
-	b.mu.Lock()
-	if b.timer == nil || !b.armed {
-		b.mu.Unlock()
-		t.Fatal("directionTreeSoon did not arm the real-clock timer")
-	}
-	b.mu.Unlock()
-	e.s.directionTreeStop()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.timer != nil || b.armed {
-		t.Fatalf("after directionTreeStop: timer=%v armed=%v, want nil/false", b.timer != nil, b.armed)
-	}
+	assertPendingTimerStops(t, &e.s.dtree.mu, &e.s.dtree.timer, &e.s.dtree.armed, e.s.directionTreeSoon, e.s.directionTreeStop)
 }

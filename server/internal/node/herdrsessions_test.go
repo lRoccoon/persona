@@ -20,7 +20,7 @@ func testHerdrNode(dir string) *Node {
 		dir:    dir,
 		home:   dir,
 		logger: log.New(io.Discard, "", 0),
-		panes:  panes.PaneBookWithRows(map[string]host.Agent{}, nil),
+		panes:  panes.SeededForTest(nil, map[string]host.Agent{}, nil),
 		hooks:  newHookTurns(),
 		cdirs:  newClaudeDirs(),
 		state:  newState(),
@@ -36,9 +36,7 @@ func TestBlockedHerdrSessionsPersistAndConfigure(t *testing.T) {
 
 	// Live agent in @agent:w1:p1 is remembered when "agent" is blocked.
 	sid := "0e000000-0000-4000-8000-0000000000cc"
-	n.mu.Lock()
-	seedLiveAgentLocked(n, sid, host.Agent{PaneID: "@agent:w1:p1", Cwd: "/work/repo"})
-	n.mu.Unlock()
+	seedLiveAgent(n, sid, host.Agent{PaneID: "@agent:w1:p1", Cwd: "/work/repo"})
 
 	if _, err := request(t, n, "node.configure", map[string]any{"herdr_sessions_blocked": []string{"agent"}}); err != nil {
 		t.Fatalf("node.configure: %v", err)

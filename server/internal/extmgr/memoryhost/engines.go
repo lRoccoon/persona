@@ -286,3 +286,21 @@ func memoryReadContext(parent, revoked context.Context) (context.Context, contex
 }
 
 var extensionIDPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+
+// MemoryConnectorIn says whether one of list that declares memory_sources contributes connector id (as installed, on
+// or off).
+func MemoryConnectorIn(list []*extension.Extension, id string) bool {
+	for _, p := range list {
+		if !extension.DeclaresMemorySources(p) {
+			continue
+		}
+		m := p.Full
+		if m == nil {
+			m = p.Manifest
+		}
+		if slices.ContainsFunc(m.Connectors(), func(c extension.ConnectorItem) bool { return c.ID == id }) {
+			return true
+		}
+	}
+	return false
+}

@@ -155,9 +155,7 @@ func TestOrcaCodexLiveMultilineSend(t *testing.T) {
 		sendErr = liveSteps(ctx, t, n, h, created.Pane, msg)
 	default:
 		id := newUUID()
-		n.mu.Lock()
-		seedLiveAgentLocked(n, id, host.Agent{Agent: "codex", PaneID: pane, AgentStatus: proto.StatusIdle, Cwd: work})
-		n.mu.Unlock()
+		seedLiveAgent(n, id, host.Agent{Agent: "codex", PaneID: pane, AgentStatus: proto.StatusIdle, Cwd: work})
 		_, sendErr = requestCtx(t, ctx, n, "session.send", map[string]any{
 			"session_id": id, "text": msg, "client_msg_id": marker,
 		})

@@ -92,6 +92,10 @@ func receiptKeys(name string, args any) (string, string, error) {
 }
 
 func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
+	return describeActionWithToken(name, raw, "")
+}
+
+func describeActionWithToken(name string, raw json.RawMessage, token string) (map[string]any, error) {
 	var summary string
 	switch name {
 	case "shortcut_create_story":
@@ -102,15 +106,15 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
-		summary = "Create Shortcut story owned by you\nTitle: " + in.Name + fmt.Sprintf("\nWorkflow state ID: %d", in.WorkflowStateID)
+		summary = "Create Shortcut story owned by you\nTitle: " + redactedInline(in.Name, token) + fmt.Sprintf("\nWorkflow state ID: %d", in.WorkflowStateID)
 		if in.StoryType != "" {
-			summary += "\nType: " + in.StoryType
+			summary += "\nType: " + redactedInline(in.StoryType, token)
 		}
 		if in.Deadline != "" {
-			summary += "\nDeadline: " + in.Deadline
+			summary += "\nDeadline: " + redactedInline(in.Deadline, token)
 		}
 		if in.Description != "" {
-			summary += "\nDescription: " + in.Description
+			summary += "\nDescription: " + redactedMultiline(in.Description, token)
 		}
 	case "shortcut_update_story_state":
 		var in updateArgs
@@ -192,7 +196,11 @@ func (a *app) doActionText(ctx context.Context, requestID, name string, raw json
 				return "", err
 			}
 			onCommitted()
-			return fmt.Sprintf("Created Shortcut story #%d: %s", item.ID, clipText(item.Name, maxNameChars)), nil
+			title := redactedInline(item.Name, cl.token)
+			if title == "" {
+				title = redactedInline(in.Name, cl.token)
+			}
+			return fmt.Sprintf("Created Shortcut story #%d: %s", item.ID, clipText(title, maxNameChars)), nil
 		}
 	case "shortcut_update_story_state":
 		var in updateArgs

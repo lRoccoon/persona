@@ -91,7 +91,7 @@ func (b *Book) List(q ListQuery) ListResult {
 				continue
 			}
 		}
-		if q.applyVis && !b.VisibilityAllowedLocked(it, q.visCfg, q.allowed) {
+		if q.applyVis && !b.visibilityAllowedLocked(it, q.visCfg, q.allowed) {
 			continue
 		}
 		it.Arrived(now)

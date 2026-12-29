@@ -87,7 +87,7 @@ func (f *runtimeUnseenFixture) ambiguous(t *testing.T) {
 	turnEnd := strings.Replace(echoTurnEndLine(time.Now()), "older", "a1", 1)
 	appendEchoTestLine(t, f.path, turnEnd)
 	f.n.mu.Lock()
-	seedLiveAgentLocked(f.n, f.id, hostpkg.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/w/app"})
+	seedLiveAgent(f.n, f.id, hostpkg.Agent{Agent: "claude", AgentStatus: proto.StatusIdle, Cwd: "/w/app"})
 	f.n.mu.Unlock()
 	if check := f.n.checkEcho(context.Background(), f.id, "m1"); check.state != proto.EchoKnownUnseen {
 		t.Fatalf("echo state = %s, want known_unseen", check.state)

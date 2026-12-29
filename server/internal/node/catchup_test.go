@@ -147,7 +147,7 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 	_ = t.TempDir()
 	home := shortTempDir(t)
 	n := &Node{home: home, allowTempCodexHomes: true, dir: filepath.Join(home, ".persona"), paths: map[string]string{}, files: map[string]*transcript.File{},
-		panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), watches: map[string]*watch{}, state: &stateFile{Sessions: map[string]sessionState{}},
+		panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), watches: map[string]*watch{}, state: &stateFile{Sessions: map[string]sessionState{}},
 		// The scripted shell is ready as soon as the fake creates it. Tests of shell readiness opt back into
 		// observation with watchShell (shellsettle_test.go).
 		shellSettled: true, readyPoll: 20 * time.Millisecond,
@@ -358,9 +358,7 @@ func TestParsedTranscriptsAreEvicted(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer n.unwatch(id(0))
-	n.mu.Lock()
-	seedLiveAgentLocked(n, id(1), host.Agent{})
-	n.mu.Unlock()
+	seedLiveAgent(n, id(1), host.Agent{})
 	for i := 1; i < total; i++ {
 		if _, err := n.file(id(i)); err != nil {
 			t.Fatal(err)

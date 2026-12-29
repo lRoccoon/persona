@@ -25,7 +25,6 @@ struct ContinuousMotionTests {
     static let registry: [String: Entry] = [
         "Persona/DesignSystem/BreathingRing.swift": Entry(count: 1, why: "Needs you: the dot breathes", stillIn: "Persona/DesignSystem/Components.swift"),
         "Persona/DesignSystem/PhoneChats.swift": Entry(count: 1, why: "Visible, movable cards in More rock gently while editing the iPhone tab bar, except the lifted card", stillIn: "Persona/DesignSystem/PhoneChats.swift"),
-        "Persona/DesignSystem/WorkingArc.swift": Entry(count: 1, why: "A to-do being worked on: its amber arc turns (#10465), paused off screen", stillIn: "Persona/DesignSystem/WorkingArc.swift"),
         "Persona/DesignSystem/VoiceOrb.swift": Entry(count: 1, why: "A voice call: listening and speaking", stillIn: "Persona/DesignSystem/VoiceOrb.swift"),
         "Persona/Calls/CallAvatar.swift": Entry(count: 1, why: "A call: one clock, the ring's own, for the ring following the voice's level, its lap while the call connects, and while the assistant speaks the avatar's bounce, its ripples and Mochi's mouth (paused otherwise)", stillIn: "Persona/Calls/CallAvatar.swift"),
         "Persona/Recording/MeetingFloatingWindow.swift": Entry(count: 1, why: "The floating meeting window's waveform while someone speaks (#8731 V5)", stillIn: "Persona/Recording/MeetingFloatingWindow.swift"),

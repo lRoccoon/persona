@@ -12,7 +12,7 @@ export function starUserText(source?: StarOrigin): (() => Promise<string>) | und
       if (!block.full_size) return parseUserText(block.text ?? "").text;
       const whole = await fullItem(source.mid, source.sid, block.id);
       if (whole.id !== block.id || whole.kind !== "text" || whole.role !== "user" || whole.full_size ||
-          block.input_generation !== whole.input_generation ||
+          block.input_generation && block.input_generation !== whole.input_generation ||
           block.source_fingerprint && block.source_fingerprint !== whole.source_fingerprint) {
         throw new Error(t("chat-fulltext.failed"));
       }

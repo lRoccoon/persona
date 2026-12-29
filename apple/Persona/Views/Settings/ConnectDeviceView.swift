@@ -72,8 +72,8 @@ enum ConnectDeviceText {
     }
 
     private(set) var phase: Phase = .loading
-    /// The clock the countdown reads; `tick()` moves it on.
-    private(set) var now: Date
+    /// The clock the countdown reads; `make()` and `tick()` advance it.
+    private(set) var now: Date = .distantPast
     /// The hub's address this device uses, for the browser link's warning.
     private(set) var hubURL: URL?
     @ObservationIgnored private var known: Set<String> = []
@@ -81,7 +81,6 @@ enum ConnectDeviceText {
 
     init(deps: Deps = .live) {
         self.deps = deps
-        now = deps.now()
     }
 
     var code: APIClient.PairCode? {

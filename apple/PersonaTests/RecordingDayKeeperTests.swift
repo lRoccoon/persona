@@ -90,19 +90,19 @@ private func record(day: String = "2027-01-15", zone: String = "Asia/Shanghai", 
                                       writeDelay: 3600)
         let shanghai = try #require(TimeZone(identifier: "Asia/Shanghai"))
         /// A day recorded `ago` days before `anchor`, with two chunks, neither transcribed yet.
-        func recorded(daysAgo ago: Double) throws -> UUID {
+        func recorded(daysAgo ago: Double) async throws -> UUID {
             let id = UUID()
             let start = anchor.addingTimeInterval(-ago * day)
             let name = RecordingDayCalendar.day(of: start, in: shanghai)
             for seq in 0..<2 {
                 let header = RecordingDayHeader(recording: id, recordingStartedAt: start, tz: "Asia/Shanghai", day: name, seq: seq,
                                                 startedAt: start.addingTimeInterval(Double(seq) * 10), duration: 10, level: -30)
-                _ = try store.store(header: header, audio: Data([1, 2, 3]))
+                _ = try await store.storeAsync(header: header, audio: Data([1, 2, 3]))
             }
             library.adoptDay(id: id, day: name, timeZone: "Asia/Shanghai", createdAt: start)
             return id
         }
-        let old = try recorded(daysAgo: 15), recent = try recorded(daysAgo: 5), fresh = try recorded(daysAgo: 1)
+        let old = try await recorded(daysAgo: 15), recent = try await recorded(daysAgo: 5), fresh = try await recorded(daysAgo: 1)
         // The recent day's final recap was written 4 days ago: 3 days on, its audio goes, transcribed or not.
         await store.update(recent) { record in
             record.chunks[0]?.state = .transcribed
@@ -156,7 +156,7 @@ private func record(day: String = "2027-01-15", zone: String = "Asia/Shanghai", 
         let start = anchor.addingTimeInterval(-4 * day)
         let header = RecordingDayHeader(recording: id, recordingStartedAt: start, tz: "Asia/Shanghai", day: "2027-01-11", seq: 0,
                                         startedAt: start, duration: 10, level: -30)
-        _ = try store.store(header: header, audio: Data([1, 2, 3]))
+        _ = try await store.storeAsync(header: header, audio: Data([1, 2, 3]))
         let keeper = RecordingDayKeeper(store: store, library: library, audioDays: { nil }, now: { anchor }, forget: { _ in },
                                         debounce: .zero)
         func audio() -> Bool { FileManager.default.fileExists(atPath: store.audioURL(id, seq: 0).path) }
@@ -229,7 +229,7 @@ private func record(day: String = "2027-01-15", zone: String = "Asia/Shanghai", 
         let start = anchor.addingTimeInterval(-4 * day)
         let header = RecordingDayHeader(recording: id, recordingStartedAt: start, tz: "Asia/Shanghai", day: "2027-01-11", seq: 0,
                                         startedAt: start, duration: 10, level: -30)
-        _ = try store.store(header: header, audio: Data([1, 2, 3]))
+        _ = try await store.storeAsync(header: header, audio: Data([1, 2, 3]))
         await store.update(id) { record in
             record.parts = [RecordingDayPart(hubID: id, part: 1, startedAt: start, created: true,
                                              recapFinalAt: anchor.addingTimeInterval(-3.5 * day))]

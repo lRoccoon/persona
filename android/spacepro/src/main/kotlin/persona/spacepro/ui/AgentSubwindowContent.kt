@@ -109,7 +109,7 @@ import persona.spacepro.state.WorkspaceMode
 private val SilentSubwindowMeter: StateFlow<VoiceMeterFrame> = MutableStateFlow(VoiceMeterFrame.Silent)
 
 /**
- * Attached right-hand companion `Subwindow` content (native `Material.Regular` glass — do not double-wrap glass per CE-001).
+ * Attached right-hand companion `Subwindow` content (native `Material.Regular` glass - do not double-wrap glass per CE-001).
  * Enforces >= 60 dp hit targets, >= 16 dp gaps, >= 24 dp separation between Approve and Deny,
  * and crisp 6DoF tactile confirmation on explicit approval/answer submission.
  */
@@ -178,7 +178,7 @@ internal fun CompanionSubwindowContent(
                 } else {
                     mode.title.ifBlank { mode.paneId }
                 }
-                if (!machineName.isNullOrBlank()) "$machineName · $paneTitle" else paneTitle
+                if (!machineName.isNullOrBlank()) "$machineName \u00B7 $paneTitle" else paneTitle
             }
             is SubwindowMode.NeedsYouReviewer -> stringResource(R.string.spacepro_pending_requests_title)
             SubwindowMode.None, SubwindowMode.PicoHooks -> ""
@@ -765,7 +765,7 @@ fun LiveTerminalPanel(
                 color = statusColor,
             )
             Text(
-                text = "· " + stringResource(
+                text = "\u00B7 " + stringResource(
                     R.string.spacepro_terminal_size_hint,
                     snapshot?.cols ?: TerminalGeometry.DEFAULT_COLS,
                     snapshot?.rows ?: TerminalGeometry.DEFAULT_ROWS,
@@ -1179,6 +1179,7 @@ private fun ApprovalCard(
             interaction.editableText, interaction.messagePreview, interaction.senderOptions, interaction.defaultSender,
         )
         var outboundPreviewExpanded by remember(previewKey) { mutableStateOf(false) }
+        var outboundPreviewOverflows by remember(previewKey) { mutableStateOf(false) }
         when (interaction.kind) {
             "permission" -> {
                 if (interaction.messagePreview != null) {
@@ -1186,6 +1187,7 @@ private fun ApprovalCard(
                         preview = preview,
                         expanded = outboundPreviewExpanded,
                         onToggleExpanded = { outboundPreviewExpanded = !outboundPreviewExpanded },
+                        onVisualOverflowChange = { outboundPreviewOverflows = it },
                     )
                 }
                 SpatialPermissionControls(
@@ -1193,6 +1195,7 @@ private fun ApprovalCard(
                     isPrimaryCard = isPrimaryCard,
                     ackResetGeneration = ackResetGeneration,
                     outwardPreviewExpanded = outboundPreviewExpanded,
+                    outwardPreviewOverflows = outboundPreviewOverflows,
                     onResolve = onResolve,
                 )
             }

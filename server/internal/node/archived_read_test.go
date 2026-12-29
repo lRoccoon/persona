@@ -73,8 +73,7 @@ func TestCodexSQLiteArchivedHidesSessionAndMarksLivePaneIdle(t *testing.T) {
 
 	// Even when a live terminal pane still holds that thread with StatusDone and a closing question,
 	// sessionList settles it to StatusIdle with Archived=true and cleared Asks.
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{
+	seedLiveAgents(n, map[string]host.Agent{
 		appArchived: {
 			PaneID:      "p-codex",
 			Agent:       "codex",
@@ -83,13 +82,10 @@ func TestCodexSQLiteArchivedHidesSessionAndMarksLivePaneIdle(t *testing.T) {
 			Cwd:         project,
 		},
 	})
-	n.mu.Unlock()
 	for _, status := range []string{proto.StatusDone, proto.StatusIdle} {
-		n.mu.Lock()
-		ag := n.panes.Agent(appArchived)
+		ag := n.panes.View().Agent(appArchived)
 		ag.AgentStatus = status
-		seedLiveAgentLocked(n, appArchived, ag)
-		n.mu.Unlock()
+		seedLiveAgent(n, appArchived, ag)
 		list := n.sessionList(context.Background(), false)
 		var found *proto.Session
 		for i := range list {
@@ -119,8 +115,7 @@ func TestTraexSQLiteArchivedMarksLivePaneArchivedAndIdle(t *testing.T) {
 		codexAppRow(appArchived, "", project, "Archived TRAE", now, 1))
 	codexAppThreads(traexHome)
 
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{
+	seedLiveAgents(n, map[string]host.Agent{
 		appArchived: {
 			PaneID:      "p-traex",
 			Agent:       traexAgent,
@@ -129,7 +124,6 @@ func TestTraexSQLiteArchivedMarksLivePaneArchivedAndIdle(t *testing.T) {
 			Cwd:         project,
 		},
 	})
-	n.mu.Unlock()
 	list := n.sessionList(context.Background(), false)
 	var found *proto.Session
 	for i := range list {
@@ -162,8 +156,7 @@ func TestCodexLivePaneArchivedInArchivedSessionsBecomesIdle(t *testing.T) {
 	}
 	expireRollouts(home, true)
 
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{
+	seedLiveAgents(n, map[string]host.Agent{
 		remoteRaw: {
 			PaneID:      "p-codex-arch",
 			Agent:       "codex",
@@ -172,7 +165,6 @@ func TestCodexLivePaneArchivedInArchivedSessionsBecomesIdle(t *testing.T) {
 			Cwd:         cwd,
 		},
 	})
-	n.mu.Unlock()
 	list := n.sessionList(context.Background(), false)
 	var found *proto.Session
 	for i := range list {
@@ -223,8 +215,7 @@ func TestClaudeDesktopArchivedLiveProcessAndPaneStayIdle(t *testing.T) {
 	}
 
 	// 2. A live terminal pane carrying that desktop-surface session (StatusDone or StatusIdle) settles to StatusIdle + Archived + cleared asks.
-	n.mu.Lock()
-	seedLiveAgentsLocked(n, map[string]host.Agent{
+	seedLiveAgents(n, map[string]host.Agent{
 		sidA: {
 			PaneID:      "p-claude-desk",
 			Agent:       "claude",
@@ -233,13 +224,10 @@ func TestClaudeDesktopArchivedLiveProcessAndPaneStayIdle(t *testing.T) {
 			Cwd:         home,
 		},
 	})
-	n.mu.Unlock()
 	for _, status := range []string{proto.StatusDone, proto.StatusIdle} {
-		n.mu.Lock()
-		ag := n.panes.Agent(sidA)
+		ag := n.panes.View().Agent(sidA)
 		ag.AgentStatus = status
-		seedLiveAgentLocked(n, sidA, ag)
-		n.mu.Unlock()
+		seedLiveAgent(n, sidA, ag)
 		list := n.sessionList(context.Background(), false)
 		var found *proto.Session
 		for i := range list {

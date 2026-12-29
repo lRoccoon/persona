@@ -139,8 +139,10 @@ import SwiftUI
     /// newest end while following, it goes up to the top bar (`riseTop`) first, what opened growing up from the newest
     /// end, which stays on screen (#3757).
     var toggled: ((_ closing: Bool) -> (keep: Bool, rise: Bool))?
-    /// Set by the chat: how high on screen (window y) a held row may rise, just under the top bar.
+    /// Set by the chat: how high on screen (in `MessageMenu.area`) a held row may rise, just under the top bar.
     var riseTop: CGFloat = 0
+    /// Set by the chat: the list's full frame in `MessageMenu.area`, matching `Spot.y` and `show(_:bottom:)`.
+    var listFrame: CGRect?
     /// Set by the chat: a kept hold whose header the list could not keep where it was (a work line folded at the newest
     /// end, `glide`) took the list to the newest end. The chat follows again from there (#1173).
     var landed: (() -> Void)?
@@ -610,7 +612,9 @@ import SwiftUI
         // Opened at the newest end while following, it rises to show what opened (`rise`, #3757): that hold does this.
         if let h = held, h.key == key, h.rise > 0 { return }
         // The list is upside down: its content top inset is the composer side on screen, its bottom inset the far side.
-        let frame = list.convert(list.bounds, to: nil)
+        // Use the chat's `MessageMenu.area` list frame when reported so `top`, `bottom`, and `frame` share one coordinate
+        // space even in a presented sheet offset from the window origin (#48751).
+        let frame = listFrame ?? list.convert(list.bounds, to: nil)
         let inset = list.adjustedContentInset
         let edge = frame.maxY - inset.top, gap = list.contentOffset.y + inset.top
         let over = bottom - edge, room = top - (frame.minY + inset.bottom)
@@ -819,9 +823,10 @@ private struct ChatPinReport: ViewModifier {
 
     func body(content: Content) -> some View {
         if let pin {
-            // The content is upside down: the row's top on screen is its far edge there.
+            // The content is upside down: the row's top on screen is its far edge there. Measure in the chat page's
+            // named coordinate space (quantized to whole points) so horizontal shell/drawer slides never fire updates.
             content.onGeometryChange(for: ChatPin.Spot.self, of: {
-                ChatPin.Spot(y: $0.frame(in: .global).minY, content: $0.frame(in: .named(ChatPin.space)).maxY)
+                ChatPin.Spot(y: $0.frame(in: .named(MessageMenu.area)).minY.rounded(), content: $0.frame(in: .named(ChatPin.space)).maxY)
             }) { pin.moved(key, to: $0) }
         } else {
             content

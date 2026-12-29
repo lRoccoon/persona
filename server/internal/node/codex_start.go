@@ -260,7 +260,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		}
 		defer func() {
 			if !reportKeep {
-				n.readonlyRegistry().Revoke(reportToken)
+				n.readonlyReports.Make().Revoke(reportToken)
 			}
 		}()
 	}
@@ -357,10 +357,8 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		return nil, err
 	}
 	pane := created.Pane.String()
-	n.mu.Lock()
 	opening := n.panes.MarkStarting(pane) // no guessing a thread for it meanwhile (setAgentsAt)
-	n.mu.Unlock()
-	defer func(origin *Node) { origin.mu.Lock(); origin.panes.EndStarting(opening); origin.mu.Unlock() }(n)
+	defer n.panes.EndStarting(opening)    // of the node that opened it: a review may hand the start to its successor
 	began := time.Now()
 	if err := n.settleShell(ctx, pane); err != nil { // the fresh shell at rest first (shellsettle.go, #2570)
 		return nil, n.startTabFailed(ctx, launch, created, ws, anchor, err)
@@ -413,8 +411,8 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			startedAt = time.Now()
 			if next := n.reviewOwner(); ref != nil && next != nil && next != n {
 				if prepared == nil && id != "" {
-					defer n.unclaimCodexThread(id)
-					if !next.claimCodexThread(pane, id) {
+					defer n.panes.Unclaim(id)
+					if !next.panes.Claim(pane, id) {
 						return nil, startreceipt.UnknownOutcome()
 					}
 				}
@@ -457,14 +455,14 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		s := n.openCodexWait(ctx, pane, cwd, launcher, mode, execution, began, reportToken)
 		keep, reportKeep = true, true
 		if readOnly && !execution.Visitor && readonlyreport.SupportedPlatform(runtime.GOOS) {
-			readonlyreport.RecordStartChannel(ctx, reportToken != "" && n.readonlyRegistry().Verified(reportToken))
+			readonlyreport.RecordStartChannel(ctx, reportToken != "" && n.readonlyReports.Make().Verified(reportToken))
 		}
 		return s, nil
 	}
 	if prepared != nil {
 		id = prepared.public
 	} else {
-		defer n.unclaimCodexThread(id)
+		defer n.panes.Unclaim(id)
 	}
 	if execution.Visitor && !n.state.claimVisitorThread(id, cwd, launcher) {
 		return nil, n.startTabFailed(ctx, launch, created, ws, "", nodekit.ErrVisitorMismatch)
@@ -472,7 +470,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	n.bindPane(pane, id)
 	n.namePersonaTab(ctx, pane, id) // the tab was marked before the thread was known (personatab.go)
 	n.state.startCodex(ctx, id, n.resolveAlias, startPlaceOf(ctx, launch, pane, id), launcher, cwd, mode, execution, began, dedicatedInstructions)
-	n.bindReadonlyReports(reportToken, pane, id)
+	n.panes.BindGrant(n.paneGrants(), reportToken, pane, id)
 	reportKeep = reportToken != "" && prepared == nil
 	_ = n.refreshHosts(ctx)
 	n.joinCodexPanes(ctx)
@@ -506,11 +504,11 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		// Commit the grant only after every prepared-start check and first send succeeds; failures revoke.
 		reportKeep = reportToken != ""
 		if reportKeep {
-			n.readonlyRegistry().MarkVerified(reportToken)
+			n.readonlyReports.Make().MarkVerified(reportToken)
 		}
 	}
 	if readOnly && !execution.Visitor && readonlyreport.SupportedPlatform(runtime.GOOS) {
-		readonlyreport.RecordStartChannel(ctx, reportKeep && (prepared != nil || n.readonlyRegistry().Verified(reportToken)))
+		readonlyreport.RecordStartChannel(ctx, reportKeep && (prepared != nil || n.readonlyReports.Make().Verified(reportToken)))
 	}
 	a := n.codexStartAgent(ctx, id, pane, cwd, proto.StatusWorking)
 	s := n.sessionFor(id, a)
@@ -560,20 +558,6 @@ func (n *Node) codexScriptProgram(path string) (string, string, bool) {
 	return sp.Agent, sp.program, err == nil
 }
 
-// claimCodexThread reserves a matched public thread ID for pane. Another pane's binding or in-flight claim wins without
-// making this waiter stop: it keeps scanning for the next matching rollout instead.
-func (n *Node) claimCodexThread(pane, id string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return n.panes.Claim(pane, id)
-}
-
-func (n *Node) unclaimCodexThread(id string) {
-	n.mu.Lock()
-	n.panes.Unclaim(id)
-	n.mu.Unlock()
-}
-
 // waitCodexThread matches the CLI argument against a fresh rollout in the launch directory.
 func (n *Node) waitCodexThread(ctx context.Context, pane, cwd, prompt string, began time.Time, exit ...*paneStartExit) (string, error) {
 	p := n.codexWaitPorts(ctx, exit)
@@ -591,7 +575,7 @@ func (n *Node) codexWaitPorts(ctx context.Context, exit []*paneStartExit) codexs
 		Rollouts:    n.leafFirstMessageRollouts,
 		ThreadStart: codexThreadStart,
 		PublicID:    n.codexPublicID,
-		Claim:       n.claimCodexThread,
+		Claim:       n.panes.Claim,
 		ReadPane: func(ctx context.Context, pane string) (string, error) {
 			return n.readPane(ctx, pane, "visible", screen.DialogLines)
 		},

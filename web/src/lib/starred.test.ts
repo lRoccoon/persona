@@ -37,7 +37,7 @@ vi.mock("./starred-rows", async (original) => ({
 
 import { setPairedToken, setToken } from "./api";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice, settleRosterDefault } from "./manager-choice";
-import { addStar, checkStarSource, removeStar, resetStarredForTest, startStarred } from "./starred";
+import { addStar, checkStarSource, loadLegacyStarRefs, removeStar, resetStarredForTest, startStarred } from "./starred";
 import { positionalStar, starrable, starKey } from "./starred-rows";
 import type { Transcript } from "../views/chat/useTranscript";
 import { landMessage, readStarTarget } from "../views/chat/land-message";
@@ -124,6 +124,30 @@ it("rereads compact references on changes, not full snapshots", async () => {
   expect(io.request.mock.calls.map(([path]) => path)).toEqual([
     "/assistant/starred?index=1", "/assistant/starred?index=1",
   ]);
+});
+
+it("reads only the visible legacy session and checks the saved handle before recovering a time", async () => {
+  const legacy = { id: star.id, machine_id: "demo", session_id: "trip", item_id: "8#0", conversation: "agent" } as const;
+  const current = { ...star, ...legacy, role: "user", written_at: "2026-12-01T10:20:00Z" } as const;
+  io.request.mockResolvedValueOnce({ refs: [legacy], can_write: true });
+  startStarred();
+  await Promise.resolve();
+  await loadLegacyStarRefs("demo", "other");
+  expect(io.request).toHaveBeenCalledTimes(1);
+  io.request.mockResolvedValueOnce({ stars: [{ ...current, id: "other" }, { ...current, session_id: "other" }] });
+  await loadLegacyStarRefs("demo", "trip");
+  expect(io.rows.has(starKey(current))).toBe(false);
+  io.request.mockResolvedValueOnce({ refs: [legacy], can_write: true });
+  io.signal.get("assistant_starred")?.();
+  await Promise.resolve();
+  io.request.mockResolvedValueOnce({ stars: [current] });
+  await Promise.all([loadLegacyStarRefs("demo", "trip"), loadLegacyStarRefs("demo", "trip")]);
+  expect(io.request.mock.calls.map(([path]) => path)).toEqual([
+    "/assistant/starred?index=1", "/assistant/starred?session=demo%2Ftrip",
+    "/assistant/starred?index=1", "/assistant/starred?session=demo%2Ftrip",
+  ]);
+  expect(io.rows.get(starKey(current))).toEqual({ id: star.id });
+  expect(io.rows.has(starKey(legacy))).toBe(false);
 });
 
 it("keeps two proven revisions of a reused position independent in the compact index", async () => {

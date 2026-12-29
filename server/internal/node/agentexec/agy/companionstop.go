@@ -21,17 +21,9 @@ type companionStopDeps struct {
 	// veto a "gone" answer.
 	ReportGrace time.Duration
 
-	// Lock/Unlock guard the node agents, hostAgents and hook-report maps while
-	// the row/report snapshots are taken.
-	Lock   func()
-	Unlock func()
-
-	// Rows snapshots every placed agent row and every host-only agent row under
-	// the node lock, already resolving the hook/herdr reports and pane binding.
-	Rows func(conversation string) []CompanionAgentRow
-	// Reports snapshots the raw agy hook reports under the node lock, with the
-	// conversation suppressed by session.clear already applied.
-	Reports func() []CompanionHookReport
+	// Look is every placed agent row, every host-only agent row and the raw agy hook reports, as they are at one moment,
+	// with the reports and the pane binding resolved and the conversations left behind in a pane suppressed.
+	Look func(conversation string) ([]CompanionAgentRow, []CompanionHookReport)
 
 	RootFor               func(conversation string) string
 	ProbeConversation     func(dir, id string) panebind.TranscriptKind
@@ -73,7 +65,7 @@ type companionAgentRow struct {
 // CompanionAgentRow is the exported alias for the row snapshot record.
 type CompanionAgentRow = companionAgentRow
 
-// CompanionHookReport is one raw agy hook report under the node lock.
+// CompanionHookReport is one raw agy hook report.
 type companionHookReport struct {
 	Pane         string
 	Conversation string
@@ -130,7 +122,6 @@ func (c *companionPaneClaim) hasRaw(id string) bool {
 // on. A raw id can also be a built-in subagent, so the sender parent chain is
 // resolved here without cross-pane suppression.
 func CompanionAttributedPanes(d CompanionStopDeps, conversation string) (map[string]string, CompanionAttribution) {
-	d.Lock()
 	panes := map[string]*companionPaneClaim{}
 	claim := func(pane string) *companionPaneClaim {
 		c := panes[pane]
@@ -145,7 +136,8 @@ func CompanionAttributedPanes(d CompanionStopDeps, conversation string) (map[str
 			c.raw = append(c.raw, id)
 		}
 	}
-	for _, row := range d.Rows(conversation) {
+	rows, reports := d.Look(conversation)
+	for _, row := range rows {
 		if row.PaneID == "" {
 			continue
 		}
@@ -162,7 +154,6 @@ func CompanionAttributedPanes(d CompanionStopDeps, conversation string) (map[str
 			c.bound = row.Bound
 		}
 	}
-	reports := d.Reports()
 	// A hook report for a pane no row or raw snapshot lists cannot place a stop; fresh it only vetoes
 	// "gone" (the next snapshot can lag the hook), stale it says nothing.
 	got := CompanionAttribution{}
@@ -177,7 +168,6 @@ func CompanionAttributedPanes(d CompanionStopDeps, conversation string) (map[str
 			got.FreshHook = true
 		}
 	}
-	d.Unlock()
 
 	attributed := map[string]string{} // pane -> its node.agents row id ("" when unplaced)
 	for pane, c := range panes {

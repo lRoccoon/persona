@@ -166,14 +166,12 @@ func (n *Node) watchPorts(ctx context.Context) {
 
 // scanPorts finds each live agent's ports; changed: they differ from the last scan.
 func (n *Node) scanPorts(ctx context.Context, kicked bool) (changed bool) {
-	n.mu.Lock()
 	panes := map[string]bool{}
-	for _, a := range n.panes.Agents() {
+	for _, a := range n.panes.View().Agents() {
 		if a.PaneID != "" {
 			panes[a.PaneID] = true
 		}
 	}
-	n.mu.Unlock()
 	failed := func(err error) bool {
 		if e := err.Error(); e != n.ports.scanErr {
 			n.logger.Printf("ports: %v (logged again only if it changes)", err)

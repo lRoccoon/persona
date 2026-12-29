@@ -269,12 +269,8 @@ extension AppModel {
 
     /// The group's waiting messages go again in 10 seconds: one retry per group, however many came back waiting.
     func retryOutboxSoon(_ group: String) {
-        guard outboxRetry[group] == nil else { return }
-        outboxRetry[group] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            guard let self else { return }
-            self.outboxRetry[group] = nil
-            if !Task.isCancelled { self.flushOutbox() }
+        outboxFlushGate.scheduleRetry(for: group, delay: .seconds(10)) { [weak self] in
+            self?.flushOutbox()
         }
     }
 
@@ -297,60 +293,59 @@ extension AppModel {
         }
         let batches = OutboxFlush.batches(waiting, ready: { self.isLive($0) }, busy: flushingOutbox)
         for (group, keys) in batches {
-            flushingOutbox.insert(group)
-            Task {
-                defer { flushingOutbox.remove(group) }
+            outboxFlushGate.runExclusive(group) { [weak self] in
+                guard let self else { return }
                 for key in keys {
-                    let store = chat(key)
-                    guard outboxCanFlush(key, store) else { continue }
+                    let store = self.chat(key)
+                    guard self.outboxCanFlush(key, store) else { continue }
                     // A paged session list holds only the pages loaded: ask for this chat's row (no-op otherwise).
-                    if session(key) == nil { await refreshSessionDetail(key) }
-                    if !isSubscribed(key) {
-                        if store.loadedOnce { await fill(key) } else { await loadInitial(key) }
+                    if self.session(key) == nil { await self.refreshSessionDetail(key) }
+                    if !self.isSubscribed(key) {
+                        if store.loadedOnce { await self.fill(key) } else { await self.loadInitial(key) }
                     }
-                    while isLive(group), outboxCanFlush(key, store),
-                          let i = nextWaiting(key, store) {
+                    while self.isLive(group), self.outboxCanFlush(key, store),
+                          let i = self.nextWaiting(key, store) {
                         #if canImport(PersonaAgentSwitch)
                         if store.pending[i].waitsForSwitch == true {
-                            guard await prepareWaitingSwitchMessage(key, at: i) else { break }
+                            guard await self.prepareWaitingSwitchMessage(key, at: i) else { break }
                             continue
                         }
                         #endif
                         if store.pending[i].refused == true, let effort = store.pending[i].requiredEffort {
-                            if latest(key)?.effort != effort {
+                            if self.latest(key)?.effort != effort {
                                 // The refusal may have arrived before the node's session update. Keep that receipt
                                 // until an exact read or a later push confirms the effort.
                                 let id = store.pending[i].id
-                                await refreshSessionDetail(key, force: true)
-                                guard outboxCanFlush(key, store) else { break }
+                                await self.refreshSessionDetail(key, force: true)
+                                guard self.outboxCanFlush(key, store) else { break }
                                 if let message = store.pending.first(where: { $0.id == id && $0.state == .waiting }),
-                                   let required = message.requiredEffort, latest(key)?.effort != required {
-                                    noteFailure(key, id, String(localized: "Thinking effort could not be confirmed. Choose it again before resending."))
-                                    settleSend(key, id, .waiting)
+                                   let required = message.requiredEffort, self.latest(key)?.effort != required {
+                                    self.noteFailure(key, id, String(localized: "Thinking effort could not be confirmed. Choose it again before resending."))
+                                    self.settleSend(key, id, .waiting)
                                     break
                                 }
                                 continue
                             }
                             store.pending[i].renewAfterRefusal()
                             #if canImport(PersonaAgentSwitch)
-                            rebindSwitchIntentForRotatedID(&store.pending[i])
+                            self.rebindSwitchIntentForRotatedID(&store.pending[i])
                             #endif
-                            saveOutbox()
+                            self.saveOutbox()
                         }
                         if store.pending[i].wordsSeen == true {
-                            guard await askAboutSeen(key, store.pending[i].id) else { break }
+                            guard await self.askAboutSeen(key, store.pending[i].id) else { break }
                             continue
                         }
                         store.pending[i].state = .sending
                         let msg = store.pending[i]
                         store.beginSendFeedback(msg)
-                        let settled = settleSend(key, msg.id, await sendPending(key, msg))
+                        let settled = self.settleSend(key, msg.id, await self.sendPending(key, msg))
                         if settled == .waiting || settled == .effortWaiting { break }
                     }
                 }
                 // A retry that came due during this pass found the group busy: what still waits goes again shortly.
-                if outboxLinkUp(group), chats.contains(where: { $0.key.group == group && outboxCanFlush($0.key, $0.value) }) {
-                    retryOutboxSoon(group)
+                if self.outboxLinkUp(group), self.chats.contains(where: { $0.key.group == group && self.outboxCanFlush($0.key, $0.value) }) {
+                    self.retryOutboxSoon(group)
                 }
             }
         }
@@ -412,7 +407,7 @@ extension AppModel {
     static let sentWait: TimeInterval = 60 + 90 * 10
 
     func saveOutbox() {
-        outboxWriter.run { [weak self] in self?.writeOutbox() }
+        outboxWriter.schedule { [weak self] in self?.writeOutbox() }
     }
 
     /// For a message just sent, one that waits, or one that came back: written at once, not with the burst's one save 0.3 s later
@@ -420,8 +415,7 @@ extension AppModel {
     /// main actor only lists what waits; the encoding and the file are the cache queue's (`CacheWrites`).
     func saveSent() {
         saveOutbox()
-        outboxWriter.flush()
-        CacheWrites.hurry()
+        outboxWriter.flushNow(hurry: true)
     }
 
     /// The first dispatch and debounced saves must reach disk in order, even for a large outbox.
@@ -444,7 +438,11 @@ extension AppModel {
                 break
             case .sent:
                 if let at = msg.createdAt, at < Date().addingTimeInterval(-Self.sentWait) { continue }
-            case .sending, .waiting:
+            case .sending:
+                if OutboxQueueEngine.recoverSending(attempted: true, policy: .retryWaiting) == .waiting {
+                    msg.state = .waiting
+                }
+            case .waiting:
                 msg.state = .waiting
             }
             let store = chat(e.key)
@@ -466,9 +464,13 @@ nonisolated enum OutboxFlush {
     /// `keys` (chats with waiting messages) by group: only groups whose link is `ready` and that are not `busy` sending
     /// already. Within a group the chats keep a stable order.
     static func batches(_ keys: [SessionKey], ready: (String) -> Bool, busy: Set<String>) -> [String: [SessionKey]] {
-        var out: [String: [SessionKey]] = [:]
-        for key in keys where !busy.contains(key.group) && ready(key.group) { out[key.group, default: []].append(key) }
-        return out.mapValues { $0.sorted { ($0.machineID, $0.sessionID) < ($1.machineID, $1.sessionID) } }
+        OutboxQueueEngine.FlushGate<String>.batches(
+            keys,
+            group: \.group,
+            ready: ready,
+            busy: busy,
+            sort: { ($0.machineID, $0.sessionID) < ($1.machineID, $1.sessionID) }
+        )
     }
 }
 
@@ -490,10 +492,9 @@ nonisolated enum OutboxWait {
     }
 
     static func next(_ outcome: SendOutcome, since: Date?, now: Date, linkUp: Bool) -> Next {
-        guard outcome == .waiting, linkUp else { return Next(outcome: outcome, since: nil) }
-        let start = since ?? now
-        if now.timeIntervalSince(start) >= connectedLimit { return Next(outcome: .failed, since: nil, gaveUp: true) }
-        return Next(outcome: .waiting, since: start)
+        let result = OutboxQueueEngine.WaitWindow(connectedLimit: connectedLimit)
+            .evaluate(waiting: outcome == .waiting, since: since, now: now, linkUp: linkUp)
+        return Next(outcome: result.gaveUp ? .failed : outcome, since: result.since, gaveUp: result.gaveUp)
     }
 }
 

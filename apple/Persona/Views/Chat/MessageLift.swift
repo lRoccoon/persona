@@ -761,7 +761,7 @@ struct LiftLinesReader: ViewModifier {
         if LiftLines.on {
             content.readingShownWords { shown in
                 GeometryReader { geo in
-                    let s = LiftLines.lines(shown.shown, at: geo.frame(in: .global).origin)
+                    let s = LiftLines.lines(shown.shown, at: geo.frame(in: .global).origin) // perf-ok: DEBUG-only LiftLines window coordinate dump when -dumpLiftLines is active
                     Color.clear.onAppear { write(s) }.onChange(of: s) { _, s in write(s) }
                 }
             }
@@ -780,7 +780,7 @@ struct MessageLiftLayer: View {
     var body: some View {
         if menu.raised {
             GeometryReader { geo in
-                let space = geo.frame(in: .global)
+                let space = geo.frame(in: .global) // perf-ok: mounted only while menu.raised; aligns global lift.frame with keyWindow safe area
                 if let lift = menu.lift {
                     LiftedMessage(lift: lift, menu: menu, space: space)
                 } else if let link = menu.link {

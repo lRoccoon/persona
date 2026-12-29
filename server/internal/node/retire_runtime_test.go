@@ -356,9 +356,7 @@ func TestRuntimeRetireRefusesHostPaneSnapshotLag(t *testing.T) {
 		h, _, known := n.runtimes.belongs(id)
 		return h != nil && known
 	})
-	n.mu.Lock()
-	seedLiveAgentLocked(n, id, host.Agent{Agent: "paseo", PaneID: "w1:p1"})
-	n.mu.Unlock()
+	seedLiveAgent(n, id, host.Agent{Agent: "paseo", PaneID: "w1:p1"})
 	if _, err := nodeCall(t, n, "session.retire", map[string]any{"session_id": id, "close_terminal": true}); err == nil {
 		t.Fatal("runtime session with a live host pane was retired")
 	} else if code, _ := refusalOf(t, err); code != notRetirable {
@@ -369,9 +367,7 @@ func TestRuntimeRetireRefusesHostPaneSnapshotLag(t *testing.T) {
 	}
 	// A runtime row can have lost its pane_id while the terminal merge still remembers the pane. That snapshot lag
 	// must fail closed too, not fall through to a terminal close.
-	n.mu.Lock()
-	deleteLiveAgentLocked(n, id)
-	n.mu.Unlock()
+	deleteLiveAgent(n, id)
 	conn, _, _ := n.runtimes.belongs(id)
 	conn.mu.Lock()
 	if conn.panes == nil {

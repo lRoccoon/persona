@@ -147,5 +147,8 @@ func (s *Store) putTrimmedMeta(r *Recording, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	return archiveWrite(path, append(raw, '\n'))
+	if err := archiveWrite(path, append(raw, '\n')); err != nil {
+		return err
+	}
+	return s.withdrawPrivateSummaryLocked(KindRecording, string(r.ID))
 }

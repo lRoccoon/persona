@@ -41,6 +41,7 @@ type draftAgentTestHub struct {
 	startErr     error
 	nextSessNum  int
 	onStart      func(device string, params map[string]any) (string, error)
+	onHello      func()
 	sessionsByID map[string]proto.Session
 }
 
@@ -74,8 +75,12 @@ func newDraftAgentTestHub(owner, locale string, cfg w.InboxConfig, aiURL, keyFil
 
 func (h *draftAgentTestHub) Hello(context.Context) (assistant.Hello, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.hello, nil
+	hello, on := h.hello, h.onHello
+	h.mu.Unlock()
+	if on != nil {
+		on()
+	}
+	return hello, nil
 }
 
 func (h *draftAgentTestHub) AppCall(_ context.Context, call assistant.AppCall) (json.RawMessage, error) {

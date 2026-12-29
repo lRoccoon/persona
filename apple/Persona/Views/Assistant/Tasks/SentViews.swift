@@ -32,7 +32,7 @@ struct AgentSentLine: View {
             }
         }
         .frame(maxWidth: open ? .infinity : nil, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxY }) { bottom = $0 }
+        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(MessageMenu.area)).maxY.rounded() }) { bottom = $0 }
         .background(Theme.Fill.chip, in: open ? AnyShape(.rect(cornerRadius: Theme.Radius.card, style: .continuous)) : AnyShape(.capsule))
         .frame(maxWidth: .infinity, alignment: .leading)
         .chatPinned(pinKey)

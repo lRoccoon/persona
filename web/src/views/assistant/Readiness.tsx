@@ -91,7 +91,7 @@ export function useReadinessGate(on = true): ReadinessGate {
     const a = getState().assistant;
     return Boolean(a?.main) && requestModelPicker(assistantPickerKey(mainConversationMachine(a)!, a!.main!));
   };
-  const act = (id: string) => runAction(id, { launcher: step?.launcher, onHelp: help, onConfirm: confirm, onPickModel });
+  const act = (id: string) => runAction(id, { launcher: step?.launcher, code: step?.code, onHelp: help, onConfirm: confirm, onPickModel });
   // A model the main chat can't run: a pick of another one (here, in its model error's Fix it, in its pill) is what "Try it"
   // checks next. The pick it had when the step came up, or when its last try ended, is the one already tried.
   const route = step?.code === "model_route";

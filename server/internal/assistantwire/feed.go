@@ -3,6 +3,8 @@ package assistantwire
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/timelinewire"
 )
 
 // FeedTurnID names the conversation turn a feed card causally belongs to.
@@ -97,11 +99,14 @@ type FeedEventType string
 
 const FeedItemChanged FeedEventType = "assistant_feed"
 
-// FeedEvent carries an inserted or updated item to the clients watching a conversation.
+// FeedEvent carries an inserted or updated item to the clients watching a conversation. TimelineEntries, when present,
+// is the source-authoritative display metadata for Item (and the plan or task cards the item settles) in the same
+// shape a feed read returns; older clients ignore it and keep their own fail-closed rendering.
 type FeedEvent struct {
-	Conversation string        `json:"conversation"`
-	Item         FeedItem      `json:"item"`
-	Type         FeedEventType `json:"type"`
+	Conversation    string                           `json:"conversation"`
+	Item            FeedItem                         `json:"item"`
+	Type            FeedEventType                    `json:"type"`
+	TimelineEntries []timelinewire.TimelineEntryMeta `json:"timeline_entries,omitempty"`
 }
 
 // TaskCard is a stable rendering slot for a task's plan, progress and completion.

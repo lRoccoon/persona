@@ -66,6 +66,9 @@ class ScopedChatStorage(application: Application, private val runtime: Connectio
         return imageLoaders.get(data.scope.path, data) { scopedChatImageLoader(context, this, data.scope.path) }
     }
 
+    /** Lets go of every pairing's decoded images; they are read from disk again when shown. */
+    fun trimImages() = imageLoaders.trimMemory()
+
     /** Images are cached with the group the session belongs to. */
     override suspend fun imageFile(session: SessionKey, item: Item, width: Int, height: Int): File {
         val group = runtime.groupOf(session.machineId)

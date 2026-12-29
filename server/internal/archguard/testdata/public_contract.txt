@@ -108,5 +108,5 @@ server/internal/extension/scopes.go scope:leaders.write scope:machines.pair scop
 server/internal/extension/scopes.go scope:notify scope:push.grading scope:review.run scope:sent.read scope:spaces scope:speech.provide
 server/internal/extension/scopes.go scope:style.read scope:style.write scope:tasks.plan scope:tasks.schedule scope:todos.read scope:todos.write
 server/internal/extension/scopes.go scope:transcription
-server/internal/extmgr/extensions.go rpc:program.cli.call rpc:program.gateway.http rpc:program.gateway.launchers rpc:program.gateway.open rpc:program.hub.context rpc:program.nodes.call
+server/internal/extmgr/extensions.go rpc:program.cli.call rpc:program.gateway.http rpc:program.gateway.launchers rpc:program.gateway.open rpc:program.hub.context
 server/internal/extmgr/extensions.go rpc:program.notify.compat rpc:program.quota.http rpc:program.usage.gateway_accounts rpc:program.usage.http

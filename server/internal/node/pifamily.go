@@ -78,7 +78,7 @@ func (n *Node) ompFallbackPanes() []familyPane {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var out []familyPane
-	for id, a := range n.panes.Agents() {
+	for id, a := range n.panes.View().Agents() {
 		if a.PaneID == "" || a.Agent != ompAgent || validID(id) {
 			continue // a real session: its row is the session's, not the pane's
 		}
@@ -94,9 +94,7 @@ var piFamilyIDGrace = 8 * time.Second
 
 // resolveAlias turns a fallback row id a client opened (or sent to) into the session its pane turned out to run.
 func (n *Node) resolveAlias(id string) string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if resolved, ok := n.panes.Alias(id); ok {
+	if resolved, ok := n.panes.View().Alias(id); ok {
 		return resolved
 	}
 	return id
@@ -118,7 +116,7 @@ func (n *Node) resolveSessionAlias(method, id string) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if _, live := n.panes.AgentOK(id); live {
+	if _, live := n.panes.View().AgentOK(id); live {
 		return id
 	}
 	if shown, ok := n.agyShown[id]; ok && shown.Conversation() != "" {

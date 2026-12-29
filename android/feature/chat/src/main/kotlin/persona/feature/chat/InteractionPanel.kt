@@ -357,8 +357,12 @@ internal fun InteractionForm(
     val context = AnswerContext(state = if (unavailable || (blocked && !stoppedWork)) "unknown" else "pending", sending = busy,
         fullPlanRead = planRead)
     val editable = !busy && !unavailable && (!blocked || stoppedWork)
+    val outboundPreviewState = rememberOutboundPreviewExpandState(interaction)
+    val previewBodyShown = interaction.kind == "permission" && !interaction.isSecretRun &&
+        command == null && !interaction.isSecretHandoff
     fun act(action: AnswerAction, value: AnswerDraft = draft) {
         if (supervisorHeld || terminalOnly || RequestExpiry.expired(interaction.expiresAt, Instant.now())) return
+        if (!phoneOutboundActionAllowed(interaction, action, outboundPreviewState, previewBodyShown)) return
         // A stopped card's page turn is navigation only, as on Web. AnswerBuilder may resolve Advance when every
         // question is answered, so only the last page's Submit may produce that Resolution (#6839).
         if (stoppedWork && action == AnswerAction.Advance) {
@@ -374,6 +378,7 @@ internal fun InteractionForm(
     }
     fun enabled(action: AnswerAction): Boolean {
         if (supervisorHeld || terminalOnly) return false
+        if (!phoneOutboundActionAllowed(interaction, action, outboundPreviewState, previewBodyShown)) return false
         if (stoppedWork && action == AnswerAction.Advance) {
             return editable && draft.page < interaction.questions.orEmpty().lastIndex
         }
@@ -422,7 +427,8 @@ internal fun InteractionForm(
             // A card with fields (#4641): its form, Deny and Fill In & Allow, no Always.
             else if (interaction.hasFieldsForm) PermissionFieldsActions(interaction.fields.orEmpty(), fieldValues, { fieldValues = it }, editable,
                 canDeny = enabled(AnswerAction.Deny),
-                canAllow = AnswerBuilder.build(interaction, AnswerAction.Allow, draft.copy(values = fieldValues), context).allowed,
+                canAllow = AnswerBuilder.build(interaction, AnswerAction.Allow, draft.copy(values = fieldValues), context).allowed &&
+                    phoneOutboundActionAllowed(interaction, AnswerAction.Allow, outboundPreviewState, previewBodyShown),
                 onDeny = { act(AnswerAction.Deny) }, onAllow = { act(AnswerAction.Allow, draft.copy(values = fieldValues)) },
                 modifier = Modifier.padding(top = Tokens.Space.s)) else {
                 PermissionDecisionFooter(interaction, draft, ::enabled) { act(it) }
@@ -560,7 +566,7 @@ internal fun InteractionForm(
                 }
                 PermissionVoiceLintBanner(interaction, draft, update, editable && !supervisorHeld)
                 PermissionRequestSummary(interaction)
-                OutboundPreviewBlock(interaction)
+                OutboundPreviewBlock(interaction, expandState = outboundPreviewState)
                 PermissionApprovalSummaryLine(interaction)
                 if (!supervisorHeld) PermissionSenderPicker(interaction, draft, update, editable)
                 if (!supervisorHeld && !interaction.hasFieldsForm) PermissionEditableTextSection(interaction, draft, update, editable)

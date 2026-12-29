@@ -12,13 +12,20 @@ import PersonaNavigationSchedules
 @Observable final class AssistantDrawer {
     var progress: CGFloat = 0 {
         didSet {
-            if (progress > 0) != isOut { isOut = progress > 0 }
+            let nowOut = progress > 0
+            if nowOut != isOut {
+                isOut = nowOut
+                if nowOut { onWillRevealSidebar?() }
+            }
             applyToUIKit()
         }
     }
     /// Out at all: changes only when the sidebar starts to come out or is fully back, so views that only care
     /// whether it is out (the sidebar clearing its search) do not redraw on every frame of a drag.
     private(set) var isOut = false
+    /// Invoked synchronously when `isOut` flips from `false` to `true` so `DrawerSidebarHost` can flush any pending
+    /// closed-state `rootView` update right before the sidebar becomes visible (#48751).
+    @ObservationIgnored var onWillRevealSidebar: (() -> Void)?
     /// The sidebar's width, measured by `AssistantDrawerLayout`.
     @ObservationIgnored var width: CGFloat = 300 {
         didSet { if inPlace, width != oldValue { applyToUIKit() } }
@@ -324,112 +331,154 @@ private struct DrawerSidebarHost<Content: View>: UIViewControllerRepresentable {
     let drawer: AssistantDrawer
     let content: Content
 
-    /// SwiftUI sets the frame, transform, alpha and hidden flag of the view it is given (every update put the
-    /// sidebar back in place, shown): the hosting view inside it is the drawer's own.
-    final class Container: UIViewController {
-        let host: UIHostingController<AnyView>
-        /// The page's content and environment, as last handed in (`set`): the look goes on top of it.
-        private var content: AnyView
-        private var environment: EnvironmentValues
-
-        init(_ content: AnyView, _ environment: EnvironmentValues) {
-            self.content = content
-            self.environment = environment
-            host = UIHostingController(rootView: AnyView(content.environment(\.self, environment)))
-            super.init(nibName: nil, bundle: nil)
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-        /// Touches only for the sidebar itself: closed (hidden), the container is clear room over the page's top bar and
-        /// conversation, and took the Chat History button's tap on a 6.3" phone.
-        final class PassThrough: UIView {
-            var movedToWindow: () -> Void = {}
-
-            override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-                let hit = super.hitTest(point, with: event)
-                return hit === self ? nil : hit
-            }
-
-            override func didMoveToWindow() {
-                super.didMoveToWindow()
-                movedToWindow()
-            }
-        }
-
-        /// The window whose look changes are followed, and the registration for them.
-        private weak var watched: UIWindow?
-        private var watching: UITraitChangeRegistration?
-
-        /// In a window (or another one): follow its look.
-        private func watchWindow() {
-            let window = view.window
-            if window !== watched {
-                if let watching, let watched { watched.unregisterForTraitChanges(watching) }
-                watched = window
-                watching = window?.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (_: UIWindow, _) in
-                    self?.render()
-                }
-            }
-            render()
-        }
-
-        override func loadView() {
-            let v = PassThrough()
-            v.movedToWindow = { [weak self] in self?.watchWindow() }
-            view = v
-        }
-
-        override func viewDidLoad() {
-            super.viewDidLoad()
-            view.backgroundColor = .clear
-            // The frame given here is the sidebar's whole room; only the keyboard still insets it.
-            host.safeAreaRegions = .keyboard
-            host.sizingOptions = []
-            host.view.backgroundColor = .clear
-            addChild(host)
-            view.addSubview(host.view)
-            host.didMove(toParent: self)
-        }
-
-        override func viewDidLayoutSubviews() {
-            super.viewDidLayoutSubviews()
-            // Bounds and center, not frame: the drawer keeps a transform on it.
-            host.view.bounds = view.bounds
-            host.view.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        }
-
-        func set(_ content: AnyView, _ environment: EnvironmentValues) {
-            self.content = content
-            self.environment = environment
-            if isViewLoaded { render() }
-        }
-
-        /// The page's environment with the window's look in it; the hosting controller's traits on the same look, for
-        /// what UIKit and the glass draw in the sidebar. Not in a window yet: the page's.
-        private func render() {
-            var look = environment
-            let style = view.window?.traitCollection.userInterfaceStyle ?? .unspecified
-            if style == .dark { look.colorScheme = .dark } else if style == .light { look.colorScheme = .light }
-            if host.overrideUserInterfaceStyle != style { host.overrideUserInterfaceStyle = style }
-            host.rootView = AnyView(content.environment(\.self, look))
-        }
-    }
-
-    func makeUIViewController(context: Context) -> Container {
-        let c = Container(root, context.environment)
+    func makeUIViewController(context: Context) -> DrawerSidebarHostContainer {
+        let c = DrawerSidebarHostContainer(root, context.environment, isOut: drawer.isOut)
         c.loadViewIfNeeded()
         drawer.sidebarView = c.host.view
+        drawer.onWillRevealSidebar = { [weak c] in c?.syncIfDirty() }
         return c
     }
 
-    func updateUIViewController(_ c: Container, context: Context) {
-        c.set(root, context.environment)
+    func updateUIViewController(_ c: DrawerSidebarHostContainer, context: Context) {
+        c.set(root, context.environment, isOut: drawer.isOut)
         if drawer.sidebarView !== c.host.view { drawer.sidebarView = c.host.view }
+        drawer.onWillRevealSidebar = { [weak c] in c?.syncIfDirty() }
     }
 
     private var root: AnyView {
         AnyView(content.accessibilityElement(children: .contain).accessibilityIdentifier("assistant-sidebar"))
+    }
+}
+
+/// SwiftUI sets the frame, transform, alpha and hidden flag of the view it is given (every update put the
+/// sidebar back in place, shown): the hosting view inside it is the drawer's own. While `drawer.isOut == false`,
+/// parent updates stash the latest content/environment and mark `isDirty` without reassigning `host.rootView`,
+/// blocking closed-drawer redraw bleed; revealing the drawer flushes `syncIfDirty()` synchronously (#48751).
+final class DrawerSidebarHostContainer: UIViewController {
+    let host: UIHostingController<AnyView>
+    /// The page's content and environment, as last handed in (`set`): the look goes on top of it.
+    private var content: AnyView
+    private var environment: EnvironmentValues
+    private var isOut: Bool
+    private(set) var isDirty = false
+    private(set) var renderCount = 0
+
+    init(_ content: AnyView, _ environment: EnvironmentValues, isOut: Bool = false) {
+        self.content = content
+        self.environment = environment
+        self.isOut = isOut
+        host = UIHostingController(rootView: AnyView(content.environment(\.self, environment)))
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Touches only for the sidebar itself: closed (hidden), the container is clear room over the page's top bar and
+    /// conversation, and took the Chat History button's tap on a 6.3" phone.
+    final class PassThrough: UIView {
+        var movedToWindow: () -> Void = {}
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let hit = super.hitTest(point, with: event)
+            return hit === self ? nil : hit
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            movedToWindow()
+        }
+    }
+
+    /// The window whose look changes are followed, and the registration for them.
+    private weak var watched: UIWindow?
+    private var watching: UITraitChangeRegistration?
+
+    /// In a window (or another one): follow its look.
+    private func watchWindow() {
+        let window = view.window
+        if window !== watched {
+            if let watching, let watched { watched.unregisterForTraitChanges(watching) }
+            watched = window
+            watching = window?.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (_: UIWindow, _) in
+                self?.handleWindowAppearanceChange()
+            }
+        }
+        handleWindowAppearanceChange()
+    }
+
+    /// Applies the window's appearance immediately when visible, or marks dirty so it syncs when the drawer opens.
+    func handleWindowAppearanceChange() {
+        guard isOut else {
+            isDirty = true
+            return
+        }
+        if isViewLoaded {
+            isDirty = false
+            render()
+        } else {
+            isDirty = true
+        }
+    }
+
+    override func loadView() {
+        let v = PassThrough()
+        v.movedToWindow = { [weak self] in self?.watchWindow() }
+        view = v
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        // The frame given here is the sidebar's whole room; only the keyboard still insets it.
+        host.safeAreaRegions = .keyboard
+        host.sizingOptions = []
+        host.view.backgroundColor = .clear
+        addChild(host)
+        view.addSubview(host.view)
+        host.didMove(toParent: self)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Bounds and center, not frame: the drawer keeps a transform on it.
+        host.view.bounds = view.bounds
+        host.view.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+    }
+
+    func set(_ content: AnyView, _ environment: EnvironmentValues, isOut: Bool) {
+        self.content = content
+        self.environment = environment
+        self.isOut = isOut
+        guard isOut else {
+            isDirty = true
+            return
+        }
+        if isViewLoaded {
+            isDirty = false
+            render()
+        } else {
+            isDirty = true
+        }
+    }
+
+    /// Flushes any deferred closed-state update right as the drawer begins opening.
+    func syncIfDirty() {
+        isOut = true
+        guard isDirty else { return }
+        guard isViewLoaded else { return }
+        isDirty = false
+        render()
+    }
+
+    /// The page's environment with the window's look in it; the hosting controller's traits on the same look, for
+    /// what UIKit and the glass draw in the sidebar. Not in a window yet: the page's.
+    private func render() {
+        var look = environment
+        let style = view.window?.traitCollection.userInterfaceStyle ?? .unspecified
+        if style == .dark { look.colorScheme = .dark } else if style == .light { look.colorScheme = .light }
+        if host.overrideUserInterfaceStyle != style { host.overrideUserInterfaceStyle = style }
+        renderCount += 1
+        host.rootView = AnyView(content.environment(\.self, look))
     }
 }
 

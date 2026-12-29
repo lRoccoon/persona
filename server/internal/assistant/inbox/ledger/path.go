@@ -176,7 +176,7 @@ func (b *Book) PathAggregateLocked(all bool, visCfg *assistantwire.InboxVisibili
 	by := map[string]*PathStat{}
 	for _, it := range b.items {
 		if it.UserPath() == "" || it.DoneAt != nil && it.DoneAt.Before(cutoff) || !all && it.Connector != nil ||
-			filter && !b.VisibilityAllowedLocked(it, visCfg, allowed) {
+			filter && !b.visibilityAllowedLocked(it, visCfg, allowed) {
 			continue
 		}
 		f := by[it.UserPath()]

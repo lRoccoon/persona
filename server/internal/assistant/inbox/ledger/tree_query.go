@@ -55,18 +55,18 @@ func (b *Book) FilterTree(target *record.InboxItem, children []record.InboxItem,
 	cfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) (bool, []record.InboxItem, []TreeUp) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if target != nil && !b.VisibilityAllowedLocked(target, cfg, allowed) {
+	if target != nil && !b.visibilityAllowedLocked(target, cfg, allowed) {
 		return false, nil, nil
 	}
 	keptChildren := make([]record.InboxItem, 0, len(children))
 	for i := range children {
-		if b.VisibilityAllowedLocked(&children[i], cfg, allowed) {
+		if b.visibilityAllowedLocked(&children[i], cfg, allowed) {
 			keptChildren = append(keptChildren, children[i])
 		}
 	}
 	keptAncestors := make([]TreeUp, 0, len(ancestors))
 	for _, up := range ancestors {
-		if up.item == nil || b.VisibilityAllowedLocked(up.item, cfg, allowed) {
+		if up.item == nil || b.visibilityAllowedLocked(up.item, cfg, allowed) {
 			keptAncestors = append(keptAncestors, up)
 		}
 	}

@@ -96,7 +96,7 @@ func (b *Book) load(ctx context.Context) bool {
 // settings, and what rows from before arrivals and chains lack.
 func (b *Book) Stored(it *record.InboxItem) {
 	b.flows.Adopt(it)
-	b.NormalizeHandoff(it)
+	b.normalizeHandoff(it)
 	// Normalize historical reservations in memory only. No startup writes, stops or work.
 	if a := it.Agent; !it.Open() && a != nil && (a.State == record.AgentRunning || a.State == record.AgentQueued || it.Handling != nil && (it.Handling.State == record.HandlingLooking || it.Handling.State == record.HandlingAgent)) {
 		it.RetireTurn(false)
@@ -193,7 +193,7 @@ func (b *Book) RestoreDone(ctx context.Context, ids []string) {
 		restored = append(restored, &it)
 	}
 	for _, it := range restored {
-		b.ObserveCardFiling(it)
+		b.observeCardFiling(it)
 	}
 }
 
@@ -248,9 +248,9 @@ func (b *Book) SavePost(ctx context.Context, machine, session string, it *record
 	return b.write(ctx, []*record.InboxItem{it}, saveOptions{prepare: prepare, finish: finish, from: [2]string{machine, session}, post: true})
 }
 
-// SaveMerged stores the rows of a merge in one transaction or none; before is what they were. The caller holds the
-// saves (HoldSaves), taken before it changed any of them, and SaveMerged lets them go.
-func (b *Book) SaveMerged(ctx context.Context, changed []*record.InboxItem, before map[string]record.InboxItem, undo func(map[string]bool)) map[string]bool {
+// saveMerged stores the rows of a merge in one transaction or none; before is what they were. The caller holds the
+// saves (HoldSaves), taken before it changed any of them, and saveMerged lets them go.
+func (b *Book) saveMerged(ctx context.Context, changed []*record.InboxItem, before map[string]record.InboxItem, undo func(map[string]bool)) map[string]bool {
 	return b.write(ctx, changed, saveOptions{finish: undo, merge: before})
 }
 
@@ -267,18 +267,18 @@ func (b *Book) SaveWrites(ctx context.Context, ws []*Write, what string) map[str
 		return nil
 	}
 	if len(ws) == 1 && ws[0].review != nil {
-		return b.SaveTimed(ctx, ws[0], what, nil)
+		return b.saveTimed(ctx, ws[0], what, nil)
 	}
 	return b.SaveUndo(ctx, ItemsOf(ws), b.UndoWrites(ws, what))
 }
 
-// SaveTimed is SaveWrites of one write that says in receipt when its row was written.
-func (b *Book) SaveTimed(ctx context.Context, w *Write, what string, receipt *inboxreconcile.WriteReceipt) map[string]bool {
+// saveTimed is SaveWrites of one write that says in receipt when its row was written.
+func (b *Book) saveTimed(ctx context.Context, w *Write, what string, receipt *inboxreconcile.WriteReceipt) map[string]bool {
 	ws := []*Write{w}
 	return b.write(ctx, ItemsOf(ws), saveOptions{finish: b.UndoWrites(ws, what), receipt: receipt, guard: w})
 }
 
-// HoldSaves lets the caller change items and store them (SaveMerged) with no other save in between.
+// HoldSaves lets the caller change items and store them (saveMerged) with no other save in between.
 func (b *Book) HoldSaves() { b.saving.Lock() }
 
 // ReleaseSaves ends HoldSaves for a caller that has nothing to store.

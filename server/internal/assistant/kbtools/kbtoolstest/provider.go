@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -89,6 +90,143 @@ func (reader *WorkerReader) Load(t *testing.T, ctx context.Context, k *knowledge
 
 }
 
+// CheckPublishedNotes exercises linked and unlinked workers with background search enabled.
+func CheckPublishedNotes(t *testing.T, archive string, agentKnowledgeToolNames []string, enable func(), names func(string, string) []string, call func(*testing.T, string, string, string, map[string]string) proto.ToolResult) {
+	write := platformtest.ArchiveWriter(archive)
+	const query = "synthesis"
+	const project = "projects/other-project/agent-notes.md"
+	const topic = "topics/release-practices/agent-notes.md"
+	find := func(t *testing.T, args map[string]string) proto.ToolResult {
+		return call(t, "mac", "worker", assistantwire.KBAgentSearch, args)
+	}
+	read := func(t *testing.T, path string) proto.ToolResult {
+		return call(t, "mac", "worker", assistantwire.KBAgentRead, map[string]string{"path": path})
+	}
+
+	write(t, project, "# Project synthesis\n- Timeline: shipped a bounded rollout.")
+	write(t, topic, "# Topic synthesis\n- Use a dry run before a rollout.")
+	platformtest.AssertToolText(t, find(t, map[string]string{"query": "SYNTHESIS"}), `{"paths":["`+project+`","`+topic+`"],"truncated":false}`)
+	platformtest.AssertToolText(t, find(t, map[string]string{"query": query, "scope": "topics"}), `{"paths":["`+topic+`"],"truncated":false}`)
+	platformtest.AssertToolText(t, read(t, project), "# Project synthesis\n- Timeline: shipped a bounded rollout.")
+	platformtest.AssertToolText(t, read(t, topic), "# Topic synthesis\n- Use a dry run before a rollout.")
+
+	for _, caller := range [][2]string{{"mac", ""}, {"mac", "unlinked"}, {"mac", "worker-guest"}} {
+		machine, session := caller[0], caller[1]
+		for _, tool := range names(machine, session) {
+			if slices.Contains(agentKnowledgeToolNames, tool) {
+				t.Errorf("%v discovered %s", caller, tool)
+			}
+		}
+		if !call(t, machine, session, assistantwire.KBAgentRead, map[string]string{"path": project}).IsError ||
+			!call(t, machine, session, assistantwire.KBAgentSearch, map[string]string{"query": query}).IsError {
+			t.Errorf("%v used a private knowledge tool", caller)
+		}
+	}
+	enable()
+	if !call(t, "mac", "unlinked", assistantwire.KBAgentSearch, map[string]string{"query": query}).IsError {
+		t.Fatal("background search accepted an unlinked agent")
+	}
+	// A computer carrying legacy work metadata gets the same agent knowledge tools as a personal computer.
+	for _, name := range agentKnowledgeToolNames {
+		if !slices.Contains(names("work", "worker"), name) {
+			t.Errorf("legacy work computer did not discover %s", name)
+		}
+	}
+	platformtest.AssertToolText(t, call(t, "work", "worker", assistantwire.KBAgentRead, map[string]string{"path": project}), "# Project synthesis\n- Timeline: shipped a bounded rollout.")
+	platformtest.AssertToolText(t, call(t, "work", "worker", assistantwire.KBAgentSearch, map[string]string{"query": query, "scope": "topics"}), `{"paths":["`+topic+`"],"truncated":false}`)
+}
+
+type WorkerAccess struct {
+	Origin, Space, Project        string
+	Visitor, Guest, Closed, Allow bool
+}
+
+func CheckWorkerAccess(t *testing.T, run func(WorkerAccess) (string, string)) {
+	t.Helper()
+	for _, tc := range []WorkerAccess{
+		{}, {Origin: "inbox"}, {Origin: "meeting"}, {Origin: "lark_agent"}, {Origin: "extension"},
+		{Origin: "user", Visitor: true}, {Origin: "user", Guest: true}, {Origin: "user", Space: "other"},
+		{Origin: "user", Project: "example", Allow: true}, {Origin: "user", Allow: true}, {Origin: "user", Closed: true},
+	} {
+		opening, got := run(tc)
+		if tc.Allow && (!strings.Contains(opening, "Shared synthesis") || strings.Contains(opening, "Private synthesis")) {
+			t.Fatal("unexpected opening", opening)
+		}
+		if strings.Contains(got, "memory_status") != tc.Allow || strings.Contains(got, "Shared synthesis") != tc.Allow || strings.Contains(got, "Private synthesis") {
+			t.Fatalf("source %+v: %s", tc, got)
+		}
+	}
+}
+
+type OpeningCase struct {
+	Bound, Change, TaskProject                    string
+	Source, Kind, Space, Project, Inbox, Explicit string
+	Visitor, Outward, Revoke, Allow               bool
+}
+
+func (tc OpeningCase) AfterPreparation() (string, string) {
+	if tc.Revoke {
+		return "main", tc.Project
+	}
+	if tc.Change == "project" {
+		return tc.Source, tc.Bound
+	}
+	return tc.Source, tc.Project
+}
+
+func (r *WorkerReader) CheckBoundOpenings(t *testing.T, archive string, k *knowledge.Component, prepare func(OpeningCase) *memoryapp.Dispatch) {
+	t.Helper()
+	platformtest.ArchiveWriter(archive)(t, "projects/restricted/meta.json", `{"slug":"restricted","sensitive_categories":["health"]}`)
+	e, err := k.Get(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fact = "Project synthesis"
+	if err := e.Store.PutSummary(kb.KindProject, "example", fact); err != nil {
+		t.Fatal(err)
+	}
+	before := r.entries
+	defer func() { r.entries = before }()
+	r.entries = append(r.entries, wire.MemoryEntry{ID: "example", Layer: "fact", Status: "active", SourceRef: "project:example", Text: fact,
+		Where: &wire.MemoryWhere{Mode: "limited", Places: []wire.MemoryPlaceRef{{Kind: "project", ID: "example"}}}})
+	for _, tc := range []OpeningCase{
+		{Kind: "user", Bound: "example", Allow: true},
+		{Kind: "user", Bound: "example", Revoke: true},
+		{Kind: "user", Bound: "example", Change: "project"},
+		{Kind: "user", Bound: "example", Change: "direction"},
+		{Kind: "user", Bound: "restricted"},
+		{Kind: "user", Bound: "restricted", Explicit: "assistant-session"},
+		{Kind: "user", Bound: "example", Project: "example", TaskProject: "other"},
+		{Kind: "user", Bound: "example", Visitor: true},
+		{Kind: "user", Bound: "example", Outward: true},
+		{Kind: "inbox", Bound: "example"},
+		{Kind: "user", Bound: "example", Inbox: "item"},
+		{Source: "scoped", Kind: "user", Bound: "example", Space: "health"},
+		{Source: "ordinary", Kind: "user", Bound: "example"},
+		{Source: "main", Kind: "user", Allow: true},
+		{Source: "worker-guest", Kind: "user"}, {Kind: "user", Visitor: true}, {Kind: "meeting"}, {Kind: "inbox"}, {Kind: "user", Inbox: "item"},
+		{Kind: "user", Outward: true}, {Source: "scoped", Kind: "user", Space: "health"}, {Kind: "user", Project: "restricted"},
+		{}, {Source: "ordinary", Kind: "user"}, {Kind: "user", Explicit: "assistant-session", Allow: true}, {Kind: "user", Explicit: "main"}, {Kind: "user", Revoke: true}, {Kind: "user", Allow: true},
+	} {
+		if tc.Source == "" {
+			tc.Source = "assistant-session"
+		}
+		if tc.Project == "" && tc.Bound == "" {
+			tc.Project = "example"
+		}
+		if tc.TaskProject == "" {
+			tc.TaskProject = tc.Project
+		}
+		r.Read.Store(false)
+		d := prepare(tc)
+		wire := memoryapp.ResolveDispatch(d.Bind(t.Context()), map[string]any{"prompt": d.Slot()}).(map[string]any)
+		text := wire["prompt"].(string)
+		if r.Read.Load() != (tc.Allow || tc.Revoke || tc.Change != "") || strings.Contains(text, fact) != tc.Allow || strings.Contains(text, "Private synthesis") || (len(d.Delivered()) > 0) != tc.Allow {
+			t.Errorf("opening %+v read=%t delivered=%d project=%t", tc, r.Read.Load(), len(d.Delivered()), strings.Contains(text, fact))
+		}
+	}
+}
+
 type SceneReader struct {
 	Configured bool
 	Budget     time.Duration
@@ -157,15 +295,26 @@ type TurnReader struct {
 	SceneReader
 	Block   bool
 	Primary int
+	// PrimaryParams records every primary read's params.
+	PrimaryParams []wire.MemoryEntriesParams
+	// Local reports a loopback-only primary engine via LocalPrimaryMemory.
+	Local bool
+	// Entries are returned by the primary read as one tagged page.
+	Entries []wire.MemoryEntry
 }
 
 func (r *TurnReader) PrimaryMemoryConfigured() bool { return r.Configured }
-func (r *TurnReader) PrimaryMemorySceneReads(ctx context.Context, _ extmgr.MemoryReadBounds, _ wire.MemoryEntriesParams, _ bool) []extmgr.MemorySourceRead {
+func (r *TurnReader) LocalPrimaryMemory() bool      { return r.Local }
+func (r *TurnReader) PrimaryMemorySceneReads(ctx context.Context, _ extmgr.MemoryReadBounds, p wire.MemoryEntriesParams, _ bool) []extmgr.MemorySourceRead {
 	r.Primary++
+	r.PrimaryParams = append(r.PrimaryParams, p)
 	if r.Block {
 		<-ctx.Done()
 	}
-	return nil
+	if len(r.Entries) == 0 {
+		return nil
+	}
+	return []extmgr.MemorySourceRead{{SceneMatched: true, Pages: []wire.MemoryEntriesResult{{Tagged: true, Entries: r.Entries}}}}
 }
 
 func (r *TurnReader) MemorySceneReads(ctx context.Context, b extmgr.MemoryReadBounds, p wire.MemoryEntriesParams) []extmgr.MemorySourceRead {
@@ -181,7 +330,7 @@ func AssertTurnDeadline(t *testing.T, r *TurnReader, run func() string) {
 	r.Configured, r.Block = true, true
 	start := time.Now()
 	got := run()
-	if elapsed := time.Since(start); got != "fixed snapshot" || elapsed < time.Second || elapsed > 1800*time.Millisecond || len(r.Asked) != 1 || r.Primary != 0 {
+	if elapsed := time.Since(start); got != "fixed snapshot" || elapsed < memoryapp.MainReadTimeout-200*time.Millisecond || elapsed > memoryapp.MainReadTimeout+600*time.Millisecond || len(r.Asked) != 1 || r.Primary != 0 {
 		t.Fatalf("snapshot=%q elapsed=%s scene=%d primary=%d", got, elapsed, len(r.Asked), r.Primary)
 	}
 }
@@ -292,5 +441,82 @@ func CheckMainRuleProfiles(t testing.TB, rule string, turn func(primary, direct 
 				}
 			}
 		}
+	}
+}
+
+// SeedLeaderRecall adds an authorized summary for owner leader turn tests.
+func SeedLeaderRecall(t testing.TB, e *kb.Engine) {
+	t.Helper()
+	if _, err := e.ApplyUser(kb.KindProject, "orchard", kb.UserUpdate{Update: kb.Update{Summary: "Orchard irrigation schedule starts Thursday."}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// AssertProjectRecall checks scope filtering, ranking and budget packing.
+func AssertProjectRecall(t *testing.T, install func(wire.MemoryEntriesResult), idsOf func(string, string) []string) {
+	t.Helper()
+	page := wire.MemoryEntriesResult{Tagged: true, Entries: []wire.MemoryEntry{
+		{ID: "qa-beta", Text: "qa: deploy alpha checklist from beta", Subjects: []string{"deploy", "scope:project:beta"}, Rank: 950, Status: "active"},
+		{ID: "qa-alpha-prefix", Text: "qa: deploy checklist for alpha-v2", Subjects: []string{"scope:project:alpha-v2"}, Rank: 940, Status: "active"},
+		{ID: "qa-global-high", Text: "qa: deploy global high rule", Subjects: []string{"scope:global"}, Rank: 950, Status: "active"},
+		{ID: "qa-alpha-boost", Text: "qa: deploy pipeline for alpha", Subjects: []string{"SCOPE:PROJECT: Alpha "}, Rank: 800, Status: "active"},
+		{ID: "qa-alpha-below", Text: "qa: deploy note below global threshold", Subjects: []string{"scope:project:alpha", "scope:project:ALPHA"}, Rank: 740, Status: "active"},
+		{ID: "qa-multi-tag", Text: "qa: deploy shared alpha and beta runbook", Subjects: []string{"scope:project:beta", "scope:project:alpha"}, Rank: 780, Status: "active"},
+		{ID: "qa-empty-scope", Text: "qa: deploy entry with empty project tag", Subjects: []string{"scope:project:", "scope:global"}, Rank: 720, Status: "active"},
+		{ID: "qa-global-low", Text: "qa: deploy global low rule", Rank: 700, Status: "active"},
+	}}
+	install(page)
+
+	// 1. Empty and whitespace-only project keep identical baseline behavior (beta stays and ranks by score/rank).
+	baseNoTag := idsOf("", "")
+	if got := idsOf("", "  \t "); !slices.Equal(got, baseNoTag) {
+		t.Fatalf("whitespace project changed no-tag recall: %v vs %v", got, baseNoTag)
+	}
+	if !slices.Contains(baseNoTag, "qa-beta") || !slices.Contains(baseNoTag, "qa-alpha-boost") {
+		t.Fatalf("empty project dropped entries: %v", baseNoTag)
+	}
+	baseWithTag := idsOf("deploy", "")
+	if got := idsOf("deploy", "   "); !slices.Equal(got, baseWithTag) {
+		t.Fatalf("whitespace project changed tagged recall: %v vs %v", got, baseWithTag)
+	}
+	if len(baseWithTag) == 0 || baseWithTag[0] != "qa-beta" {
+		t.Fatalf("baseline top deploy match = %v, want qa-beta first", baseWithTag)
+	}
+
+	// 2. Non-empty project ("  AlPhA ") excludes beta/alpha-v2, boosts alpha by +200 once, preserves global/empty-scope and multi-tag matches.
+	wantTagged := []string{"qa-alpha-boost", "qa-multi-tag", "qa-global-high", "qa-alpha-below", "qa-empty-scope", "qa-global-low"}
+	if got := idsOf("deploy", "  AlPhA "); !slices.Equal(got, wantTagged) {
+		t.Fatalf("tagged project recall = %v, want %v", got, wantTagged)
+	}
+	// 3. Empty tag with non-empty project still filters out other projects and applies the +200 boost.
+	if got := idsOf("", "alpha"); !slices.Equal(got, wantTagged) {
+		t.Fatalf("no-tag project recall = %v, want %v", got, wantTagged)
+	}
+	// 3b. Opt-in PERSONA_MEMRECALL_SNR=1 routes through memrecall.SelectRecall (MatchTier 3 project match beats higher-rank Tier 1 global).
+	t.Run("snr_switch_on", func(t *testing.T) {
+		t.Setenv("PERSONA_MEMRECALL_SNR", "1")
+		if got, want := idsOf("deploy", "alpha"), []string{"qa-alpha-boost", "qa-multi-tag", "qa-alpha-below", "qa-global-high", "qa-empty-scope", "qa-global-low"}; !slices.Equal(got, want) {
+			t.Fatalf("SNR tagged project recall = %v, want %v", got, want)
+		}
+	})
+	// 4. Multi-term fullMatch/matchedTerms still take precedence over +200 score boost, while +200 breaks ties and wins budget within memoryRecallMax when term matches are equal.
+	pageMulti := wire.MemoryEntriesResult{Tagged: true, Entries: []wire.MemoryEntry{
+		{ID: "qa-global-full", Text: "qa: deploy rollback global checklist", Subjects: []string{"scope:global"}, Rank: 500, Status: "active"},
+		{ID: "qa-alpha-partial", Text: "qa: deploy alpha pipeline", Subjects: []string{"scope:project:alpha"}, Rank: 800, Status: "active"},
+		{ID: "qa-beta-full", Text: "qa: deploy rollback beta checklist", Subjects: []string{"scope:project:beta"}, Rank: 999, Status: "active"},
+	}}
+	install(pageMulti)
+	if got, want := idsOf("deploy rollback", "alpha"), []string{"qa-global-full", "qa-alpha-partial"}; !slices.Equal(got, want) {
+		t.Fatalf("multi-term project recall = %v, want %v", got, want)
+	}
+	// Budget packing: boosted project entry (Rank 800 -> score 1010) claims memoryRecallMax ahead of higher-rank global entry (Rank 950 -> score 960).
+	filler := strings.Repeat("a", 2000)
+	pageBudget := wire.MemoryEntriesResult{Tagged: true, Entries: []wire.MemoryEntry{
+		{ID: "qa-global-big", Text: "qa: deploy global " + filler, Subjects: []string{"scope:global"}, Rank: 950, Status: "active"},
+		{ID: "qa-alpha-big", Text: "qa: deploy alpha " + filler, Subjects: []string{"scope:project:alpha"}, Rank: 800, Status: "active"},
+	}}
+	install(pageBudget)
+	if got, want := idsOf("deploy", "alpha"), []string{"qa-alpha-big"}; !slices.Equal(got, want) {
+		t.Fatalf("budget project recall = %v, want %v", got, want)
 	}
 }

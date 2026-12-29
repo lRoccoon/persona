@@ -201,7 +201,7 @@ func wireError(err error) string {
 
 func TestBindSessionAdmission(t *testing.T) {
 	n, _, _, _ := setNode(t)
-	seedAliasLocked(n, "old", "current", "")
+	seedAlias(n, "old", "current", "")
 	n.execution().Routes().NotePrefix("manager")
 	n.execution().Routes().Advance("current", proto.SessionRouteRef{Kind: proto.SessionRouteTerminal, ID: "pane"}, "manager:5")
 	type input struct {

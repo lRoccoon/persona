@@ -47,7 +47,7 @@ func TestInboxTaskLegacyHumanCanStillLink(t *testing.T) {
 	}
 	// An explicit user identity in another connector's opaque ID is not a Lark identity.
 	it.Connector.Thread = "example:chat:other"
-	if inboxTaskLinkEligible(it) {
+	if it.TaskLinkEligible() {
 		t.Fatal("a different connector's sender ID overrode its bot kind")
 	}
 }

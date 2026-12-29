@@ -36,6 +36,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
@@ -591,7 +592,7 @@ private class ChatLinkViewBindings {
 }
 
 @Composable
-private fun ChatLinkHostEffects(
+internal fun ChatLinkHostEffects(
     pool: ChatWebViewPool,
     context: android.content.Context,
     lifecycle: Lifecycle,
@@ -607,7 +608,16 @@ private fun ChatLinkHostEffects(
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    // Memory pressure (the app in the background, or the system asks): pages not on screen go; each is a renderer.
+    // Once the window has left the screen, pages not shown go; each is a renderer, and those loaded ahead load again on
+    // return. The window's lifecycle, not the page's: that one also stops in a hidden tab, where they stay. While the
+    // resident connection's foreground service runs, the system does not call onTrimMemory for this.
+    val window = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
+    DisposableEffect(pool, window) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) pool.trimMemory() }
+        window?.addObserver(observer)
+        onDispose { window?.removeObserver(observer) }
+    }
+    // The same when the system asks.
     DisposableEffect(pool, context) {
         val callbacks = object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) { if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) pool.trimMemory() }
@@ -777,7 +787,7 @@ internal val LocalChatPorts = androidx.compose.runtime.compositionLocalOf<ChatPo
 
 /** Leaf scope for link prefetching so scroll start/stop never recomposes [ChatLinkHost] or its conversation content. */
 @Composable
-private fun ChatLinkPrefetch(
+internal fun ChatLinkPrefetch(
     preloadUrls: List<String>,
     isScrolling: Boolean,
     scrolling: (() -> Boolean)?,

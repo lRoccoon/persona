@@ -1,57 +1,11 @@
 package panes
 
 import (
-	"iter"
 	"maps"
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/host"
 )
-
-// Agent is the live agent of session id, the zero value when absent.
-func (b *PaneBook) Agent(id string) host.Agent { return b.agents[id] }
-
-// AgentOK reports whether session id has a live row.
-func (b *PaneBook) AgentOK(id string) (host.Agent, bool) {
-	a, ok := b.agents[id]
-	return a, ok
-}
-
-// Agents goes through the committed live rows, session id and agent.
-func (b *PaneBook) Agents() iter.Seq2[string, host.Agent] { return maps.All(b.agents) }
-
-// AgentCount is the number of committed live rows.
-func (b *PaneBook) AgentCount() int { return len(b.agents) }
-
-// AgentsSnapshot is a fresh copy of the live rows for use outside the node lock. The map is never nil, matching the
-// empty table a node starts with before its first scan.
-func (b *PaneBook) AgentsSnapshot() map[string]host.Agent {
-	if b.agents == nil {
-		return map[string]host.Agent{}
-	}
-	return maps.Clone(b.agents)
-}
-
-// OnAgentsList reports whether session id is a parked row shown on Claude's agents list.
-func (b *PaneBook) OnAgentsList(id string) bool { return b.onList[id] }
-
-// OnAgentsListSnapshot copies the list markers for a list build that reads them after releasing the lock.
-func (b *PaneBook) OnAgentsListSnapshot() map[string]bool { return maps.Clone(b.onList) }
-
-// LastPane is the last pane session id was seen live in, "" when none.
-func (b *PaneBook) LastPane(id string) string { return b.lastPanes[id] }
-
-// LastPanesKnown reports whether any scan has committed a last-pane table since the last engine reset.
-func (b *PaneBook) LastPanesKnown() bool { return b.lastPanes != nil }
-
-// Alias resolves a fallback row id to the session its pane turned out to run.
-func (b *PaneBook) Alias(id string) (session string, ok bool) {
-	a, ok := b.aliases[id]
-	return a.id, ok
-}
-
-// Aliases goes through the fallback-row aliases.
-func (b *PaneBook) Aliases() iter.Seq2[string, Alias] { return maps.All(b.aliases) }
 
 // Alias is a fallback row id and the pane it was the row of.
 type Alias struct {
@@ -62,197 +16,217 @@ type Alias struct {
 // NewAlias builds a fallback alias for session id on pane.
 func NewAlias(id, pane string) Alias { return Alias{id: id, pane: pane} }
 
-// ID is the session the fallback row resolved to.
-func (a Alias) ID() string { return a.id }
-
-// Pane is the pane the fallback row was seen on.
-func (a Alias) Pane() string { return a.pane }
-
-// CommitRelabel is a binding rename decided by the scan: it changes the binding without ending its grant; the scan
-// sweeps grants before releasing the lock. The caller read the pane's previous binding under the same lock for its
-// own adjudication and deferred record writes.
-type CommitRelabel struct {
-	pane  string
-	newID string
+// heardOf is what the scan heard of the thread of the row w.
+type heardOf struct {
+	w *Wait
+	heard
 }
 
-// NewCommitRelabel builds a binding rename in one scan commit.
-func NewCommitRelabel(pane, newID string) CommitRelabel {
-	return CommitRelabel{pane: pane, newID: newID}
-}
+type relabel struct{ pane, newID string }
 
-// CommitAlias registers one fallback-row alias.
-type CommitAlias struct {
+type newAlias struct {
 	old   string
 	alias Alias
 }
 
-// NewCommitAlias builds one alias registration in a scan commit.
-func NewCommitAlias(old string, alias Alias) CommitAlias {
-	return CommitAlias{old: old, alias: alias}
-}
-
-// ScanPlan is the identity change the root adjudication computed for one scan commit. Its tables replace the
-// committed ones whole; the rename, alias and manual-row decisions apply in the same critical section.
+// ScanPlan is the change of who runs where that a scan came to by judging one View. Its tables replace the committed
+// ones whole; the renames, aliases and waiting rows apply with them.
 type ScanPlan struct {
-	agents          map[string]host.Agent
-	onList          map[string]bool
-	relabels        []CommitRelabel
-	aliases         []CommitAlias
-	dropManualPanes []string
+	judged     uint64
+	epoch, gen uint64
+	agents     map[string]host.Agent
+	onList     map[string]bool
+	relabels   []relabel
+	aliases    []newAlias
+	waits      []*Wait
+	heard      []heardOf
+	agy        AgyScan
 }
 
-// NewScanPlan starts a commit that replaces the active rows and agents-list markers whole.
-func NewScanPlan(agents map[string]host.Agent, onList map[string]bool) ScanPlan {
-	return ScanPlan{agents: agents, onList: onList}
+// NewScanPlan starts the plan of the scan of merge gen (0: of none), begun at epoch and judged by v. It replaces the
+// active rows and agents-list markers whole, and ends what agy and the rows do not bear out of the Antigravity panes. The
+// plan takes the two tables over.
+func NewScanPlan(v View, epoch, gen uint64, agents map[string]host.Agent, onList map[string]bool, agy AgyScan) ScanPlan {
+	return ScanPlan{judged: v.judged, epoch: epoch, gen: gen, agents: agents, onList: onList, agy: agy}
 }
 
-// WithRelabel adds a binding rename to the plan.
+// WithRelabel has pane bound to newID. The grant of the pane stays for the sweep of the same commit to judge.
 func (p ScanPlan) WithRelabel(pane, newID string) ScanPlan {
-	p.relabels = append(p.relabels, NewCommitRelabel(pane, newID))
+	p.relabels = append(p.relabels, relabel{pane: pane, newID: newID})
 	return p
 }
 
-// WithAlias adds a fallback-row alias to the plan.
+// WithAlias has requests that name the fallback row old reach alias.
 func (p ScanPlan) WithAlias(old string, alias Alias) ScanPlan {
-	p.aliases = append(p.aliases, NewCommitAlias(old, alias))
+	p.aliases = append(p.aliases, newAlias{old: old, alias: alias})
 	return p
 }
 
-// WithDropManual adds a manual pane whose thread the scan no longer finds running there.
-func (p ScanPlan) WithDropManual(pane string) ScanPlan {
-	p.dropManualPanes = append(p.dropManualPanes, pane)
+// WithManualWait gives w's pane to w, a Codex the user opened. The scan saw no session bound to the pane, so there is no
+// grant to end.
+func (p ScanPlan) WithManualWait(w *Wait) ScanPlan {
+	p.waits = append(p.waits, w)
 	return p
 }
 
-// CommitScan applies the scan's identity changes and replaces the active rows in one critical section: binding
-// renames, alias registration and cleanup, stale manual rows, the active rows, the agents-list markers and last panes.
-func (b *PaneBook) CommitScan(grants PaneGrants, plan ScanPlan) {
-	for _, r := range plan.relabels {
-		b.set(r.pane, r.newID)
+// WithHeard keeps for w the threads that the scan heard its pane's Codex named by, as Threads returns them, if w still
+// waits when the scan commits.
+func (p ScanPlan) WithHeard(w *Wait, reported, titled string) ScanPlan {
+	p.heard = append(p.heard, heardOf{w: w, heard: heard{reported: reported, titled: titled}})
+	return p
+}
+
+// ScanOutcome is how CommitScan ended. Only a committed scan changed anything.
+type ScanOutcome struct{ v uint8 }
+
+var (
+	ScanCommitted     = ScanOutcome{0}
+	ScanStale         = ScanOutcome{1} // what it was judged by has changed: judge again by a new View
+	ScanBehind        = ScanOutcome{2} // a newer merge was written already
+	ScanEngineChanged = ScanOutcome{3} // the hosts were switched since it began
+)
+
+// CommitScan applies plan in one call: the merge generation, waiting rows, renames, aliases, manual threads that do not
+// run any more, the Antigravity panes, the active rows with their list markers and last panes, and the sweep of the
+// grants that all this does not bear out.
+//
+// Only a newer merge already written wins over the scan. One still running does not: dropped for it, this refresh's caller
+// would read the agents from before both (#17826).
+func (b *PaneBook) CommitScan(grants GrantSweep, plan ScanPlan) ScanOutcome {
+	defer grants.Save()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch now := b.view(); {
+	case now.epoch != plan.epoch:
+		return ScanEngineChanged
+	case plan.gen != 0 && plan.gen < now.committedGen:
+		return ScanBehind
+	case now.judged != plan.judged:
+		return ScanStale
 	}
-	if b.aliases == nil {
-		b.aliases = map[string]Alias{}
+	s := b.edit()
+	s.commitMerge(plan.gen)
+	s.sweepAgy(plan.agents, plan.agy)
+	for _, w := range plan.waits {
+		s.addWait(w)
+	}
+	for _, h := range plan.heard {
+		if s.Wait(h.w.pane) == h.w {
+			h.w.NoteThreads(h.reported, h.titled)
+		}
+	}
+	for _, r := range plan.relabels {
+		s.set(r.pane, r.newID)
 	}
 	for _, a := range plan.aliases {
-		b.aliases[a.old] = a.alias
+		s.aliases = with(s.aliases, a.old, a.alias)
 	}
-	for _, pane := range plan.dropManualPanes {
-		b.DropManual(grants, pane)
+	for pane, thread := range (View{s}).Manuals() {
+		if plan.agents[thread].PaneID != pane {
+			s.dropManual(grants, pane)
+		}
 	}
-	live := map[string]bool{}
+	live := make(map[string]bool, len(plan.agents))
 	for _, a := range plan.agents {
-		if a.PaneID != "" {
-			live[a.PaneID] = true
-		}
+		live[a.PaneID] = true
 	}
-	for fallback, alias := range b.aliases {
-		if !live[alias.pane] {
-			delete(b.aliases, fallback) // its pane is gone: nothing left to point at
-		}
-	}
-	b.agents = plan.agents
-	b.onList = plan.onList
-	if b.lastPanes == nil {
-		b.lastPanes = map[string]string{}
-	}
+	s.aliases = without(s.aliases, func(_ string, a Alias) bool { return !live[a.pane] }) // nothing left to point at
+	last := make(map[string]string, len(s.lastPanes)+len(plan.agents))
+	maps.Copy(last, s.lastPanes)
 	for id, a := range plan.agents {
-		b.lastPanes[id] = a.PaneID
+		last[id] = a.PaneID
 	}
+	s.agents, s.onList, s.lastPanes = plan.agents, plan.onList, last
+	s.judged++
+	grants.Sweep(View{s})
+	return ScanCommitted
 }
 
-// ForgetRows removes the active rows, agents-list markers and aliases bound to pane. The binding and grant are ended
-// separately by Evict, so the pane's session can be dropped without touching its replacement.
-func (b *PaneBook) ForgetRows(pane string) {
-	for id, a := range b.agents {
-		if a.PaneID != pane {
-			continue
-		}
-		delete(b.agents, id)
-		if b.onList[id] {
-			b.onList = maps.Clone(b.onList)
-			delete(b.onList, id)
-		}
-	}
-	for id, alias := range b.aliases {
-		if alias.pane == pane {
-			delete(b.aliases, id)
-		}
-	}
+// forgetRows removes the live rows, list markers and aliases of pane.
+func (s *state) forgetRows(pane string) {
+	s.removeRows(func(a host.Agent) bool { return a.PaneID == pane })
+	s.aliases = without(s.aliases, func(_ string, a Alias) bool { return a.pane == pane })
 }
 
-// RemoveKindAgents deletes the active rows and list markers whose pane kind is one of kinds. The list map is cloned
-// before the first deletion so a list build still reading it sees the old table.
-func (b *PaneBook) RemoveKindAgents(kinds []string) {
-	if len(kinds) == 0 {
+// removeKindAgents deletes the live rows and list markers whose pane is of one of kinds.
+func (s *state) removeKindAgents(kinds []string) {
+	s.removeRows(func(a host.Agent) bool { return slices.Contains(kinds, host.ParsePane(a.PaneID).Kind) })
+}
+
+func (s *state) removeRows(gone func(a host.Agent) bool) {
+	removed := map[string]bool{}
+	for id, a := range s.agents {
+		if gone(a) {
+			removed[id] = true
+		}
+	}
+	s.agents = without(s.agents, func(id string, _ host.Agent) bool { return removed[id] })
+	s.agyLive = without(s.agyLive, func(id string, _ AgyRow) bool { return removed[id] })
+	s.onList = without(s.onList, func(id string, _ bool) bool { return removed[id] })
+	s.judged++
+}
+
+// clearRows resets the live rows, list markers, last panes and the Antigravity state.
+func (s *state) clearRows() {
+	s.agents, s.onList, s.lastPanes = nil, nil, nil
+	s.agyLive, s.agyReports, s.agyBound, s.agyCleared = nil, nil, nil, nil
+	s.judged++
+}
+
+// RemoveAgentIfPane deletes session's row only while it is in pane, and reports whether it did. It touches only the live
+// row, as the failed-start cleanup did; the agents-list table is left for the scan that replaces it.
+func (b *PaneBook) RemoveAgentIfPane(session, pane string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if a, ok := b.view().AgentOK(session); !ok || a.PaneID != pane {
+		return false
+	}
+	s := b.edit()
+	s.agents, s.agyLive = withoutKey(s.agents, session), withoutKey(s.agyLive, session)
+	s.judged++
+	return true
+}
+
+// moveWaitingRow moves the live row of w, which was promoted, to its thread, and its list marker with it.
+func (s *state) moveWaitingRow(w *Wait, thread string) {
+	row, ok := s.agents[w.id]
+	if !ok || row.PaneID != w.pane {
 		return
 	}
-	cloned := false
-	for id, a := range b.agents {
-		if !slices.Contains(kinds, host.ParsePane(a.PaneID).Kind) {
-			continue
+	agents := withoutKey(s.agents, w.id)
+	if _, exists := agents[thread]; !exists {
+		agents = with(agents, thread, row)
+	}
+	s.agents = agents
+	if s.onList[w.id] {
+		s.onList = with(withoutKey(s.onList, w.id), thread, true)
+	}
+	s.judged++
+}
+
+// SeededForTest is a book with these bindings, live rows and list markers. It is the test seeding entry for white-box
+// node tests; production writes go through the named operations.
+func SeededForTest(bound map[string]string, agents map[string]host.Agent, onList map[string]bool) PaneBook {
+	s := &state{agents: agents, onList: onList}
+	for pane, session := range bound {
+		if session != "" {
+			s.set(pane, session)
 		}
-		delete(b.agents, id)
-		if b.onList[id] {
-			if !cloned {
-				b.onList = maps.Clone(b.onList)
-				cloned = true
-			}
-			delete(b.onList, id)
-		}
 	}
-}
-
-// ClearRows resets the active rows, list markers and last panes on a whole-engine switch.
-func (b *PaneBook) ClearRows() {
-	b.agents = map[string]host.Agent{}
-	b.onList = nil
-	b.lastPanes = nil
-}
-
-// RemoveAgentIfPane deletes session's row only while it is bound to pane, and reports whether it did. It touches only
-// the active row, as the failed-start cleanup did; the agents-list table is left for the scan that replaces it.
-func (b *PaneBook) RemoveAgentIfPane(session, pane string) bool {
-	a, ok := b.agents[session]
-	if !ok || a.PaneID != pane {
-		return false
-	}
-	delete(b.agents, session)
-	return true
-}
-
-// MoveWaitingRowToThread moves the active row of a promoted waiting id to its thread and carries its agents-list marker
-// with it. It returns whether a row moved.
-func (b *PaneBook) MoveWaitingRowToThread(waitID, thread, pane string) bool {
-	row, ok := b.agents[waitID]
-	if !ok || row.PaneID != pane {
-		return false
-	}
-	delete(b.agents, waitID)
-	if _, exists := b.agents[thread]; !exists {
-		b.agents[thread] = row
-	}
-	if b.onList[waitID] {
-		b.onList = maps.Clone(b.onList)
-		delete(b.onList, waitID)
-		b.onList[thread] = true
-	}
-	return true
-}
-
-// PaneBookWithRows builds a book whose active rows and list markers are seeded directly. It is the single test
-// seeding entry for white-box node tests; production writes go through CommitScan and the named operations.
-func PaneBookWithRows(agents map[string]host.Agent, onList map[string]bool) PaneBook {
-	return PaneBook{agents: agents, onList: onList}
+	return PaneBook{now: s}
 }
 
 // SetLastPanesForTest replaces the last-pane table directly for white-box tests.
-func (b *PaneBook) SetLastPanesForTest(panes map[string]string) { b.lastPanes = panes }
+func (b *PaneBook) SetLastPanesForTest(panes map[string]string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.edit().lastPanes = panes
+}
 
 // RegisterAliasForTest sets a fallback alias directly for white-box tests, without scan cleanup.
 func (b *PaneBook) RegisterAliasForTest(old, id, pane string) {
-	if b.aliases == nil {
-		b.aliases = map[string]Alias{}
-	}
-	b.aliases[old] = NewAlias(id, pane)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.edit()
+	s.aliases = with(s.aliases, old, NewAlias(id, pane))
 }

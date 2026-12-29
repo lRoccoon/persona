@@ -28,15 +28,12 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// errInboxItemDone is "Send" on a message card whose inbox item was filed since (sendFromCard): nothing is sent.
-var errInboxItemDone = i18n.ErrEnglish("inbox-errors.item_done")
+// record.ErrItemDone is "Send" on a message card whose inbox item was filed since (sendFromCard): nothing is sent.
 
 // errInboxNotPersisted is the ledger's same sentinel: the item moved in memory but its row could not be written;
 // the in-memory move was rolled back, so the request can be retried. It aliases the ledger error so errors.Is
 // succeeds across the root and the ledger.
 var errInboxNotPersisted = ledger.ErrNotPersisted
-
-var errCannotReply = i18n.ErrEnglish("inbox-errors.cannot_reply")
 
 func (s *Service) inboxRoutes() {
 	s.inboxMuteRoutes()
@@ -162,9 +159,9 @@ func (s *Service) inboxRoutes() {
 			inboxcontext.WriteDraftSuccess(w, text, ver)
 			return
 		}
-		inboxcontext.WriteDraftQuickError(w, err, errors.Is(err, ledger.ErrNoItem), errors.Is(err, errReplyPolicyDenied),
-			errors.Is(err, errSuggestionStale) || errors.Is(err, errInboxItemDone), modelUnconfigured(err),
-			errors.Is(err, errDraftWithheld) || errors.Is(err, errDraftUngrounded), errors.Is(err, errReplyPolicyBlocked), i18n.Err("assistant-inbox.draft_no_model"))
+		inboxcontext.WriteDraftQuickError(w, err, errors.Is(err, ledger.ErrNoItem), errors.Is(err, record.ErrReplyPolicyDenied),
+			errors.Is(err, record.ErrSuggestionStale) || errors.Is(err, record.ErrItemDone), modelUnconfigured(err),
+			errors.Is(err, errDraftWithheld) || errors.Is(err, errDraftUngrounded), errors.Is(err, record.ErrReplyPolicyBlocked), i18n.Err("assistant-inbox.draft_no_model"))
 	})
 	s.handle("POST /api/v1/inbox/{id}/reply", func(w http.ResponseWriter, r *http.Request) {
 		if !inboxItemUp(s, w, r) {
@@ -208,7 +205,7 @@ func (s *Service) inboxRoutes() {
 			}
 		}
 		ctx, ok := inboxcontext.BindReplyGuard(r.Context(), w, r, in.Suggestion, inboxcontext.NewReplyRefusals(ledger.ErrNoItem,
-			errInboxItemDone, errSuggestionStale, errReplyTargetChanged, errMailReplyTargetChanged, errCannotReply))
+			record.ErrItemDone, record.ErrSuggestionStale, record.ErrReplyTargetChanged, record.ErrMailReplyTargetChanged, record.ErrCannotReply))
 		if !ok {
 			return
 		}
@@ -237,13 +234,13 @@ func (s *Service) inboxRoutes() {
 		} else {
 			it, err = send()
 		}
-		if inboxcontext.WriteReplyCodedError(w, errors.Is(err, errInboxInvalidSender),
-			errors.Is(err, errInboxSenderChanged), errors.Is(err, errMailReplyTargetChanged),
-			errors.Is(err, errDraftDismissed), errors.Is(err, errInboxItemDone)) || inboxcontext.ReplyGuardFrom(ctx).WriteStale(w, err) {
+		if inboxcontext.WriteReplyCodedError(w, errors.Is(err, record.ErrInvalidSender),
+			errors.Is(err, errInboxSenderChanged), errors.Is(err, record.ErrMailReplyTargetChanged),
+			errors.Is(err, errDraftDismissed), errors.Is(err, record.ErrItemDone)) || inboxcontext.ReplyGuardFrom(ctx).WriteStale(w, err) {
 			return
 		}
 		switch {
-		case errors.Is(err, errReplyTargetChanged):
+		case errors.Is(err, record.ErrReplyTargetChanged):
 			s.writeInboxSendError(w, r, "reply", r.PathValue("id"), err, it)
 		case err != nil && !errors.Is(err, ledger.ErrNoItem) && !errors.Is(err, errAnswerOnly) && s.writeInboxSendError(w, r, "reply", r.PathValue("id"), err):
 			// in doubt (delivered unknown), or why nothing was sent (#9125)
@@ -374,8 +371,6 @@ func (s *Service) projectInboxItems(w http.ResponseWriter, r *http.Request, item
 	return true
 }
 
-var errMailReplyTargetChanged = i18n.ErrEnglish("inbox-errors.mail_target_changed")
-
 func mailTarget(it InboxItem) *inboxMailTarget { return record.MailTargetOf(it.Mail) }
 
 // replyInboxChecked is the direct /reply route with the mail the app saw (expected_uid / expected_version), if it gave
@@ -407,24 +402,12 @@ func (s *Service) replyInboxCheckedDoModeRole(ctx context.Context, id, text, cli
 	if uid == nil && version == nil {
 		return s.replyInboxDoModeDirect(ctx, id, text, clientID, fromCard, file, followDirect, 0, changes...)
 	}
-	// Collection and checked sends must not change the target between validation and sending.
-	b := &s.inbox
-	b.HoldRounds()
-	defer b.ReleaseRounds()
-	b.Hold()
-	it := b.Held().Items()[id]
-	var target *inboxMailTarget
-	if it != nil {
-		target = record.MailTargetOf(it.Mail)
-	}
-	b.Release()
-	if it == nil {
-		return InboxItem{}, ledger.ErrNoItem
-	}
-	if target == nil || uid != nil && *uid != target.UID || version != nil && *version != target.Version {
-		return InboxItem{}, errMailReplyTargetChanged
-	}
-	return s.replyInboxDoModeDirect(ctx, id, text, clientID, fromCard, file, followDirect, 0, changes...)
+	var out InboxItem
+	err := s.inbox.SendToExact(id, uid, version, func() (err error) {
+		out, err = s.replyInboxDoModeDirect(ctx, id, text, clientID, fromCard, file, followDirect, 0, changes...)
+		return err
+	})
+	return out, err
 }
 
 // inboxList is every open item and the newest of the recently done ones (inbox_list_done.go), newest first;
@@ -540,7 +523,7 @@ func (s *Service) writeInboxSince(w http.ResponseWriter, r *http.Request, shape 
 var inboxSendFailures = inboxsend.Failures
 
 // inboxSendSentinels maps the root refusal errors to the shared classifier.
-var inboxSendSentinels = inboxsend.NewSentinels(errCannotReply, errReplyTargetChanged, outboundvoice.ErrApprovedTextMismatch)
+var inboxSendSentinels = inboxsend.NewSentinels(record.ErrCannotReply, record.ErrReplyTargetChanged, outboundvoice.ErrApprovedTextMismatch)
 
 // writeInboxSendError writes err, the failure of a reply's send for item id (what: "reply", "suggestion"), when it
 // is one this code words: in doubt (delivered unknown, never retryable), or a coded reason nothing went out. The

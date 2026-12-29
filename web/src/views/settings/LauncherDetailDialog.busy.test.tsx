@@ -12,7 +12,7 @@ import { initI18n, t } from "../../i18n";
 import type { ProviderView } from "../../lib/providers";
 import { resetReadiness } from "../../lib/readiness";
 import { getState } from "../../lib/store";
-import { LauncherDetailDialog } from "./ModelProviders";
+import { LauncherDetailDialog, Models } from "./ModelProviders";
 
 vi.mock("./ClaudeAPIWarning", () => ({
   useClaudeAPIWarning: () => ({ warning: "", ready: true, loaded: true }),
@@ -163,5 +163,82 @@ describe("LauncherDetailDialog hide/delete and restore", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(button(t("settings.hide_in_persona"))?.disabled).toBe(false);
+  });
+});
+
+describe("LauncherDetailDialog 404 fallback (#48913)", () => {
+  afterEach(() => {
+    history.replaceState(null, "", "/");
+  });
+
+  it("shows a friendly not-found guide with Add provider instead of raw HTTP 404 for ?launcher=claude", async () => {
+    history.replaceState(null, "", "/settings?tab=models&launcher=claude");
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const path = String(input).replace(/^.*\/api\/v1/, "").split("?")[0]!;
+      if (path === "/launchers/claude") return Promise.resolve(json({ error: "no such launcher" }, 404));
+      return Promise.resolve(json({}));
+    }));
+    const onClose = vi.fn();
+    const onAddProvider = vi.fn();
+    act(() => root.render(
+      <LauncherDetailDialog name="claude" onClose={onClose} onChanged={() => {}} onEdit={() => {}} onAddProvider={onAddProvider} />,
+    ));
+    await flush();
+
+    const note = document.body.querySelector('[data-testid="launcher-not-found"]');
+    expect(note?.textContent).toBe(t("settings.launcher_claude_not_found"));
+    expect(document.body.textContent).not.toContain("no such launcher");
+    expect(document.body.textContent).not.toContain("HTTP 404");
+    expect(location.search).not.toContain("launcher=");
+
+    const addBtn = button(t("settings.add_provider"))!;
+    expect(addBtn).toBeDefined();
+    await act(async () => addBtn.click());
+    expect(onAddProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a friendly not-found guide naming a missing custom launcher and lets Models switch into Add Provider", async () => {
+    history.replaceState(null, "", "/settings?tab=models&launcher=old-relay");
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const path = String(input).replace(/^.*\/api\/v1/, "").split("?")[0]!;
+      if (path === "/launchers") return Promise.resolve(json({ launchers: [], sync: [] }));
+      if (path === "/launchers/old-relay") return Promise.resolve(json({ error: "no such launcher" }, 404));
+      if (path === "/launchers/presets") return Promise.resolve(json({ presets: [] }));
+      return Promise.resolve(json({}));
+    }));
+
+    act(() => root.render(<Models />));
+    await flush();
+
+    const note = document.body.querySelector('[data-testid="launcher-not-found"]');
+    expect(note?.textContent).toBe(t("settings.launcher_not_found", { name: "old-relay" }));
+    expect(document.body.textContent).not.toContain("no such launcher");
+    expect(location.search).not.toContain("launcher=");
+
+    // Clicking Add provider inside the 404 fallback dialog closes the detail dialog and opens ProviderWizard.
+    const dialogAddBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((b) => b.textContent?.trim() === t("settings.add_provider"))!;
+    expect(dialogAddBtn).toBeDefined();
+    await act(async () => dialogAddBtn.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+
+    expect(document.body.querySelector('[data-testid="launcher-not-found"]')).toBeNull();
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("keeps showing real error text for non-404 server errors", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const path = String(input).replace(/^.*\/api\/v1/, "").split("?")[0]!;
+      if (path === "/launchers/team-relay") return Promise.resolve(json({ error: "upstream boom" }, 500));
+      return Promise.resolve(json({}));
+    }));
+    act(() => root.render(
+      <LauncherDetailDialog name="team-relay" onClose={() => {}} onChanged={() => {}} onEdit={() => {}} onAddProvider={() => {}} />,
+    ));
+    await flush();
+
+    expect(document.body.querySelector('[data-testid="launcher-not-found"]')).toBeNull();
+    expect(document.body.textContent).toContain("HTTP 500");
   });
 });

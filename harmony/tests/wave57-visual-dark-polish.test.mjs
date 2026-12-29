@@ -23,7 +23,7 @@ test('Index.ets applies dark-mode ink tint on header menu symbols and reserves f
   assert.match(indexSrc, /SymbolGlyph\(\)\.attributeModifier\(item\.symbolIcon\)\.fontSize\(Tokens\.symbolFont\)\.fontColor\(\[Colors\.ink\]\)/);
   assert.match(indexSrc, /adminMenus\([\s\S]*?new SymbolGlyphModifier\(\$r\('sys\.symbol\.arrow_clockwise'\)\)\.fontColor\(\[Colors\.ink\]\)/);
   assert.match(indexSrc, /extensionMenus\([\s\S]*?new SymbolGlyphModifier\(\$r\('sys\.symbol\.arrow_clockwise'\)\)\.fontColor\(\[Colors\.ink\]\)/);
-  assert.match(readRepoFile('harmony/entry/src/main/ets/models/ShellPhoneNavigation.ets'), /const pinnedReserve = pinnedCount \* \(shortcutSize \+ shortcutGap\);[\s\S]*?this\.compactBarHorizontalPadding\(\) \* 2 \+ symmetricHalf \* 2 \+ 8 \+ gap \* 2;/);
+  assert.match(readRepoFile('harmony/entry/src/main/ets/models/ShellPhoneNavigation.ets'), /const pinnedReserve = moreReserve \+ extraPinned \* \(shortcutSize \+ shortcutGap\);[\s\S]*?this\.compactBarHorizontalPadding\(\) \* 2 \+ symmetricHalf \* 2 \+ 8 \+ gap \* 2;/);
 });
 
 test('the decision pager chevron uses the legible disabled color in Dark Mode', () => {

@@ -80,6 +80,7 @@ internal fun SpatialPermissionControls(
     isPrimaryCard: Boolean,
     ackResetGeneration: Int = 0,
     outwardPreviewExpanded: Boolean = false,
+    outwardPreviewOverflows: Boolean = false,
     onResolve: (AnswerAction, AnswerDraft) -> Unit,
 ) {
     val palette = LocalSpatialPalette.current
@@ -116,9 +117,10 @@ internal fun SpatialPermissionControls(
     )
     val senderState = OutboundSenderState.resolve(interaction.senderOptions, interaction.defaultSender, selectedSender)
     val canAllow = AnswerBuilder.build(interaction, AnswerAction.Allow, draft).allowed &&
-        spatialOutboundAllowGate(interaction, outwardPreviewExpanded)
+        spatialOutboundAllowGate(interaction, outwardPreviewExpanded, outwardPreviewOverflows)
     val canAlways = interaction.offersAlways && !textEdited &&
-        AnswerBuilder.build(interaction, AnswerAction.Always, draft).allowed
+        AnswerBuilder.build(interaction, AnswerAction.Always, draft).allowed &&
+        spatialOutboundAllowGate(interaction, outwardPreviewExpanded, outwardPreviewOverflows)
     val canDeny = AnswerBuilder.build(interaction, AnswerAction.Deny, draft).allowed
 
     Column(verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
@@ -145,13 +147,17 @@ internal fun SpatialPermissionControls(
             val original = interaction.editableText.orEmpty()
             val currentText = editedText ?: original
             if (!editOpen && editedText == null) {
-                // The full body is readable before editing; "Edit text" only unlocks the field (U1-V1).
-                Text(
-                    text = original,
-                    style = spatialBodyStyle(),
-                    color = PicoTheme.colorScheme.labelPrimary,
-                    modifier = Modifier.fillMaxWidth().testTag("spacepro-permission-editable-body"),
-                )
+                // The full body is readable before editing; "Edit text" only unlocks the field (U1-V1). When the
+                // card also carries `message_preview`, SpatialOutboundPreview already renders this body once, so
+                // only the control is repeated here.
+                if (interaction.messagePreview == null) {
+                    Text(
+                        text = original,
+                        style = spatialBodyStyle(),
+                        color = PicoTheme.colorScheme.labelPrimary,
+                        modifier = Modifier.fillMaxWidth().testTag("spacepro-permission-editable-body"),
+                    )
+                }
                 Button(
                     onClick = { editOpen = true },
                     size = ButtonDefaults.Regular,
@@ -294,12 +300,18 @@ internal fun SpatialPermissionControls(
     }
 }
 
-/** Outward full-preview gate for SpacePro: canonical body required, folded previews need explicit expand. */
-internal fun spatialOutboundAllowGate(interaction: Interaction, previewExpanded: Boolean): Boolean {
+/** Outward full-preview gate for SpacePro: canonical body required; folded or visually overflowing previews need explicit expand. */
+internal fun spatialOutboundAllowGate(
+    interaction: Interaction,
+    previewExpanded: Boolean,
+    previewOverflows: Boolean = false,
+): Boolean {
     if (!interaction.requiresFullPreviewReview) return true
     if (!interaction.hasCanonicalOutboundBody) return false
     if (interaction.messagePreview == null) return true
-    return !interaction.outboundPreviewSummary().isBodyFolded(previewExpanded)
+    val summary = interaction.outboundPreviewSummary()
+    val bodyFolded = summary.bodyLines > OutboundPreviewFoldLines || previewOverflows
+    return !bodyFolded || previewExpanded
 }
 
 @Composable
@@ -308,10 +320,14 @@ internal fun SpatialOutboundPreview(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     modifier: Modifier = Modifier,
+    onVisualOverflowChange: (Boolean) -> Unit = {},
 ) {
     val palette = LocalSpatialPalette.current
-    if (preview.targetText == null && preview.body.isNullOrBlank() && preview.mentions.isEmpty() &&
-        preview.attachments.isEmpty() && preview.replyPreview == null && !preview.truncated) return
+    if (preview.targetText == null && preview.subject.isNullOrBlank() && preview.body.isNullOrBlank() &&
+        preview.mentions.isEmpty() && preview.attachments.isEmpty() && preview.replyPreview == null &&
+        !preview.truncated) return
+    val body = preview.body.orEmpty()
+    var hasVisualOverflow by remember(preview) { mutableStateOf(false) }
     Column(
         modifier.fillMaxWidth().testTag("spacepro-outbound-preview"),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
@@ -323,6 +339,15 @@ internal fun SpatialOutboundPreview(
             ) {
                 Text(stringResource(R.string.spacepro_preview_to), style = spatialMetaStyle(), color = PicoTheme.colorScheme.labelSecondary)
                 Text(target, style = spatialBodyStyle(), color = PicoTheme.colorScheme.labelPrimary)
+            }
+        }
+        preview.subject?.takeIf(String::isNotBlank)?.let { subject ->
+            Row(
+                modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag("spacepro-outbound-subject"),
+                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
+            ) {
+                Text(stringResource(R.string.spacepro_preview_subject), style = spatialMetaStyle(), color = PicoTheme.colorScheme.labelSecondary)
+                Text(subject, style = spatialBodyStyle(), color = PicoTheme.colorScheme.labelPrimary)
             }
         }
         if (preview.mentions.isNotEmpty()) {
@@ -361,7 +386,6 @@ internal fun SpatialOutboundPreview(
                 Text(reply, style = spatialBodyStyle(), color = PicoTheme.colorScheme.labelPrimary)
             }
         }
-        val body = preview.body.orEmpty()
         if (body.isNotBlank()) {
             Column(verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
                 Text(stringResource(R.string.spacepro_preview_body), style = spatialMetaStyle(), color = PicoTheme.colorScheme.labelSecondary)
@@ -371,9 +395,15 @@ internal fun SpatialOutboundPreview(
                     color = PicoTheme.colorScheme.labelPrimary,
                     maxLines = if (expanded) Int.MAX_VALUE else OutboundPreviewFoldLines,
                     overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result ->
+                        if (!expanded) {
+                            hasVisualOverflow = result.hasVisualOverflow
+                            onVisualOverflowChange(result.hasVisualOverflow)
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().testTag("spacepro-outbound-body"),
                 )
-                if (preview.bodyLines > OutboundPreviewFoldLines || expanded) {
+                if (preview.bodyLines > OutboundPreviewFoldLines || hasVisualOverflow || expanded) {
                     Button(
                         onClick = onToggleExpanded,
                         size = ButtonDefaults.Regular,

@@ -16,7 +16,7 @@ import (
 // replyPolicyDenied accepts either schema's typed refusal as well as the send path's sentinel error.
 // A generic suggestion rejection does not match: the refusal must still be specifically attributable to reply policy.
 func replyPolicyDenied(err error) bool {
-	if errors.Is(err, errReplyPolicyDenied) || errors.Is(err, errReplyPolicyBlocked) {
+	if errors.Is(err, record.ErrReplyPolicyDenied) || errors.Is(err, record.ErrReplyPolicyBlocked) {
 		return true
 	}
 	var refusal errSuggestion
@@ -143,7 +143,7 @@ func replyPolicyTestSetPolicyRevision(v any, value string) {
 	if value != "" {
 		cfg := replyPolicyTestConfig()
 		cfg.Revision = strings.Split(value, "@")[0]
-		value = compileReplyPolicy(cfg).revision
+		value = record.CompileReplyPolicy(cfg).Revision()
 	}
 	replyPolicyTestEnsureSnapshot(v).PolicyRevision = value
 }
@@ -162,12 +162,13 @@ func replyPolicyTestSetReviewed(v any, value bool) {
 // replyPolicyTestClassifierSystem renders the configured prompt exactly as the production classifier does. Keeping
 // language, owner, category names and rules here avoids turning an upstream renderer improvement into a false red.
 func replyPolicyTestClassifierSystem(h *inboxHub, cfg any) string {
-	policy := compileReplyPolicy(cfg)
+	policy := record.CompileReplyPolicy(cfg)
+	categories, rules := policy.Offered()
 	hello := h.Service.hello(context.Background())
 	return prompts.RenderJSONOnly(prompts.RenderInboxReplyPolicy(prompts.InboxReplyPolicy{
 		Language:   answerLanguage(hello.Locale),
 		Owner:      inboxPromptOwner(hello),
-		Categories: policy.names,
-		Rules:      policy.rules,
+		Categories: categories,
+		Rules:      rules,
 	}))
 }

@@ -93,7 +93,7 @@ func (b *Book) stageParent(id string, p *record.InboxParent) (*ParentWrite, reco
 // rollbackParentLocked restores the previous parent after a failed write, unless something moved the item since. The
 // caller holds mu.
 func (b *Book) rollbackParentLocked(w *ParentWrite) {
-	if b.SameMark(w.it, w.gen) && w.it.Parent == w.next {
+	if b.sameMark(w.it, w.gen) && w.it.Parent == w.next {
 		w.it.Parent = w.prev
 	}
 }

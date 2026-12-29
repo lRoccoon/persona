@@ -364,6 +364,9 @@ func (e *Engine) putBackGroup(t *Topic, u topicUndo, index int) ([]TopicOpResult
 	if err := os.RemoveAll(e.Store.path(KindTopic, t.Slug)); err != nil {
 		return nil, err
 	}
+	if err := e.Store.publishPrivateSummary(KindTopic, t.Slug); err != nil {
+		return nil, err
+	}
 	e.unindex(KindTopic, []string{t.Slug})
 	e.Store.SearchIndexPurge() // what is taken away leaves the search index at its next update (as forgetting does)
 	e.Store.bumpCountsVersion()

@@ -74,7 +74,7 @@ func TestManualCodexPaneOwnsItsFirstConversation(t *testing.T) {
 	writeWaitRollout(t, home, cwd, next, time.Now(), "First words in this tab")
 	snapshotOf(next, true)
 	listSessions(t, n)
-	if w := n.codexWaitByID(waiting.SessionID); w != nil {
+	if w := n.panes.View().WaitByID(waiting.SessionID); w != nil {
 		n.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{w}, true)
 	}
 	foundOld, foundNew := false, false
@@ -129,14 +129,14 @@ func TestManualCodexPaneNeedsAnUnambiguousThread(t *testing.T) {
 	if row, ok := n.agent(reported); !ok || row.PaneID != "w1:p4" {
 		t.Fatal("the ambiguous title overruled a thread id the host explicitly reported")
 	}
-	if !n.claimCodexThread("w1:p9", first) {
+	if !n.panes.Claim("w1:p9", first) {
 		t.Fatal("could not reserve a thread for a concurrent app start")
 	}
 	if n.attachCodexWait(context.Background(), a, first, "same thread") || n.attachCodexWait(context.Background(), b, reported, "runs in w1:p4") {
 		t.Fatal("a manual pane took another start's in-flight claim, or a thread that runs in another pane")
 	}
-	n.unclaimCodexThread(first)
-	n.panes.Bind(n.paneGrantsLocked(), "w1:p77", first) // a previous app start is remembered for restore, but its tab is closed
+	n.panes.Unclaim(first)
+	n.panes.Bind(n.paneGrants(), "w1:p77", first) // a previous app start is remembered for restore, but its tab is closed
 	// Both panes can hear the same thread before a refresh has published its owner.
 	var group sync.WaitGroup
 	var attached [2]bool
@@ -148,7 +148,7 @@ func TestManualCodexPaneNeedsAnUnambiguousThread(t *testing.T) {
 		t.Fatalf("expected one pane to have acquired the thread: %v", attached)
 	}
 	for i, w := range []*panes.Wait{a, b} {
-		if attached[i] != (n.codexAttachedThread(w.ID()) == first) || (!attached[i] && n.codexWaitByID(w.ID()) != w) {
+		if attached[i] != (n.panes.View().Attached(w.ID()) == first) || (!attached[i] && n.panes.View().WaitByID(w.ID()) != w) {
 			t.Fatalf("wrong waiting identity after the claims: %s", w.ID())
 		}
 	}
@@ -165,7 +165,7 @@ func TestManualCodexPanesKeepTheirIdentityAcrossRefreshAndRestart(t *testing.T) 
 	n.peer = rpc.New("node", io.Discard)
 	n.state.beginLoad()
 	n.setAgents(agents)
-	if n.panes.AgentCount() != 0 || len(n.state.Sessions) != 0 {
+	if n.panes.View().AgentCount() != 0 || len(n.state.Sessions) != 0 {
 		t.Fatal("observed a new binding before the manager returned this computer's saved bindings")
 	}
 	n.state.endLoad()
@@ -225,25 +225,25 @@ func TestManualCodexPanesKeepTheirIdentityAcrossRefreshAndRestart(t *testing.T) 
 		return []codexProcess{{pid: pid, home: codeHome, pane: firstPane}}, true
 	}
 	restarted.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{againB, againA}, true)
-	if restarted.codexAttachedThread(a.ID()) != threadA || restarted.codexWaitByID(b.ID()) != againB {
+	if restarted.panes.View().Attached(a.ID()) != threadA || restarted.panes.View().WaitByID(b.ID()) != againB {
 		t.Fatal("the directory shared by two live Codex panes determined their ownership")
 	}
 	// The other pane's stale report cannot claim the thread even when its TUI no longer keeps the file open.
 	restarted.codices.checked = func() ([]codexProcess, bool) { return nil, true }
 	publish(threadA, threadA, true)
 	restarted.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{againB}, true)
-	if restarted.codexWaitByID(b.ID()) != againB {
+	if restarted.panes.View().WaitByID(b.ID()) != againB {
 		t.Fatal("two panes attached the same thread")
 	}
 	writeWaitRollout(t, home, cwd, threadB, time.Now(), "B's work")
 	publish(threadA, threadB, true)
 	restarted.lookForCodexThreadsOnce(context.Background(), []*panes.Wait{againB}, true)
-	if restarted.codexAttachedThread(a.ID()) != threadA || restarted.codexAttachedThread(b.ID()) != threadB {
+	if restarted.panes.View().Attached(a.ID()) != threadA || restarted.panes.View().Attached(b.ID()) != threadB {
 		t.Fatal("the original rows did not resolve to their own threads")
 	}
 	publish(threadA, "", false)
 	publish(threadA, "", true)
-	if fresh := restarted.codexWaitOf(secondPane); fresh == nil || fresh.ID() == b.ID() || restarted.codexAttachedThread(b.ID()) != threadB {
+	if fresh := restarted.codexWaitOf(secondPane); fresh == nil || fresh.ID() == b.ID() || restarted.panes.View().Attached(b.ID()) != threadB {
 		t.Fatal("a new Codex in the reopened tab inherited the previous thread or its alias")
 	}
 }

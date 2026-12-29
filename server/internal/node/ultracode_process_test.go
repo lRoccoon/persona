@@ -24,7 +24,7 @@ func ultracodeProcessNode(t *testing.T) (*Node, string) {
 		t.Fatal(err)
 	}
 	n.paths[ultraProcessTestID] = path
-	seedLiveAgentLocked(n, ultraProcessTestID, host.Agent{Agent: "claude", PaneID: "test-pane"})
+	seedLiveAgent(n, ultraProcessTestID, host.Agent{Agent: "claude", PaneID: "test-pane"})
 	return n, path
 }
 

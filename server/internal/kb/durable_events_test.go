@@ -170,3 +170,147 @@ func verifySourceRef(s *Store, ref kbwire.DurableSourceRef) (kbwire.SourceAvaila
 	_, _, status, err := s.ReadSourceRef(ref)
 	return status, err
 }
+
+func TestChatEpochAfterLegacyArchiveRewrite(t *testing.T) {
+	s, err := NewStoreWithEvents(t.TempDir(), func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: s}
+	src, sc := named("example"), SourceChat{ID: "thread", Kind: "group"}
+	id := ChatID(src.Name(), sc.ID)
+	ingest := func(mid string, days int) {
+		t.Helper()
+		if n, err := e.Ingest(t.Context(), src, sc, []SourceMessage{{ID: mid, Text: mid, At: time.Now().AddDate(0, 0, -days)}}); err != nil || n != 1 {
+			t.Fatalf("ingest %d %v", n, err)
+		}
+	}
+	ingest("one", 3)
+	first := mustChat(t, e, id)
+	// Before archive events, saveArchived and compression used PutChat.
+	// Reproduce the old typed projection and whole-file replacement.
+	rewrite := func() {
+		fields := entityMap(mustChat(t, e, id))
+		delete(fields, "source_epoch")
+		delete(fields, "source_revision")
+		if err := writeJSON(s.entityPath(KindChat, id), fields); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rewrite()
+	ingest("two", 2)
+	if got := mustChat(t, e, id); got.SourceEpoch != first.SourceEpoch || got.SourceRevision == first.SourceRevision {
+		t.Fatal("legacy snapshot rotated a live chat")
+	}
+	rewrite()
+	// A changed day (for example after rezoning) no longer proves continuity.
+	day := readSourceEvents(t, s)[1].SourceRefs[0].Day
+	if err := archiveWrite(s.path(KindChat, id, "messages", day+".md"), []byte("changed\n")); err != nil {
+		t.Fatal(err)
+	}
+	ingest("three", 1)
+	refs := readSourceEvents(t, s)[2].SourceRefs
+	if len(refs) != 3 || refs[0].SourceEpoch == first.SourceEpoch {
+		t.Fatalf("replacement refs: %+v", refs)
+	}
+	for _, ref := range refs {
+		if status, err := verifySourceRef(s, ref); status != kbwire.SourceAvailable || err != nil {
+			t.Fatal(status, err)
+		}
+	}
+}
+
+func TestChatFirstEnrollmentDoesNotBackfillHistory(t *testing.T) {
+	enabled := false
+	s, err := NewStoreWithEvents(t.TempDir(), func() bool { return enabled })
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: s}
+	src, sc := named("example"), SourceChat{ID: "thread", Kind: "group"}
+	now := time.Now()
+	for i, mid := range []string{"old", "new"} {
+		enabled = i == 1
+		if n, err := e.Ingest(t.Context(), src, sc, []SourceMessage{{ID: mid, Text: mid, At: now.AddDate(0, 0, i-2)}}); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	events := readSourceEvents(t, s)
+	if len(events) != 1 || len(events[0].SourceRefs) != 1 || events[0].SourceRefs[0].EpochStart {
+		t.Fatalf("unexpected historical replay: %+v", events)
+	}
+}
+
+func TestChatReceiptKeepsArchiveOffset(t *testing.T) {
+	s, err := NewStoreWithEvents(t.TempDir(), func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone, err := time.LoadLocation("Asia/Kathmandu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Rezone(zone); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: s}
+	if n, err := e.Ingest(t.Context(), named("example"), SourceChat{ID: "thread", Kind: "group"}, []SourceMessage{{ID: "one", Text: "sample", At: time.Now()}}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	events, err := s.SourceEventReceipts(0, 1)
+	if err != nil || len(events) != 1 {
+		t.Fatal(events, err)
+	}
+	for _, ref := range events[0].SourceRefs {
+		if _, offset := ref.ObservedAt.Zone(); offset != 20700 {
+			t.Fatal(ref.ObservedAt)
+		}
+	}
+}
+
+func TestMemoryDocumentAndSummaryReceiptOffsets(t *testing.T) {
+	s, err := NewStoreWithEvents(t.TempDir(), func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	zone, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Rezone(zone); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Store: s}
+	doc, err := e.PutUserDoc(kbwire.DocWrite{ID: "remember-test-pref", Title: "Preference", Summary: "Brief", Body: "Prefer brief replies.", Tags: RememberTags}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.PublishRemember(string(doc.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.PutChat(&Chat{ID: "example", Source: "example", Name: "Example"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.PutSummary(KindChat, "example", "Example summary"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.publishSummary(KindChat, "example", "Example summary"); err != nil {
+		t.Fatal(err)
+	}
+	events := readSourceEvents(t, s)
+	if len(events) != 2 {
+		t.Fatal(len(events))
+	}
+	for _, event := range events {
+		ref := event.SourceRefs[0]
+		if _, offset := ref.ObservedAt.Zone(); offset != 8*3600 {
+			t.Fatal(ref.ObservedAt)
+		}
+		if ref.Kind == kbwire.SourceSummary {
+			m, status, err := s.ReadSummaryRef(ref)
+			if err != nil || status != kbwire.SourceAvailable || m.Ref.ObservedAt.Format(time.RFC3339Nano) != ref.ObservedAt.Format(time.RFC3339Nano) {
+				t.Fatal(status, err, m.Ref.ObservedAt)
+			}
+		}
+	}
+}

@@ -58,7 +58,7 @@ func TestLiveWorktree(t *testing.T) {
 	}
 	wsID := base.Workspace.ID
 	home, _ := os.UserHomeDir()
-	n := &Node{hosts: herdrHosts(client), panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), home: home, state: newState()}
+	n := &Node{hosts: herdrHosts(client), panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), home: home, state: newState()}
 	if err := n.refreshHosts(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestLiveHerdrWorkspaceActions(t *testing.T) {
 	}
 	childID = child.Workspace.ID
 	home, _ := os.UserHomeDir()
-	n := &Node{hosts: herdrHosts(client), panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil), home: home, state: newState()}
+	n := &Node{hosts: herdrHosts(client), panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil), home: home, state: newState()}
 	w := worktreeFixture{n: n}
 	token := herdrDeletionPreview(t, w, childID, false)
 	res, err := request(t, n, "worktree.delete", map[string]any{"kind": "herdr", "workspace_id": childID, "preview_token": token})

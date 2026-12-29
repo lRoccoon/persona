@@ -130,12 +130,8 @@ func (n *Node) useBotmux(on, fallback bool) {
 	// Its sessions go now, not when the hosts next answer: a refresh nobody answers (herdr not running) keeps the
 	// agents as they were. A refresh still asking botmux drops its answer (refreshHosts), so they do not come back.
 	resolved := n.resolveCodexRows(nil)
-	n.mu.Lock()
-	n.hostBook.RemoveBotmux()
+	n.panes.RemoveBotmux(n.sweepingGrants(resolved))
 	n.outsideListGen.Add(1)
-	n.panes.RemoveKindAgents([]string{host.Botmux})
-	n.revokeExitedReadonlyReportsLocked(resolved)
-	n.mu.Unlock()
 }
 
 // botmuxPending: botmux is installed and the hub has not said yet whether its sessions are listed. No list goes to
@@ -289,13 +285,12 @@ func (n *Node) botmuxCodexHomes() []string {
 
 // botmuxSessionID identifies a BotMux transcript and reports whether its session can be refreshed.
 func (n *Node) botmuxSessionID(sessionID string) (id string, live bool) {
-	n.mu.Lock()
-	agent, listed := n.panes.AgentOK(sessionID)
+	v := n.panes.View()
+	agent, listed := v.AgentOK(sessionID)
 	pane := agent.PaneID
 	if !listed {
-		pane = n.panes.LastPane(sessionID)
+		pane = v.LastPane(sessionID)
 	}
-	n.mu.Unlock()
 	if ref := host.ParsePane(pane); ref.Kind == host.Botmux {
 		return ref.ID, listed && agent.AgentStatus != proto.StatusOffline
 	}

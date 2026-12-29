@@ -86,7 +86,7 @@ func TestCodexStartWindowsLive(t *testing.T) {
 	if err := os.MkdirAll(cwd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	n := &Node{dir: root, home: home, bin: bin, panes: panes.PaneBookWithRows(map[string]host.Agent{}, nil),
+	n := &Node{dir: root, home: home, bin: bin, panes: panes.SeededForTest(nil, map[string]host.Agent{}, nil),
 		paths: map[string]string{}, state: newState()}
 
 	prompt := codexLivePrompt()

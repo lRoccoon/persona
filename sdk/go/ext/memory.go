@@ -102,6 +102,10 @@ type MemoryRetainScope struct {
 }
 
 type MemoryRetainParams struct {
+	// Epoch identifies a source incarnation. Only complete snapshots declare
+	// the segments that must be verified before retiring an earlier incarnation.
+	Epoch           string                `json:"epoch,omitempty"`
+	EpochSegments   []string              `json:"epoch_segments,omitempty"`
 	Space           string                `json:"space,omitempty"`
 	Project         string                `json:"project,omitempty"`
 	Topic           string                `json:"topic,omitempty"`

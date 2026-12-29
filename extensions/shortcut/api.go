@@ -60,12 +60,25 @@ func validOwnerID(ownerID string) bool {
 	return true
 }
 
-func (c *client) do(ctx context.Context, method, path string, query url.Values, in, out any) error {
-	if c.token == "" {
+func (c *client) configError() error {
+	if c == nil || c.token == "" {
 		return errors.New("Shortcut API token is not configured")
 	}
 	if !validToken(c.token) {
 		return errToken
+	}
+	return nil
+}
+
+func (c *client) do(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	if err := c.configError(); err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return sanitizeTransportError(ctx, err, c.token)
 	}
 	var body io.Reader
 	if in != nil {
@@ -77,7 +90,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return err
+		return errUnavailable
 	}
 	req.Header.Set("Shortcut-Token", c.token)
 	req.Header.Set("Accept", "application/json")
@@ -89,12 +102,12 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errUnavailable, err)
+		return sanitizeTransportError(ctx, err, c.token)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil {
-		return fmt.Errorf("%w: %w", errUnavailable, err)
+		return sanitizeTransportError(ctx, err, c.token)
 	}
 	if len(data) > 4<<20 {
 		return errors.New("Shortcut returned an oversized response")
@@ -146,6 +159,18 @@ func validNext(value string) error {
 // nextToken reads the page token out of the `next` value of a search response. The API describes that value as the URL
 // path and query string of the next page, so the token is its `next` parameter. Only the token is sent back, with the
 // extension's own query.
+func validNextToken(token string) error {
+	if token == "" || strings.TrimSpace(token) != token || !utf8.ValidString(token) {
+		return errors.New("invalid Shortcut next-page link")
+	}
+	for _, r := range token {
+		if unicode.IsControl(r) || isBiDiControl(r) {
+			return errors.New("invalid Shortcut next-page link")
+		}
+	}
+	return nil
+}
+
 func nextToken(value string) (string, error) {
 	if len(value) > 2048 || !utf8.ValidString(value) {
 		return "", errors.New("invalid Shortcut next-page link")
@@ -168,13 +193,8 @@ func nextToken(value string) (string, error) {
 		return "", errors.New("invalid Shortcut next-page link")
 	}
 	token := vals[0]
-	if token == "" || strings.TrimSpace(token) != token {
-		return "", errors.New("invalid Shortcut next-page link")
-	}
-	for _, r := range token {
-		if unicode.IsControl(r) || isBiDiControl(r) {
-			return "", errors.New("invalid Shortcut next-page link")
-		}
+	if err := validNextToken(token); err != nil {
+		return "", err
 	}
 	return token, nil
 }
@@ -279,4 +299,17 @@ func clipText(text string, limit int) string {
 		return string(r[:max(0, limit-1)]) + "…"
 	}
 	return text
+}
+
+// safeRedactedStoryLink drops a story link that would render credentials or
+// any other secret after redaction.
+func safeRedactedStoryLink(raw, token string) string {
+	link := safeStoryLink(raw)
+	if link == "" {
+		return ""
+	}
+	if redactSecrets(link, token) != link {
+		return ""
+	}
+	return link
 }

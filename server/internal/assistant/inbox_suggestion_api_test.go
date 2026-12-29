@@ -22,7 +22,7 @@ func TestInboxSuggestionInstructWithoutSuggestion(t *testing.T) {
 			h, _, it := handledHub(t)
 			h.Service.inbox.Hold()
 			if state == HandlingFailed {
-				h.Service.inbox.failHandling(it, "example failure", time.Now())
+				h.Service.inbox.FailHandlingLocked(it, "example failure", time.Now())
 			} else {
 				it.SetHandling(state, "", time.Now())
 			}

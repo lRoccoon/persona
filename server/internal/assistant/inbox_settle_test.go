@@ -1464,7 +1464,7 @@ func TestInboxSettleNegativeGuardsWithDrafts(t *testing.T) {
 			h.Service.inbox.Hold()
 			it.Group = nil
 			tc.setup(it)
-			beforeSug := copySuggestion(record.CurrentSuggestion(it))
+			beforeSug := record.CopySuggestion(record.CurrentSuggestion(it))
 			h.Service.inbox.Release()
 
 			h.settleAndWait()

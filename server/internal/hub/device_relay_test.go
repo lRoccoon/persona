@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +16,47 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"pgregory.net/rapid"
 )
+
+type relayTestReply struct {
+	result wire.DeviceRelayCallResult
+	err    error
+}
+
+type relayTestFataler interface{ Fatalf(string, ...any) }
+
+func startTestRelayCall(ctx context.Context, h *Hub, manager, owner, request string) <-chan relayTestReply {
+	reply := make(chan relayTestReply, 1)
+	go func() {
+		result, err := h.hubDeviceRelayCall(ctx, manager, owner, json.RawMessage(request))
+		reply <- relayTestReply{result, err}
+	}()
+	return reply
+}
+
+func receiveTestRelay[T any](t relayTestFataler, ch <-chan T) T {
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for relay %T", ch)
+		var zero T
+		return zero
+	}
+}
+
+func readTestRelayFrame[T any](t relayTestFataler, c *client) T {
+	var frame T
+	if err := json.Unmarshal(receiveTestRelay(t, c.out), &frame); err != nil {
+		t.Fatalf("decode relay frame: %v", err)
+	}
+	return frame
+}
+
+func testRelaySuccess(frame deviceRelayCallFrame, result string) []byte {
+	return fmt.Appendf(nil, `{"type":"device_relay_result","channel":%q,"call_id":%q,"ok":true,"result":%s}`, frame.Channel, frame.CallID, result)
+}
 
 func addTestRelayClient(t *testing.T, h *Hub, deviceID, role string, sim bool, since time.Time) (*client, chan struct{}) {
 	t.Helper()
@@ -238,16 +279,7 @@ func TestDeviceRelayTargetedRoutingSpoofAndPayloadLimits(t *testing.T) {
 	// Targeted dispatch goes ONLY to devB, preserves opaque payload verbatim (even on non-canonical clients),
 	// with derived deadline_ms, and ignores spoofs from wrong device or wrong channel.
 	opaqueReq := `{"device_id":"dev_b","channel":"alpha","call_id":"dr_b1","timeout_ms":10000,"payload":{"step":1,"url":"persona://settings/connectors/phone"}}`
-	done := make(chan wire.DeviceRelayCallResult, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		r, e := h.hubDeviceRelayCall(context.Background(), "mgr", "ext-a", json.RawMessage(opaqueReq))
-		if e != nil {
-			errCh <- e
-			return
-		}
-		done <- r
-	}()
+	reply := startTestRelayCall(t.Context(), h, "mgr", "ext-a", opaqueReq)
 
 	var dispatched deviceRelayCallFrame
 	select {
@@ -260,7 +292,7 @@ func TestDeviceRelayTargetedRoutingSpoofAndPayloadLimits(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for dispatch on devB")
 	}
-	if dispatched.Type != deviceRelayFrameCall || dispatched.Channel != "alpha" || dispatched.CallID != "dr_b1" || dispatched.DeadlineMs != 8000 || string(dispatched.Payload) != `{"step":1,"url":"persona://settings/connectors/phone"}` {
+	if dispatched.Type != deviceRelayFrameCall || dispatched.Channel != "alpha" || dispatched.CallID == "" || dispatched.CallID == "dr_b1" || dispatched.DeadlineMs != 8000 || string(dispatched.Payload) != `{"step":1,"url":"persona://settings/connectors/phone"}` {
 		t.Fatalf("unexpected dispatched frame: %+v", dispatched)
 	}
 
@@ -271,88 +303,39 @@ func TestDeviceRelayTargetedRoutingSpoofAndPayloadLimits(t *testing.T) {
 	}
 
 	// Spoofed result from devA and wrong-channel result from devB are both ignored.
-	spoofDev, _ := json.Marshal(map[string]any{"type": "device_relay_result", "channel": "alpha", "call_id": "dr_b1", "ok": true, "result": map[string]any{"spoof": 1}})
-	spoofCh, _ := json.Marshal(map[string]any{"type": "device_relay_result", "channel": "beta", "call_id": "dr_b1", "ok": true, "result": map[string]any{"spoof": 2}})
-	h.onClientMessage(context.Background(), devA, spoofDev)
-	h.onClientMessage(context.Background(), devB, spoofCh)
-	select {
-	case r := <-done:
-		t.Fatalf("spoofed result accepted: %+v", r)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	// Genuine result from devB on alpha succeeds.
-	realResp, _ := json.Marshal(map[string]any{"type": "device_relay_result", "channel": "alpha", "call_id": "dr_b1", "ok": true, "result": map[string]any{"value": 42}})
-	h.onClientMessage(context.Background(), devB, realResp)
-	select {
-	case err := <-errCh:
-		t.Fatalf("unexpected error: %v", err)
-	case res := <-done:
-		if !res.Ok || res.CallID != "dr_b1" || res.DeviceID != "dev_b" || res.Channel != "alpha" || string(res.Result) != `{"value":42}` {
-			t.Fatalf("unexpected result: %+v", res)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for genuine result")
+	wrongChannel := dispatched
+	wrongChannel.Channel = "beta"
+	h.onClientMessage(t.Context(), devA, testRelaySuccess(dispatched, `{"spoof":1}`))
+	h.onClientMessage(t.Context(), devB, testRelaySuccess(wrongChannel, `{"spoof":2}`))
+	h.onClientMessage(t.Context(), devB, testRelaySuccess(dispatched, `{"value":42}`))
+	got := receiveTestRelay(t, reply)
+	if res := got.result; got.err != nil || !res.Ok || res.CallID != "dr_b1" || res.DeviceID != "dev_b" || res.Channel != "alpha" || string(res.Result) != `{"value":42}` {
+		t.Fatalf("unexpected result: %+v, err=%v", res, got.err)
 	}
 
 	// Device-side structured error (ok: false) returns normally with bounded error fields.
-	go func() {
-		r, e := h.hubDeviceRelayCall(context.Background(), "mgr", "ext-a", json.RawMessage(`{"device_id":"dev_b","channel":"alpha","call_id":"dr_err","timeout_ms":5000}`))
-		if e != nil {
-			errCh <- e
-			return
-		}
-		done <- r
-	}()
-	select {
-	case <-devB.out:
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing dispatch for error test")
-	}
+	reply = startTestRelayCall(t.Context(), h, "mgr", "ext-a", `{"device_id":"dev_b","channel":"alpha","call_id":"dr_err","timeout_ms":5000}`)
+	failedCall := readTestRelayFrame[deviceRelayCallFrame](t, devB)
 	errResp, _ := json.Marshal(map[string]any{
 		"type":    "device_relay_result",
 		"channel": "alpha",
-		"call_id": "dr_err",
+		"call_id": failedCall.CallID,
 		"ok":      false,
 		"error":   map[string]any{"code": "permission_needed", "message": strings.Repeat("m", deviceRelayMaxErrorMessageBytes+256)},
 	})
-	h.onClientMessage(context.Background(), devB, errResp)
-	select {
-	case err := <-errCh:
-		t.Fatalf("unexpected rpc error for device-side failure: %v", err)
-	case res := <-done:
-		if res.Ok || res.Error == nil || res.Error.Code != "permission_needed" || len(res.Error.Message) > deviceRelayMaxErrorMessageBytes {
-			t.Fatalf("unexpected device error result: %+v", res)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for device error result")
+	h.onClientMessage(t.Context(), devB, errResp)
+	got = receiveTestRelay(t, reply)
+	if res := got.result; got.err != nil || res.Ok || res.Error == nil || res.Error.Code != "permission_needed" || len(res.Error.Message) > deviceRelayMaxErrorMessageBytes {
+		t.Fatalf("unexpected device error result: %+v, err=%v", res, got.err)
 	}
 
 	// Oversized result (> 4 MiB) settles call with response_too_large.
-	go func() {
-		_, e := h.hubDeviceRelayCall(context.Background(), "mgr", "ext-a", json.RawMessage(`{"device_id":"dev_b","channel":"alpha","call_id":"dr_big","timeout_ms":5000}`))
-		errCh <- e
-	}()
-	select {
-	case <-devB.out:
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing dispatch for oversized test")
-	}
-	bigResp, _ := json.Marshal(map[string]any{
-		"type":    "device_relay_result",
-		"channel": "alpha",
-		"call_id": "dr_big",
-		"ok":      true,
-		"result":  map[string]any{"data": strings.Repeat("z", deviceRelayMaxResultBytes)},
-	})
-	h.onClientMessage(context.Background(), devB, bigResp)
-	select {
-	case err := <-errCh:
-		if !errors.As(err, &re) || re.Code != "response_too_large" {
-			t.Fatalf("oversized result err = %v, want response_too_large", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for response_too_large")
+	reply = startTestRelayCall(t.Context(), h, "mgr", "ext-a", `{"device_id":"dev_b","channel":"alpha","call_id":"dr_big","timeout_ms":5000}`)
+	bigCall := readTestRelayFrame[deviceRelayCallFrame](t, devB)
+	bigResult := fmt.Sprintf(`{"data":%q}`, strings.Repeat("z", deviceRelayMaxResultBytes))
+	h.onClientMessage(t.Context(), devB, testRelaySuccess(bigCall, bigResult))
+	if err := receiveTestRelay(t, reply).err; !errors.As(err, &re) || re.Code != "response_too_large" {
+		t.Fatalf("oversized result err = %v, want response_too_large", err)
 	}
 
 	// Full outbound queue fails fast with device_disconnected and leaks zero concurrency counters.
@@ -385,9 +368,13 @@ func TestDeviceRelayConcurrencyGates(t *testing.T) {
 		clients[i] = c
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
 	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	wireIDs := make(map[wire.DeviceRelayCallID]bool)
 	startCall := func(extID, devID, callID string, target *client) {
 		wg.Add(1)
 		go func() {
@@ -396,11 +383,11 @@ func TestDeviceRelayConcurrencyGates(t *testing.T) {
 				fmt.Sprintf(`{"device_id":%q,"channel":"alpha","call_id":%q,"timeout_ms":20000}`, devID, callID),
 			))
 		}()
-		select {
-		case <-target.out:
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for call %s on %s", callID, devID)
+		frame := readTestRelayFrame[deviceRelayCallFrame](t, target)
+		if frame.Type != deviceRelayFrameCall || frame.CallID == "" || string(frame.CallID) == callID || wireIDs[frame.CallID] {
+			t.Fatalf("expected a fresh wire ID for %s on %s, got %+v", callID, devID, frame)
 		}
+		wireIDs[frame.CallID] = true
 	}
 
 	// 1. Single-device limit = 8: 9th call on dev_00 returns busy.
@@ -446,7 +433,7 @@ func TestDeviceRelayConcurrencyGates(t *testing.T) {
 	}
 }
 
-func TestDeviceRelayFastFailDisconnectUnregisterTimeoutAndCrossExtCancel(t *testing.T) {
+func TestDeviceRelayFastFailDisconnectAndUnregister(t *testing.T) {
 	h := newTestHub(t)
 	now := time.Now().UTC()
 	var re *rpc.Error
@@ -455,29 +442,16 @@ func TestDeviceRelayFastFailDisconnectUnregisterTimeoutAndCrossExtCancel(t *test
 	devDrop, doneDrop := addTestRelayClient(t, h, "dev_drop", roleFull, false, now)
 	h.onClientMessage(context.Background(), devDrop, relayRegisterFrame("alpha", "dev_drop", "Drop", "android", "1.0", nil))
 
-	errCh := make(chan error, 2)
-	go func() {
-		_, err := h.hubDeviceRelayCall(context.Background(), "mgr", "ext-a", json.RawMessage(`{"device_id":"dev_drop","channel":"alpha","call_id":"dr_drop","timeout_ms":20000}`))
-		errCh <- err
-	}()
-	select {
-	case <-devDrop.out:
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing dispatch on devDrop")
-	}
+	reply := startTestRelayCall(t.Context(), h, "mgr", "ext-a", `{"device_id":"dev_drop","channel":"alpha","call_id":"dr_drop","timeout_ms":20000}`)
+	receiveTestRelay(t, devDrop.out)
 	start := time.Now()
 	close(doneDrop)
 	h.dropClient(devDrop)
-	select {
-	case err := <-errCh:
-		if !errors.As(err, &re) || re.Code != "device_disconnected" {
-			t.Fatalf("disconnect err = %v, want device_disconnected", err)
-		}
-		if time.Since(start) > 2*time.Second {
-			t.Fatalf("disconnect took too long: %v", time.Since(start))
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("call hung after disconnect")
+	if err := receiveTestRelay(t, reply).err; !errors.As(err, &re) || re.Code != "device_disconnected" {
+		t.Fatalf("disconnect err = %v, want device_disconnected", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("disconnect took too long: %v", time.Since(start))
 	}
 	_, err := h.hubDeviceRelayCall(context.Background(), "mgr", "ext-a", json.RawMessage(`{"device_id":"dev_drop","channel":"alpha"}`))
 	if !errors.As(err, &re) || re.Code != "device_offline" {
@@ -489,170 +463,195 @@ func TestDeviceRelayFastFailDisconnectUnregisterTimeoutAndCrossExtCancel(t *test
 	h.onClientMessage(context.Background(), devMulti, relayRegisterFrame("alpha", "dev_multi", "Multi", "android", "1.0", nil))
 	h.onClientMessage(context.Background(), devMulti, relayRegisterFrame("beta", "dev_multi", "Multi", "android", "1.0", nil))
 
-	alphaErrCh := make(chan error, 1)
-	betaResCh := make(chan wire.DeviceRelayCallResult, 1)
-	go func() {
-		_, e := h.hubDeviceRelayCall(context.Background(), "mgr", "ext-a", json.RawMessage(`{"device_id":"dev_multi","channel":"alpha","call_id":"dr_m_alpha","timeout_ms":15000}`))
-		alphaErrCh <- e
-	}()
-	go func() {
-		r, e := h.hubDeviceRelayCall(context.Background(), "mgr", "ext-b", json.RawMessage(`{"device_id":"dev_multi","channel":"beta","call_id":"dr_m_beta","timeout_ms":15000}`))
-		if e != nil {
-			t.Errorf("beta call failed unexpectedly: %v", e)
-			return
-		}
-		betaResCh <- r
-	}()
+	alpha := startTestRelayCall(t.Context(), h, "mgr", "ext-a", `{"device_id":"dev_multi","channel":"alpha","call_id":"dr_m_alpha","timeout_ms":15000}`)
+	beta := startTestRelayCall(t.Context(), h, "mgr", "ext-b", `{"device_id":"dev_multi","channel":"beta","call_id":"dr_m_beta","timeout_ms":15000}`)
+	var betaFrame deviceRelayCallFrame
 	for range 2 {
+		if frame := readTestRelayFrame[deviceRelayCallFrame](t, devMulti); frame.Channel == "beta" {
+			betaFrame = frame
+		}
+	}
+	h.onClientMessage(t.Context(), devMulti, []byte(`{"type":"device_relay_unregister","channel":"alpha"}`))
+	if err := receiveTestRelay(t, alpha).err; !errors.As(err, &re) || re.Code != "channel_unavailable" {
+		t.Fatalf("unregister alpha err = %v, want channel_unavailable", err)
+	}
+	h.onClientMessage(t.Context(), devMulti, testRelaySuccess(betaFrame, `{"beta":true}`))
+	if got := receiveTestRelay(t, beta); got.err != nil || !got.result.Ok || got.result.Channel != "beta" || got.result.CallID != "dr_m_beta" {
+		t.Fatalf("unexpected beta reply: %+v", got)
+	}
+}
+
+func TestDeviceRelayCancelAndReusePublicID(t *testing.T) {
+	h := newTestHub(t)
+	device, _ := addTestRelayClient(t, h, "dev_cancel", roleFull, false, time.Now())
+	h.onClientMessage(t.Context(), device, relayRegisterFrame("alpha", "dev_cancel", "Cancel", "android", "1.0", nil))
+	const publicID = "dr_owned"
+	const request = `{"device_id":"dev_cancel","channel":"alpha","call_id":"` + publicID + `"`
+	cancelRequest := json.RawMessage(request + `,"reason":"user_stop"}`)
+	var re *rpc.Error
+	seen := make(map[wire.DeviceRelayCallID]bool)
+	pendingCall := func() *deviceRelayPending {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.deviceRelayCalls[publicID]
+	}
+	startCall := func(ctx context.Context, owner, params string) (<-chan relayTestReply, deviceRelayCallFrame) {
+		t.Helper()
+		reply := startTestRelayCall(ctx, h, "mgr-1", owner, request+params+`}`)
+		frame := readTestRelayFrame[deviceRelayCallFrame](t, device)
+		pending := pendingCall()
+		if pending == nil || pending.wireID != frame.CallID || frame.Type != deviceRelayFrameCall ||
+			frame.Channel != "alpha" || frame.CallID == "" || frame.CallID == publicID || seen[frame.CallID] {
+			t.Fatalf("expected a fresh wire ID for %s, got %+v", owner, frame)
+		}
+		seen[frame.CallID] = true
+		return reply, frame
+	}
+	checkCancel := func(reply <-chan relayTestReply, call deviceRelayCallFrame, reason, code string) {
+		t.Helper()
+		if err := receiveTestRelay(t, reply).err; !errors.As(err, &re) || re.Code != code {
+			t.Fatalf("cancelled call err = %v, want %s", err, code)
+		}
+		frame := readTestRelayFrame[deviceRelayCancelFrame](t, device)
+		if frame.Type != deviceRelayFrameCancel || frame.Channel != call.Channel || frame.CallID != call.CallID || frame.Reason != reason {
+			t.Fatalf("unexpected cancel frame: %+v, want %s for %s", frame, reason, call.CallID)
+		}
+		if pendingCall() != nil {
+			t.Fatalf("call %s still pending after %s", call.CallID, reason)
+		}
+	}
+	denyCancel := func(manager, owner string) {
+		t.Helper()
+		res, err := h.hubDeviceRelayCancel(manager, owner, cancelRequest)
+		if res.Cancelled || !errors.As(err, &re) || re.Code != "permission_denied" {
+			t.Fatalf("cross-owner cancel (%s, %s): res=%+v err=%v, want permission_denied", manager, owner, res, err)
+		}
 		select {
-		case <-devMulti.out:
-		case <-time.After(2 * time.Second):
-			t.Fatal("missing dispatch on devMulti")
+		case stray := <-device.out:
+			t.Fatalf("denied cancel emitted a frame: %s", stray)
+		default:
 		}
-	}
-	unreg, _ := json.Marshal(map[string]any{"type": "device_relay_unregister", "channel": "alpha"})
-	h.onClientMessage(context.Background(), devMulti, unreg)
-	select {
-	case err := <-alphaErrCh:
-		if !errors.As(err, &re) || re.Code != "channel_unavailable" {
-			t.Fatalf("unregister alpha err = %v, want channel_unavailable", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("alpha call hung after unregister")
-	}
-	betaResp, _ := json.Marshal(map[string]any{"type": "device_relay_result", "channel": "beta", "call_id": "dr_m_beta", "ok": true, "result": map[string]any{"beta": true}})
-	h.onClientMessage(context.Background(), devMulti, betaResp)
-	select {
-	case res := <-betaResCh:
-		if !res.Ok || res.Channel != "beta" {
-			t.Fatalf("unexpected beta result: %+v", res)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("beta call failed to complete after alpha unregister")
 	}
 
-	// 3. Cross-extension cancel is rejected with permission_denied; own extension cancel succeeds and forwards device_relay_cancel.
-	devCancel, _ := addTestRelayClient(t, h, "dev_cancel", roleFull, false, now.Add(2*time.Second))
-	h.onClientMessage(context.Background(), devCancel, relayRegisterFrame("alpha", "dev_cancel", "Cancel", "android", "1.0", nil))
-
-	go func() {
-		_, e := h.hubDeviceRelayCall(context.Background(), "mgr-1", "ext-owner", json.RawMessage(`{"device_id":"dev_cancel","channel":"alpha","call_id":"dr_owned","timeout_ms":15000}`))
-		errCh <- e
-	}()
-	select {
-	case <-devCancel.out:
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing dispatch on devCancel")
+	reply, frame := startCall(t.Context(), "ext-owner", "")
+	denyCancel("mgr-1", "ext-other")
+	denyCancel("mgr-2", "ext-owner")
+	if res, err := h.hubDeviceRelayCancel("mgr-1", "ext-owner", cancelRequest); err != nil || !res.Cancelled {
+		t.Fatalf("owner cancel: res=%+v err=%v", res, err)
+	}
+	checkCancel(reply, frame, "user_stop", "cancelled")
+	if res, err := h.hubDeviceRelayCancel("mgr-1", "ext-owner", cancelRequest); err != nil || res.Cancelled {
+		t.Fatalf("repeat cancel = %+v, err=%v, want cancelled=false", res, err)
 	}
 
-	// Another extension on same manager AND same extension name on another manager are both denied.
-	for _, attempt := range [][2]string{{"mgr-1", "ext-intruder"}, {"mgr-2", "ext-owner"}} {
-		cancelRes, err := h.hubDeviceRelayCancel(attempt[0], attempt[1], json.RawMessage(`{"device_id":"dev_cancel","channel":"alpha","call_id":"dr_owned","reason":"hijack"}`))
-		if cancelRes.Cancelled || !errors.As(err, &re) || re.Code != "permission_denied" {
-			t.Fatalf("cross-owner cancel (%v): res=%+v err=%v, want permission_denied", attempt, cancelRes, err)
+	checkReuse := func(owner string, retired deviceRelayCallFrame) {
+		t.Helper()
+		reply, frame := startCall(t.Context(), owner, "")
+		active := pendingCall()
+		h.onDeviceRelayResult(device, testRelaySuccess(retired, `{"value":0}`))
+		if active == nil || pendingCall() != active || len(active.ch) != 0 || len(reply) != 0 {
+			t.Fatalf("late result changed the pending call for %s", owner)
+		}
+		if owner != "ext-owner" {
+			denyCancel("mgr-1", "ext-owner")
+		}
+		h.onClientMessage(t.Context(), device, testRelaySuccess(frame, `{"value":42}`))
+		if got := receiveTestRelay(t, reply); got.err != nil || !got.result.Ok || got.result.CallID != publicID || string(got.result.Result) != `{"value":42}` {
+			t.Fatalf("unexpected reply after public ID reuse by %s: %+v", owner, got)
 		}
 	}
-	select {
-	case stray := <-devCancel.out:
-		t.Fatalf("denied cross-extension cancel emitted WS frame: %s", stray)
-	case <-time.After(50 * time.Millisecond):
+	for _, owner := range []string{"ext-owner", "ext-other"} {
+		callCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		reply, frame = startCall(callCtx, "ext-owner", "")
+		cancel()
+		checkCancel(reply, frame, "caller_cancelled", "cancelled")
+		checkReuse(owner, frame)
+		reply, frame = startCall(t.Context(), "ext-owner", `,"timeout_ms":1000`)
+		checkCancel(reply, frame, "timeout", "timeout")
+		checkReuse(owner, frame)
 	}
+}
 
-	// Owning extension cancels cleanly.
-	cancelRes, err := h.hubDeviceRelayCancel("mgr-1", "ext-owner", json.RawMessage(`{"device_id":"dev_cancel","channel":"alpha","call_id":"dr_owned","reason":"user_stop"}`))
-	if err != nil || !cancelRes.Cancelled {
-		t.Fatalf("owner cancel: res=%+v err=%v", cancelRes, err)
-	}
-	select {
-	case err := <-errCh:
-		if !errors.As(err, &re) || re.Code != "cancelled" {
-			t.Fatalf("owner cancelled call err = %v, want cancelled", err)
+func TestDeviceRelayMatchesPendingResults(t *testing.T) {
+	check := func(t relayTestFataler, order []int) {
+		device := &client{role: roleFull}
+		h := Hub{deviceRelayCalls: make(map[string]*deviceRelayPending, len(order))}
+		calls := make([]*deviceRelayPending, len(order))
+		for i := range calls {
+			calls[i] = &deviceRelayPending{
+				wireID: wire.DeviceRelayCallID(fmt.Sprintf("wire-%d", i)),
+				client: device, channel: "alpha", ch: make(chan deviceRelayWireResult, 1),
+			}
+			h.deviceRelayCalls[fmt.Sprintf("public-%d", i)] = calls[i]
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("in-flight call did not wake on owner cancel")
-	}
-	select {
-	case raw := <-devCancel.out:
-		var frame deviceRelayCancelFrame
-		if err := json.Unmarshal(raw, &frame); err != nil {
-			t.Fatal(err)
+		send := func(call *deviceRelayPending, payload string) {
+			frame := deviceRelayCallFrame{Channel: call.channel, CallID: call.wireID}
+			h.onDeviceRelayResult(device, testRelaySuccess(frame, payload))
 		}
-		if frame.Type != deviceRelayFrameCancel || frame.Channel != "alpha" || frame.CallID != "dr_owned" || frame.Reason != "user_stop" {
-			t.Fatalf("unexpected cancel frame: %+v", frame)
+		checkWaiting := func(remaining int) {
+			if got := len(h.deviceRelayCalls); got != remaining {
+				t.Fatalf("pending calls = %d, want %d", got, remaining)
+			}
+			for _, call := range calls {
+				if len(call.ch) != 0 {
+					t.Fatalf("unexpected delivery to %s", call.wireID)
+				}
+			}
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing device_relay_cancel frame")
+		for i, slot := range order {
+			if i > 0 {
+				send(calls[order[i-1]], `{"duplicate":true}`)
+				checkWaiting(len(calls) - i)
+			}
+			call := calls[slot]
+			want := fmt.Sprintf(`{"slot":%d}`, slot)
+			send(call, want)
+			if got := receiveTestRelay(t, call.ch); !got.OK || string(got.Result) != want || got.internalErr != nil {
+				t.Fatalf("result for %s = %+v, want %s", call.wireID, got, want)
+			}
+			checkWaiting(len(calls) - i - 1)
+		}
 	}
+	t.Run("completed ID", func(t *testing.T) { check(t, []int{0, 1}) })
+	t.Run("rapid", func(t *testing.T) {
+		rapid.Check(t, func(rt *rapid.T) {
+			slots := []int{0, 1, 2, 3, 4, 5}
+			n := rapid.IntRange(2, len(slots)).Draw(rt, "pending count")
+			check(rt, rapid.Permutation(slots[:n]).Draw(rt, "completion order"))
+		})
+	})
+}
 
-	// Second cancel on already-finished call is an idempotent no-op.
-	again, err := h.hubDeviceRelayCancel("mgr-1", "ext-owner", json.RawMessage(`{"device_id":"dev_cancel","channel":"alpha","call_id":"dr_owned"}`))
-	if err != nil || again.Cancelled {
-		t.Fatalf("repeat cancel = %+v, err=%v, want cancelled=false", again, err)
-	}
-
-	// 4. Caller context cancellation returns cancelled and sends device_relay_cancel(reason="caller_cancelled").
-	callCtx, callCancel := context.WithCancel(context.Background())
-	go func() {
-		_, e := h.hubDeviceRelayCall(callCtx, "mgr-1", "ext-owner", json.RawMessage(`{"device_id":"dev_cancel","channel":"alpha","call_id":"dr_ctxcancel","timeout_ms":15000}`))
-		errCh <- e
-	}()
-	select {
-	case <-devCancel.out:
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing dispatch for ctx cancel test")
-	}
-	callCancel()
-	select {
-	case err := <-errCh:
-		if !errors.As(err, &re) || re.Code != "cancelled" {
-			t.Fatalf("ctx cancel err = %v, want cancelled", err)
+func TestDeviceRelayWireIDs(t *testing.T) {
+	h := newTestHub(t)
+	device, _ := addTestRelayClient(t, h, "dev_ids", roleFull, false, time.Now())
+	h.onDeviceRelayRegister(device, relayRegisterFrame("alpha", "dev_ids", "Device", "android", "1.0", nil))
+	rapid.Check(t, func(rt *rapid.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		publicID := wire.DeviceRelayCallID(rapid.StringMatching(`[a-z0-9]{1,20}`).Draw(rt, "public ID"))
+		request := fmt.Sprintf(`{"device_id":"dev_ids","channel":"alpha","call_id":%q}`, publicID)
+		var retired []wire.DeviceRelayCallID
+		for i := range rapid.IntRange(2, 6).Draw(rt, "attempts") {
+			owner := fmt.Sprintf("extension-%d", rapid.IntRange(0, 2).Draw(rt, "owner"))
+			reply := startTestRelayCall(ctx, h, "mgr", owner, request)
+			frame := readTestRelayFrame[deviceRelayCallFrame](rt, device)
+			if frame.Type != deviceRelayFrameCall || frame.Channel != "alpha" || frame.CallID == "" || frame.CallID == publicID || slices.Contains(retired, frame.CallID) {
+				rt.Fatalf("attempt %d did not get a fresh wire ID", i)
+			}
+			for range rapid.IntRange(min(1, i), i).Draw(rt, "late result count") {
+				old := deviceRelayCallFrame{Channel: frame.Channel, CallID: retired[rapid.IntRange(0, i-1).Draw(rt, "retired attempt")]}
+				h.onDeviceRelayResult(device, testRelaySuccess(old, `{"retired":true}`))
+			}
+			result := fmt.Sprintf(`{"attempt":%d}`, i)
+			h.onDeviceRelayResult(device, testRelaySuccess(frame, result))
+			if got := receiveTestRelay(rt, reply); got.err != nil || !got.result.Ok || got.result.CallID != publicID || string(got.result.Result) != result {
+				rt.Fatalf("attempt %d returned %+v", i, got)
+			}
+			retired = append(retired, frame.CallID)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("call did not wake on ctx cancel")
-	}
-	select {
-	case raw := <-devCancel.out:
-		var frame deviceRelayCancelFrame
-		if err := json.Unmarshal(raw, &frame); err != nil {
-			t.Fatal(err)
-		}
-		if frame.Type != deviceRelayFrameCancel || frame.CallID != "dr_ctxcancel" || frame.Reason != "caller_cancelled" {
-			t.Fatalf("unexpected ctx cancel frame: %+v", frame)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing ctx cancel frame")
-	}
-
-	// 5. Timeout (minimum 1000ms) returns timeout and sends device_relay_cancel(reason="timeout").
-	go func() {
-		_, e := h.hubDeviceRelayCall(context.Background(), "mgr-1", "ext-owner", json.RawMessage(`{"device_id":"dev_cancel","channel":"alpha","call_id":"dr_timeout","timeout_ms":1000}`))
-		errCh <- e
-	}()
-	select {
-	case <-devCancel.out:
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing dispatch for timeout test")
-	}
-	select {
-	case err := <-errCh:
-		if !errors.As(err, &re) || re.Code != "timeout" {
-			t.Fatalf("timeout err = %v, want timeout", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("call did not time out within 3s")
-	}
-	select {
-	case raw := <-devCancel.out:
-		var frame deviceRelayCancelFrame
-		if err := json.Unmarshal(raw, &frame); err != nil {
-			t.Fatal(err)
-		}
-		if frame.Type != deviceRelayFrameCancel || frame.Channel != "alpha" || frame.CallID != "dr_timeout" || frame.Reason != "timeout" {
-			t.Fatalf("unexpected timeout cancel frame: %+v", frame)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("missing timeout cancel frame")
-	}
+	})
 }
 
 func TestDeviceRelayConcurrentCloseAndChurnRace(t *testing.T) {

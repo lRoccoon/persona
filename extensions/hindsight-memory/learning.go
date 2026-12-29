@@ -14,6 +14,8 @@ import (
 )
 
 type retainRequest struct {
+	Epoch         string   `json:"epoch,omitempty"`
+	EpochSegments []string `json:"epoch_segments,omitempty"`
 	fromRPC       bool
 	legacyProject string
 	Project       string `json:"project,omitempty"`
@@ -35,6 +37,12 @@ var categoryPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 func (p retainRequest) validate() error {
 	if (p.Project != "" && !validCoordinate(p.Project)) || (p.Topic != "" && !validCoordinate(p.Topic)) || !p.Source.valid() || !p.Scope.valid() || !validVisibility(p.Visibility) || len(p.Categories) > 8 || strings.TrimSpace(p.Content) == "" || len(p.Content) > 1<<20 || len(p.Context) > 4096 {
 		return invalid("Retain requires a versioned source, explicit scope, visibility, categories, and bounded content.")
+	}
+	if p.Epoch != "" && (!validCoordinate(p.Epoch) || p.Source.Segment == "") {
+		return invalid("Invalid source epoch.")
+	}
+	if len(p.EpochSegments) > 0 && (p.Epoch == "" || slices.ContainsFunc(p.EpochSegments, func(segment string) bool { return !validCoordinate(segment) })) {
+		return invalid("Invalid source epoch or snapshot.")
 	}
 	// A nil category list means the caller did not classify the source.
 	if p.Categories == nil {
@@ -181,6 +189,17 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	async := p.Async
 	p.Async = false
 	if p.fromRPC {
+		// An older host omitted snapshot fields. Preserve its in-flight
+		// fingerprint when the same operation is retried after an upgrade.
+		if p.Epoch != "" {
+			legacy := p
+			legacy.Epoch, legacy.EpochSegments = "", nil
+			legacy = b.normalizeRetain(legacy, key, id)
+			fp := digest(legacy)
+			if b.state.Receipts[key].Fingerprint == fp || b.state.Intent != nil && b.state.Intent.ID == key && b.state.Intent.Fingerprint == fp {
+				p = legacy
+			}
+		}
 		p = b.normalizeRetain(p, key, id)
 	}
 	fingerprint := digest(p)
@@ -228,7 +247,7 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 			}
 		}
 	}
-	d := documentRecord{Project: p.Project, Topic: p.Topic, Source: p.Source, Scope: p.Scope, Visibility: p.Visibility, Categories: p.Categories, Digest: fingerprint, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte(p.Content)))}
+	d := documentRecord{DocumentOnly: b.client.documentOnly, SourceScoped: true, Epoch: p.Epoch, Project: p.Project, Topic: p.Topic, Source: p.Source, Scope: p.Scope, Visibility: p.Visibility, Categories: p.Categories, Digest: fingerprint, ContentHash: fmt.Sprintf("%x", sha256.Sum256([]byte(p.Content)))}
 	old, exists := b.state.Documents[id]
 	if exists && p.fromRPC && old.Digest != fingerprint && old.equivalentRevision(d) {
 		// Use the original identity even for a new operation key. A key bound
@@ -247,8 +266,14 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 	if r, replay, err := b.previous(key, fingerprint, p.Scope, p.Visibility); replay || err != nil {
 		return r, err
 	}
+	// A segment belongs to one generation. A retry may return its old
+	// receipt above, but a new operation cannot erase its retirement fence.
+	if (old.Epoch != "" && (old.Superseded || old.Epoch != d.Epoch)) || b.state.retiredEpoch(d) {
+		return receipt{}, errConflict
+	}
 	if b.state.Intent == nil {
 		d.Operations = old.Operations
+		b.state.noteSnapshot(d, p.EpochSegments)
 		if err := b.begin(&intent{Kind: "retain", ID: key, Fingerprint: fingerprint, Scope: p.Scope, Visibility: p.Visibility, DocumentID: id, Document: &d, ProviderID: operationUUID(rand.Text())}); err != nil {
 			return receipt{}, err
 		}
@@ -289,7 +314,7 @@ func (e *engine) retain(ctx context.Context, p retainRequest) (receipt, error) {
 		}
 	}
 	d = *in.Document
-	item := map[string]any{"content": p.Content, "document_id": id, "update_mode": "replace", "metadata": d.metadata(), "tags": d.tags(), "observation_scopes": "combined"}
+	item := map[string]any{"content": p.Content, "document_id": id, "update_mode": "replace", "metadata": d.metadata(), "tags": d.tags(), "observation_scopes": [][]string{d.observationTags()}}
 	if p.Context != "" {
 		item["context"] = p.Context
 	}

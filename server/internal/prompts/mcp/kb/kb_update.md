@@ -1,4 +1,4 @@
-dirs machine:path. Merge/unmerge alone. Tags win. remove_* unlinks. User-only: parent (""=root), milestones (omit id to add), sources, mode, summary_policy (off keeps summary/one_line), refresh (rewrite now). retire_memory: project memory IDs from kb_get (main/bound lead).{{template "shared/mcp_language" .}}
+dirs machine:path. Merge/unmerge alone. Tags win. remove_* unlinks. User-only: parent (""=root), milestones, sources, mode, summary_policy off, refresh (rewrite now), republish_summary owner. retire_memory: kb_get IDs (main/bound lead).{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -43,6 +43,9 @@ dirs machine:path. Merge/unmerge alone. Tags win. remove_* unlinks. User-only: p
       "type": "boolean"
     },
     "refresh": {
+      "type": "boolean"
+    },
+    "republish_summary": {
       "type": "boolean"
     },
     "parent": {

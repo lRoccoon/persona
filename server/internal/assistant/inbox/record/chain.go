@@ -22,6 +22,13 @@ const (
 	ChainConcluded    = "concluded"
 	ChainDone         = "done"          // filed (by the user, read elsewhere, the manager): not in the contract's table, drawn generically
 	ChainAgentStopped = "agent_stopped" // an Agent started for it stopped, with its last words
+	ChainFailed       = "failed"        // a send, a turn or an Agent failed; the chain says how
+	ChainWaiting      = "waiting"       // waits on the other side, until a time to look again
+	ViaUser           = "user"          // the user, in Persona
+	ChainHandling     = "handling"      // a conversation works on it
+	ChainReopened     = "reopened"      // new messages reopened a handled event
+	ChainCheck        = "check"         // it was looked at again when that time came
+	ChainReported     = "reported"      // a step the assistant or an Agent says it took
 	ChainMerged       = "merged"        // rows merged by hand, or split again
 	LinkTodo          = "todo"          // a done entry linked to the to-do or task the row became
 	ViaAssistant      = "assistant"     // the manager or its processing conversation

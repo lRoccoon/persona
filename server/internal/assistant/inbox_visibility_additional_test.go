@@ -144,7 +144,7 @@ func TestInboxVisibilityLegacyMirroredFinalSend(t *testing.T) {
 	if _, err := suggestTool(t, h, `{"kind":"reply","text":"Synthetic old-client mirrored reply"}`); err != nil {
 		t.Fatal(err)
 	}
-	g := mirroredLegacyReply(it)
+	g := record.MirroredLegacyReply(it)
 	if g == nil {
 		t.Fatal("test setup did not expose an old-client mirrored draft")
 	}
@@ -227,7 +227,7 @@ func TestInboxVisibilityPendingDeliveryAfterQuarantineRollback(t *testing.T) {
 	it.Lark.FeedID = "synthetic-private"
 	h.Service.originSet(t.Context(), "server", "s1", OriginInbox, it.ID, "")
 	h.Service.inbox.Hold()
-	h.Service.inbox.tell(it, inboxNote{Name: prompts.NoteNewMessages, Context: "SECRET-ROLLED-BACK-PENDING-NOTE"}, true, time.Now())
+	it.Tell(inboxNote{Name: prompts.NoteNewMessages, Context: "SECRET-ROLLED-BACK-PENDING-NOTE"}, true, time.Now())
 	h.Service.inbox.Release()
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Visibility = visibilityTestConfig() })
 	h.st.imu.Lock()

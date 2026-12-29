@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/persona-adb/internal/adbwire"
 	"github.com/nwverse/persona/sdk/go/ext"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 const (
@@ -375,11 +376,7 @@ func (a *hubApp) nodeCall(ctx context.Context, machine string, call adbwire.Call
 		return adbwire.Result{OK: false, ExitCode: -1, Error: "no_hub", Message: "hub handle unavailable"}
 	}
 	var out adbwire.Result
-	err := hub.Call(ctx, "nodes.call", nodeCallRequest{
-		Machine: machine,
-		Method:  "connector.call",
-		Params:  call,
-	}, &out)
+	err := hub.NodesCall(ctx, wire.HubMachineID(machine), "connector.call", call, &out)
 	if err != nil {
 		return nodeCallErrResult(ctx, err)
 	}
@@ -396,11 +393,7 @@ func (a *hubApp) nodeCallText(ctx context.Context, machine string, call adbwire.
 	if hub == nil {
 		return adbwire.TextResult{Result: adbwire.Result{OK: false, ExitCode: -1, Error: "no_hub", Message: "hub handle unavailable"}}
 	}
-	err := hub.Call(ctx, "nodes.call", nodeCallRequest{
-		Machine: machine,
-		Method:  "connector.call",
-		Params:  call,
-	}, &out)
+	err := hub.NodesCall(ctx, wire.HubMachineID(machine), "connector.call", call, &out)
 	if err != nil {
 		return adbwire.TextResult{Result: nodeCallErrResult(ctx, err)}
 	}
@@ -417,11 +410,7 @@ func (a *hubApp) nodeCallDevices(ctx context.Context, machine string, call adbwi
 	if hub == nil {
 		return adbwire.DevicesResult{Result: adbwire.Result{OK: false, ExitCode: -1, Error: "no_hub", Message: "hub handle unavailable"}}
 	}
-	err := hub.Call(ctx, "nodes.call", nodeCallRequest{
-		Machine: machine,
-		Method:  "connector.call",
-		Params:  call,
-	}, &out)
+	err := hub.NodesCall(ctx, wire.HubMachineID(machine), "connector.call", call, &out)
 	if err != nil {
 		return adbwire.DevicesResult{Result: nodeCallErrResult(ctx, err)}
 	}
@@ -438,11 +427,7 @@ func (a *hubApp) nodeCallMDNS(ctx context.Context, machine string, call adbwire.
 	if hub == nil {
 		return adbwire.MDNSResult{Result: adbwire.Result{OK: false, ExitCode: -1, Error: "no_hub", Message: "hub handle unavailable"}}
 	}
-	err := hub.Call(ctx, "nodes.call", nodeCallRequest{
-		Machine: machine,
-		Method:  "connector.call",
-		Params:  call,
-	}, &out)
+	err := hub.NodesCall(ctx, wire.HubMachineID(machine), "connector.call", call, &out)
 	if err != nil {
 		return adbwire.MDNSResult{Result: nodeCallErrResult(ctx, err)}
 	}

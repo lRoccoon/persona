@@ -103,7 +103,7 @@ func TestCodexWindowsSendEntersOnceTheBoxShowsThePaste(t *testing.T) {
 				orcarttest.Agent("tab1:leaf1", "codex", "done")))
 			procs.set("tab1:leaf1", orca.NewProc(5154, "codex", "", time.Time{}, ""))
 			n.mu.Lock()
-			n.panes.Bind(n.paneGrantsLocked(), "orca:tab1:leaf1", cxID)
+			n.panes.Bind(n.paneGrants(), "orca:tab1:leaf1", cxID)
 			n.mu.Unlock()
 			if err := n.refreshHosts(context.Background()); err != nil {
 				t.Fatalf("refreshHosts: %v", err)

@@ -194,10 +194,8 @@ func TestCodexEffortRefusedOffTheAppServer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "rollout-2026-01-01T00-00-00-"+traexID+".jsonl"), []byte(`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"`+traexID+`"}}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	n.mu.Lock()
-	seedLiveAgentLocked(n, codexID, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
-	seedLiveAgentLocked(n, traexID, host.Agent{Agent: traexAgent, PaneID: "w1:p2", AgentStatus: proto.StatusIdle})
-	n.mu.Unlock()
+	seedLiveAgent(n, codexID, host.Agent{Agent: "codex", PaneID: "w1:p1", AgentStatus: proto.StatusIdle})
+	seedLiveAgent(n, traexID, host.Agent{Agent: traexAgent, PaneID: "w1:p2", AgentStatus: proto.StatusIdle})
 	for _, id := range []string{codexID, traexID} {
 		_, err := request(t, n, "session.modes", map[string]any{"session_id": id, "effort": "high"})
 		if id == codexID && refusalCode(err) != proto.CodeModesCodexVersion {

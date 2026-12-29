@@ -31,6 +31,10 @@
               "type": "integer",
               "minimum": 1
             },
+            "uid_validity": {
+              "type": "integer",
+              "minimum": 0
+            },
             "attachment_id": {
               "type": "string"
             },

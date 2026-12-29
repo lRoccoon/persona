@@ -315,7 +315,7 @@ func TestNodeTodoTokensDeadSessionDoesNotPolluteLivePane(t *testing.T) {
 	n := &Node{
 		hosts: host.NewRegistry(fh),
 	}
-	seedLastPanesLocked(n, map[string]string{
+	seedLastPanes(n, map[string]string{
 		"sA": "w1:p1", // sA was historically in w1:p1
 		"sB": "w1:p1", // sB is currently in w1:p1
 	})
@@ -412,7 +412,7 @@ func TestNodeReconcileSkipsNonHerdrPanes(t *testing.T) {
 	}
 	n := &Node{
 		hosts: host.NewRegistry(fh),
-		panes: panes.PaneBookWithRows(map[string]host.Agent{
+		panes: panes.SeededForTest(nil, map[string]host.Agent{
 			"s_herdr": {PaneID: "w1:p1"},
 			"s_orca":  {PaneID: "orca:t1:p1"},
 		}, nil),
@@ -452,7 +452,7 @@ func TestNodeReconcileSkipsNonHerdrPanes(t *testing.T) {
 }
 
 // TestNodeReconcileSameSessionInTwoPanes: a session open in two panes (resumed in a second one) keeps its marks on
-// the pane n.panes.AgentsSnapshot() has for it; the other pane, which the host reports with the same session id, gets none (#948).
+// the pane the live rows has for it; the other pane, which the host reports with the same session id, gets none (#948).
 func TestNodeReconcileSameSessionInTwoPanes(t *testing.T) {
 	fh := &fakeMetadataHost{
 		agents: []host.Agent{
@@ -462,7 +462,7 @@ func TestNodeReconcileSameSessionInTwoPanes(t *testing.T) {
 	}
 	n := &Node{
 		hosts: host.NewRegistry(fh),
-		panes: panes.PaneBookWithRows(map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil),
+		panes: panes.SeededForTest(nil, map[string]host.Agent{"s1": {PaneID: "w1:p1"}}, nil),
 	}
 	expected := map[string]map[string]string{
 		"s1": {"persona_todo": "todo_a", "persona_todo_ref": "todo_a@m1/s1"},
@@ -486,7 +486,7 @@ func TestNodeReconcileSameSessionInTwoPanes(t *testing.T) {
 }
 
 // TestNodeTodoTokensFreshPaneNilTokens verifies that when a live pane has Tokens==nil (fresh pane in herdr),
-// and n.panes.AgentsSnapshot() tracks the session, expected tokens are still successfully written on first sync (#892).
+// and the live rows tracks the session, expected tokens are still successfully written on first sync (#892).
 func TestNodeTodoTokensFreshPaneNilTokens(t *testing.T) {
 	fh := &fakeMetadataHost{
 		agents: []host.Agent{
@@ -499,7 +499,7 @@ func TestNodeTodoTokensFreshPaneNilTokens(t *testing.T) {
 
 	n := &Node{
 		hosts: host.NewRegistry(fh),
-		panes: panes.PaneBookWithRows(map[string]host.Agent{
+		panes: panes.SeededForTest(nil, map[string]host.Agent{
 			"s1": {PaneID: "w1:p1"},
 		}, nil),
 	}
@@ -527,7 +527,7 @@ func TestNodeTodoTokensFreshPaneNilTokens(t *testing.T) {
 }
 
 // TestNodeTodoTokensCodexPublicIDMismatch verifies that when a Codex pane has a raw thread ID in AgentSession
-// but the node public session ID (in n.panes.AgentsSnapshot()) is different (e.g. c0de-...), tokens are resolved by public ID (#892).
+// but the node public session ID (in the live rows) is different (e.g. c0de-...), tokens are resolved by public ID (#892).
 func TestNodeTodoTokensCodexPublicIDMismatch(t *testing.T) {
 	fh := &fakeMetadataHost{
 		agents: []host.Agent{
@@ -544,7 +544,7 @@ func TestNodeTodoTokensCodexPublicIDMismatch(t *testing.T) {
 
 	n := &Node{
 		hosts: host.NewRegistry(fh),
-		panes: panes.PaneBookWithRows(map[string]host.Agent{
+		panes: panes.SeededForTest(nil, map[string]host.Agent{
 			"c0de-deadbeef1234": {PaneID: "w1:p2"}, // node's public session ID known to hub
 		}, nil),
 	}

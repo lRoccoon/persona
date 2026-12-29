@@ -7,7 +7,7 @@ import "context"
 // "Rewrite pacing"). Such a conversation writes to other people (the Inbox's, Lark /agent's, one an extension opened),
 // or someone else holds it though it runs as the owner's own does (a Lark private-DM visitor's full session), or one of
 // these opened or scheduled it. The assistant's root package tells which from the conversations' origins and marks the
-// call (WithNotOwner). kb_get omits owner-only workspace context, kb_update may not bypass the rewrite
+// call (WithNotOwner). kb_get and direction_get omit owner-only workspace context, kb_update may not bypass the rewrite
 // cooldown, and what conversation_new opens and what schedule_followup and schedule_routine schedule or change are
 // noted not the owner's in turn (NotOwner), so the mark follows every conversation such a call leads to, now or when a
 // scheduled run starts it. The root and three of its components (kbtools, schedule, externalsources) read it. The
@@ -19,7 +19,7 @@ import "context"
 // watch_source is handled separately in tool() because its component dispatch returns before runTool.
 func MarksNotOwner(tool string) bool {
 	switch tool {
-	case "kb_get", "kb_update", "memory_remember", "conversation_new", "schedule_routine", "schedule_followup":
+	case "kb_get", "direction_get", "kb_update", "memory_remember", "conversation_new", "schedule_routine", "schedule_followup":
 		return true
 	}
 	return false

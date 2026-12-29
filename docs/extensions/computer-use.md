@@ -767,7 +767,7 @@ Windows desktops" below).
     (#7842), a 3 Mbit/s cap steps down once, to 1.5×30, frames read one at a time or several together, and back to 2×60
     20.5 s after the cap lifts.
   - **The app** (`ScreenVideoTiers`, `ScreenVideoStream`, `ScreenVideoLink`): when the helper's `hello` lists `tiers`
-    with the display's points and pixels and this app has them (`ScreenTiers.appSupported`), the stream starts a policy
+    with the display's points and pixels, the stream starts a policy
     and sends its first tier as an `update` (`scale`, `fps`, `min_kbps`, `max_kbps`, `target_kbps`) once the first frame
     arrives: on `hello` the helper's capture hasn't really started, and ScreenCaptureKit drops a configuration change
     made then, so capture stayed at 60 fps (#7842). Every tier change waits the same way after `hello` and after
@@ -796,9 +796,8 @@ Windows desktops" below).
   signed in, shows its pictures in a layer over RFB's on the same display (`hello.rect`, else the display shown; RFB's layer is
   hidden meanwhile, so a picture of another shape leaves black, not a stale frame), and holds RFB's update requests while
   they show; the request held goes out when video stops, so RFB's picture catches up.
-  Video is chosen by default on a Mac that offers it (⋯ › Picture, kept per Mac; ⋯ › Quality appears only once the
-  helper's `hello.features` has `tiers` and the app has its side of them too, `ScreenTiers.appSupported`, since one
-  release carries both and before #6396's iPhone policy the choice would change nothing) and runs only while one display is
+  Video is chosen by default on a Mac that offers it (⋯ › Picture, kept per Mac; ⋯ › Quality appears once the
+  helper's `hello.features` has `tiers`, `ScreenTiers.offered(helperHasTiers:)`) and runs only while one display is
   shown: the Mac's only one, or one picked from several the node numbered; all of several displays at once stay RFB.
   It pauses while Picture in Picture shows the screen or the app is in the background (RFB carries the picture then).
   When VNC shows instead, a line under the bars says why in plain words: the video stopped, the Mac is locked, the
@@ -974,8 +973,8 @@ hub's relays and the node's direct routes; the iPhone's side comes next.
 - **The iPhone** (`apple/Modules/ScreenShare/ScreenLinkRoutes.swift`): on since the acceptance before real devices passed
   (a simulator on a real hub and a Mac on the same LAN: the direct route within a second, back on the relay 2.6 s after
   it went silent and 1.1 s after it broke, direct again 39 s after it recovered, every typed byte once). Still to check
-  on a real iPhone: the Tailscale route, the local network question, and Wi-Fi to cellular. `ScreenRoutes.releaseEnabled`
-  false turns it off in the next build; the hub's `screen_link_off` keeps every live screen on its relays at once.
+  on a real iPhone: the Tailscale route, the local network question, and Wi-Fi to cellular. The hub's `screen_link_off`
+  keeps every live screen on its relays at once.
   **Settings › This Device › Live Screen** (`LiveScreenSettingsView`, shown when a computer offers its live screen)
   has one switch, "Choose the Fastest Route Automatically", on by default; turned off, the
   phone asks for no session (everything through the hub, as before) and live sessions move back to their relays at
@@ -1032,9 +1031,8 @@ On a direct route (same network or Tailscale), the live screen's video can ride 
 connection, so a lost packet delays only the frame it belongs to, usually by no round trip, and never slows the stream
 by itself ([#7873](https://github.com/nwverse/persona/issues/7873) has the design and the shaped-link numbers it rests
 on). The node's end is `internal/modules/screen-share/screenlink` (`udp.go`, `udp_wire.go`, `rs.go`); the shared cases are
-`spec/fixtures/screen-udp`. In place: the node's side, offered in `paths` as `"udp": 1`, and the iPhone's, on in
-release builds since the live check against a real Mac (`ScreenRoutes.udpReleaseEnabled` turns it off again; a DEBUG
-build launched with -showScreenUDP has it either way). No setting of its own: the Settings switch for direct routes
+`spec/fixtures/screen-udp`. In place: the node's side, offered in `paths` as `"udp": 1`, and the iPhone's, shipped on
+for direct routes (`ScreenRoutes.udpEnabled`). No setting of its own: the Settings switch for direct routes
 covers it.
 
 - **What rides it**: only the video channel's bytes from the node to the phone, plus the phone's acknowledgements,

@@ -67,10 +67,10 @@ func TestInboxGitHubLegacyLastAliasesWithoutActivity(t *testing.T) {
 		replyPolicySetReviewSnapshot(it, cfg, true)
 		it.ReplyClassifiedOf = record.ReplyPolicyContentVersion(it)
 		it.Suggestion = &InboxSuggestion{Version: 1, Kind: SuggestReply, Text: "Thanks for the review",
-			SourceOf: record.SuggestionReplyTarget(it), ReplyClassifiedOf: it.ReplyClassifiedOf, ReplyPolicy: cloneReplyPolicySnapshot(it.ReplyPolicy)}
+			SourceOf: record.SuggestionReplyTarget(it), ReplyClassifiedOf: it.ReplyClassifiedOf, ReplyPolicy: record.CloneReplyPolicySnapshot(it.ReplyPolicy)}
 		it.Handoffs = []InboxHandoff{{MachineID: "box", SessionID: "sec00001", SourceOf: it.Suggestion.SourceOf}}
 		it.SuggestionAttempts = []*InboxSuggestionAttempt{
-			{Version: 1, Status: suggestionFailed, Retryable: true, ClientID: recoveryFirstID, Proposal: copySuggestion(it.Suggestion),
+			{Version: 1, Status: suggestionFailed, Retryable: true, ClientID: recoveryFirstID, Proposal: record.CopySuggestion(it.Suggestion),
 				Target: it.Suggestion.SourceOf, ContentVersion: it.ReplyClassifiedOf, Category: it.ReplyPolicy.Category,
 				Route: it.ReplyPolicy.Route, PolicyRevision: it.ReplyPolicy.PolicyRevision, Reviewed: true},
 		}
@@ -318,7 +318,7 @@ func TestInboxGitHubLegacyLastRollbackKeepsConcurrentReply(t *testing.T) {
 		at := move.At.Add(time.Second)
 		b.Hold()
 		w := ledger.BeginWrite(it)
-		b.noteSent(it, at)
+		b.NoteSentLocked(it, at)
 		it.Done(at, "replied")
 		b.Settle(w)
 		b.Release()

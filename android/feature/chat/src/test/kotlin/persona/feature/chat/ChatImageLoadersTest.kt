@@ -68,6 +68,21 @@ class ChatImageLoadersTest {
     }
 
     @Test
+    fun trimmingEmptiesEveryCacheAndKeepsTheLoaders() {
+        val loaders = ChatImageLoaders()
+        val generation = Any()
+        val all = listOf("first", "second").map { scope -> loaders.get(scope, generation) { loader() } }
+        val key = MemoryCache.Key("image")
+        all.forEach { it.memoryCache?.set(key, MemoryCache.Value(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImage())) }
+
+        loaders.trimMemory()
+
+        all.forEach { assertNull(it.memoryCache?.get(key)) }
+        assertSame(all[0], loaders.get("first", generation) { error("must reuse") })
+        loaders.retain(emptyMap())
+    }
+
+    @Test
     fun chatPageDoesNotShutdownPairingLoader() {
         val key = SessionKey("machine", "session")
         val pairingLoader = loader()

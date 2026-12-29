@@ -41,15 +41,15 @@ func (s *Service) workbenchInbox(ctx context.Context, lang i18n.Lang, projectLim
 	providerAllowed := s.inboxVisibilityProviders(visCfg)
 	var ids []string
 	var hints inboxview.Hints
-	b := &s.inbox
-	b.Hold()
 	for i := range limit {
-		if it := b.Held().Items()[out[i].ID]; b.VisibilityAllowedLocked(it, visCfg, providerAllowed) {
-			ids = append(ids, it.ID)
-			hints.Capture(it.ID, inboxViewItem(it))
-		}
+		ids = append(ids, out[i].ID)
 	}
-	b.Release()
+	readable := s.inbox.ReadableCopies(ids, visCfg, providerAllowed)
+	ids = ids[:0]
+	for i := range readable {
+		ids = append(ids, readable[i].ID)
+		hints.Capture(readable[i].ID, inboxViewItem(&readable[i]))
+	}
 	if len(ids) == 0 {
 		return out
 	}
@@ -65,10 +65,7 @@ func (s *Service) workbenchInbox(ctx context.Context, lang i18n.Lang, projectLim
 // workbenchItem is the item a card's button names, as listed, while it is open or done within ledger.KeepDone (the list
 // carries only the newest of those, inbox_list_done.go, so it is looked up by id rather than in a list).
 func (s *Service) workbenchItem(id string) (InboxItem, bool) {
-	b := &s.inbox
-	b.Hold()
-	defer b.Release()
-	return b.SnapshotListedLocked(id, time.Now())
+	return s.inbox.SnapshotListed(id, time.Now())
 }
 
 // draftWorkbenchReply is the Inbox action exposed through the registered Lark host. Generation, the test hook,
@@ -85,7 +82,7 @@ func (s *Service) draftWorkbenchReply(ctx context.Context, id, instruction strin
 		// reload must never lend its newer version to the older generated text.
 		g := record.CurrentSuggestion(&live)
 		if !liveOK || g == nil || g.Kind != SuggestReply || g.Version != publishedVersion || g.Text != text {
-			err = errSuggestionStale
+			err = record.ErrSuggestionStale
 		}
 	}
 	cardItem := workbenchItemOf(live)

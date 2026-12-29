@@ -33,6 +33,18 @@ it("loads all clipped text blocks on intent and preserves the bubble's original 
   ]);
 });
 
+it("accepts a generation added after the cached page and never drops an existing one", async () => {
+  const block = input("8#0", "Preview", { full_size: 30000 });
+  const whole = input("8#0", "Whole text", { input_generation: "a".repeat(32) });
+  const load = (record: Item) => starUserText({ ...origin, item: record.id, userInputs: [record] })!();
+  fullItem.mockResolvedValueOnce(whole);
+  await expect(load(block)).resolves.toBe("Whole text");
+  for (const generation of [undefined, "b".repeat(32)]) {
+    fullItem.mockResolvedValueOnce({ ...whole, input_generation: generation });
+    await expect(load({ ...block, input_generation: whole.input_generation })).rejects.toThrow();
+  }
+});
+
 it("rejects a changed or still clipped full item instead of saving its preview", async () => {
   const block = input("line1#0", "Short preview", { full_size: 30_000, source_fingerprint: "a".repeat(32) });
   const load = starUserText({ ...origin, item: block.id, userInputs: [block] });

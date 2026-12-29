@@ -17,12 +17,39 @@ func TestOutboundPrivacyNumericPIIRefinement(t *testing.T) {
 		{name: "16-digit non-card platform ID", text: "Cluster job 8800123456789012 is healthy.", want: false},
 		{name: "14-digit timestamp", text: "Snapshot 20261201143000 uploaded.", want: false},
 		{name: "approval card wording with snowflake ID", text: "Approval card ix_123 for thread 7001234567890123456 and token usage 19000012345678901.", want: false},
+		// Bare 10-digit business IDs (requirement/board/batch tickets, numeric SHAs) must not look like US phones.
+		{name: "requirement ID", text: "需求 7200000001 的低成功率仍需全量会话分析。", want: false},      // i18n-ignore: test fixture
+		{name: "board ID", text: "核查 7200000001 看板及缺失的 8 条会话。", want: false},             // i18n-ignore: test fixture
+		{name: "batch ID", text: "早批 POST 8000000001 于 12-27 09:50:40 成功。", want: false}, // i18n-ignore: test fixture
+		{name: "numeric short commit SHA", text: "再次合并最新 main（4770000001/#16279）。", want: false},
+		{name: "English requirement wording around 10-digit ID", text: "Requirement 7200000002 was rebound and recalculated.", want: false},
+		{name: "batch instance ID in engineering prose", text: "Natural daily instance 8000000002 succeeded at 12:52:18.", want: false},
+		{name: "phone context does not carry across blank line", text: "Call me back.\n\nRequirement 7200000001 is open.", want: false},
 		{name: "18-digit invalid province ID", text: "Record 779999999999999999 synced.", want: false},
 		{name: "18-digit invalid Resident ID checksum", text: "Build ID 110101199001010016 succeeded.", want: false},
 		{name: "18-digit invalid calendar date", text: "Build ID 11010119900230001X succeeded.", want: false},
 		{name: "16-digit non-Luhn Visa prefix without context", text: "Trace 4111111111111112 completed.", want: false},
 		{name: "engineering ID after blank line does not inherit prior paragraph context", text: "Bank account summary complete.\n\nCluster job 8800123456789012 is healthy.", want: false},
 		{name: "engineering service account ID stays clear", text: "Service account 8800123456789012 synced cleanly.", want: false},
+
+		// Genuine phone numbers in every supported format MUST keep triggering.
+		{name: "US bare 10-digit phone is now context-gated but explicit phone wording matches", text: "Call me at 4155550142.", want: true},
+		{name: "US hyphenated phone", text: "reach me at 415-555-0142", want: true},
+		{name: "US space-grouped phone", text: "phone 415 555 0142", want: true},
+		{name: "US dot-separated phone", text: "tel. 415.555.0142", want: true},
+		{name: "US parenthesized phone", text: "My number is (415) 555-0142.", want: true},
+		{name: "US parenthesized no separator", text: "(415)5550142", want: true},
+		{name: "E.164 phone with country code", text: "+1 (202) 555-0142", want: true},
+		{name: "Chinese mobile", text: "手机号 13812345678", want: true},
+		{name: "Chinese mobile bare without label still matches number shape", text: "13812345678", want: true},
+		{name: "Chinese landline with area code", text: "座机 010-88886666", want: true},
+		{name: "Chinese landline parenthesized area code", text: "电话 (010) 88886666", want: true},
+		{name: "Chinese phone context around bare 10 digits", text: "联系电话：4155550142", want: true}, // i18n-ignore: test fixture
+		{name: "English phone context around bare 10 digits", text: "Phone: 4155550142", want: true},
+		{name: "international phone with country code", text: "+44 20 7946 0958", want: true},
+		{name: "international phone no separators", text: "+8613812345678", want: true},
+		{name: "version decimal plus digits is not a phone", text: "按MR均值+2.3 12345678 tokens截断", want: false},
+		{name: "upgrade date path is not a landline", text: ".scratch/hindsight-upgrade-20261228-0123-45678901/REPORT.md", want: false},
 
 		// Genuine Luhn-valid payment cards MUST trigger even without keywords.
 		{name: "Visa 16-digit Luhn valid", text: "Card 4111111111111111", want: true},

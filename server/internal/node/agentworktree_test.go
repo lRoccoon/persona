@@ -81,13 +81,13 @@ func TestAgentWorktree(t *testing.T) {
 	}
 	// an agent still in it
 	w.n.mu.Lock()
-	seedLiveAgentLocked(w.n, "live", host.Agent{Agent: "claude", Cwd: filepath.Join(a.Path, "sub"), AgentStatus: proto.StatusWorking})
+	seedLiveAgent(w.n, "live", host.Agent{Agent: "claude", Cwd: filepath.Join(a.Path, "sub"), AgentStatus: proto.StatusWorking})
 	w.n.mu.Unlock()
 	if _, err := w.n.worktreeRemove(ctx, "", a.Path, false, false); refusalCode(err) != "worktree_in_use" {
 		t.Fatalf("an agent in it: %v", err)
 	}
 	w.n.mu.Lock()
-	deleteLiveAgentLocked(w.n, "live")
+	deleteLiveAgent(w.n, "live")
 	w.n.mu.Unlock()
 	// removed, the branch kept (its commit is not on main)
 	if r, err := w.n.worktreeRemove(ctx, "", a.Path, false, false); err != nil || !r.Removed || r.BranchDeleted {

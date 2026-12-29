@@ -155,11 +155,20 @@ func HasCredential(text string) bool {
 
 // High-confidence privacy signals (credentials are checked via HasCredential; long 13-19 digit candidates are
 // validated separately by hasLongNumericPIISignal so plain Snowflake/platform/chat/task IDs do not false-positive).
+// Plain runs of exactly 10 digits are likewise business/task/order IDs as often as phone numbers, so they are
+// handled by hasPlainPhoneSignal below and only match with phone or financial/identity context.
 var outboundPrivacySignals = lazyre.New("(?i)" + strings.Join([]string{
 	// Common mobile / phone numbers and US SSNs.
 	`\b1[3-9](?:[ .-]?[0-9]){9}\b`,
-	`\+\d(?:[ .-]?(?:\d|\(\d{2,4}\))){7,14}\b`,
-	`(?:\(\d{3}\)|\b\d{3})[ .-]?\d{3}[ .-]?\d{4}\b`,
+	// International numbers are matched by outboundInternationalPhoneCandidate and validated in
+	// hasInternationalPhoneSignal, because the loose separator grammar also matches version/decimal expressions.
+	// Formatted area-code numbers are strong phone syntax (parentheses or at least one separator between the
+	// 3-3-4 groups); a bare 10-digit run is intentionally not matched here.
+	`(?:\(\d{3}\)[ .-]?\d{3}[ .-]?\d{4}|\b\d{3}(?:[ .-]\d{3}[ .-]?\d{4}|[ .-]?\d{3}[ .-]\d{4}))\b`,
+	// Chinese landlines (010-12345678, (010) 12345678). The consumed prefix excludes path/version segments such
+	// as "upgrade-20261228-0123-45678901", where a hyphen/dot/slash immediately precedes the 0-prefixed group.
+	`(?:^|[^\w./-])0\d{2,3}[-.]\d{7,8}\b`,
+	`\(0\d{2,3}\)[ .-]?\d{7,8}\b`,
 	`\b\d{3}-\d{2}-\d{4}\b`,
 	// Fields that identify a particular document, account or medical record.
 	`\b(?:medical records?|patient records?|medical diagnosis|lab results?|prescription|passport number|national id number|social security number|bank account number|routing number)\b`,
@@ -173,6 +182,44 @@ var outboundPrivacySignals = lazyre.New("(?i)" + strings.Join([]string{
 // Candidate 13-19 digit numbers and 18-character Resident IDs ending in X/x (optionally grouped with spaces, dots or hyphens).
 // Restrict branch 1 to trailing X/x so RE2 leftmost-first matching does not truncate 19-digit numbers at 18 digits.
 var outboundLongDigitCandidate = lazyre.New(`(?i)\b[0-9](?:[ .-]?[0-9]){16}[ .-]?x\b|\b[0-9](?:[ .-]?[0-9]){12,18}\b`)
+
+// International phone candidates keep the historical loose grammar; validation rejects decimal/version expressions
+// such as "+2.3 12345678" where the dot separates a major/minor version rather than phone grouping.
+var outboundInternationalPhoneCandidate = lazyre.New(`\+\d(?:[ .-]?(?:\d|\(\d{2,4}\))){7,14}\b`)
+
+func hasInternationalPhoneSignal(normalized string) bool {
+	for _, raw := range outboundInternationalPhoneCandidate.FindAllString(normalized, -1) {
+		if looksLikeInternationalPhone(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeInternationalPhone(raw string) bool {
+	digits := compactNumericCandidate(raw)
+	if len(digits) < 8 || len(digits) > 15 {
+		return false
+	}
+	// A version expression such as "+2.3 12345678" groups a one-digit major and a one-digit minor revision with a
+	// dot. A dotted real number such as "+1.202.555.0142" has a multi-digit group after the dot, so it still matches.
+	if strings.Contains(raw, "(") {
+		return true
+	}
+	dot := strings.Index(raw, ".")
+	if dot <= 1 || dot > 2 {
+		return true
+	}
+	next := dot + 1
+	groupEnd := next
+	for groupEnd < len(raw) && raw[groupEnd] >= '0' && raw[groupEnd] <= '9' {
+		groupEnd++
+	}
+	if groupEnd-next == 1 {
+		return false
+	}
+	return true
+}
 
 // Candidate uppercase canonical IBANs (ISO 13616) validated by country length and Mod-97-10 checksum.
 var outboundIBANCandidate = lazyre.New(`\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b`)
@@ -189,7 +236,10 @@ func HasSignal(normalized string) bool {
 	if HasCredential(normalized) || outboundPrivacySignals.MatchString(normalized) {
 		return true
 	}
-	if hasValidIBAN(normalized) {
+	if hasValidIBAN(normalized) || hasInternationalPhoneSignal(normalized) {
+		return true
+	}
+	if hasPlainPhoneSignal(normalized) {
 		return true
 	}
 	return hasLongNumericPIISignal(normalized)
@@ -206,6 +256,26 @@ func hasLongNumericPIISignal(normalized string) bool {
 	for _, span := range outboundLongDigitCandidate.FindAllStringIndex(normalized, -1) {
 		compact := compactNumericCandidate(normalized[span[0]:span[1]])
 		if isValidPaymentCard(compact) || isValidResidentID(compact) || hasNumericPIIContext(normalized, span[0], span[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// Bare 10-digit runs are ambiguous: requirement/board/batch IDs, numeric commit SHAs and phone numbers share the
+// same shape, and even a valid NANP area code does not separate them. Match such a run only when phone wording
+// surrounds it. Formatted numbers (parentheses/separators), country-code numbers and 11-digit mobile numbers are
+// matched by the strong branches above and do not need context.
+var outboundContextGatedPhoneCandidate = lazyre.New(`\b\d{10}\b`)
+
+var outboundPhoneContext = lazyre.New("(?i)" + strings.Join([]string{
+	`\b(?:phone|mobile|cell(?:ular)?|telephone|tel|fax|call(?:ing|ed|back)?|dial(?:ed|ing)?|contact(?:ed)?|reach(?:able)?)\b`,
+	`电话|手机|座机|拨打|致电|来电|通话|传真|分机|联系电话|联系方式|联系号码|电话号码|手机号`, // i18n-ignore: matches words in an outgoing message
+}, "|"))
+
+func hasPlainPhoneSignal(normalized string) bool {
+	for _, span := range outboundContextGatedPhoneCandidate.FindAllStringIndex(normalized, -1) {
+		if outboundPhoneContext.MatchString(numericContextWindow(normalized, span[0], span[1])) {
 			return true
 		}
 	}
@@ -286,6 +356,12 @@ func compactNumericCandidate(raw string) string {
 }
 
 func hasNumericPIIContext(text string, start, end int) bool {
+	return outboundNumericPIIContext.MatchString(numericContextWindow(text, start, end))
+}
+
+// numericContextWindow returns the text around a candidate on the same paragraph (bounded runes),
+// so context words from an earlier blank-line-separated paragraph do not carry over.
+func numericContextWindow(text string, start, end int) string {
 	left := start
 	sawNL, onlyHSpace := false, false
 	for runes := 0; left > 0 && runes < 80; runes++ {
@@ -314,7 +390,7 @@ func hasNumericPIIContext(text string, start, end int) bool {
 		}
 		right += size
 	}
-	return outboundNumericPIIContext.MatchString(text[left:start] + " " + text[end:right])
+	return text[left:start] + " " + text[end:right]
 }
 
 func luhnValid(digits string) bool {

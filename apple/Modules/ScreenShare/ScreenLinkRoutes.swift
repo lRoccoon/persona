@@ -12,33 +12,13 @@ import PersonaScreenKit
 enum ScreenRoutes {
     nonisolated static let log = Logger(subsystem: "persona", category: "screen-link")
 
-    /// Direct routes ship on since the acceptance before real devices passed (#6398); false again turns them off in the
-    /// next build, and the hub's `screen_link_off` keeps every live screen on its relays without one. A DEBUG build
-    /// launched with -showScreenRoutes has them whatever this says.
-    nonisolated static let releaseEnabled = true
+    /// Whether this phone asks the hub for a screen session: direct routes shipped on (#6398) and follow the Settings
+    /// switch (on by default); the hub's `screen_link_off` still keeps every live screen on its relays when needed.
+    nonisolated static var enabled: Bool { ScreenRoutePrefs.automatic }
 
-    /// Whether this app offers direct routes at all (Settings shows the switch only then).
-    nonisolated static var offered: Bool {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-showScreenRoutes") { return true }
-        #endif
-        return releaseEnabled
-    }
-
-    /// Whether this phone asks the hub for a screen session: offered, and the Settings switch on (it is by default).
-    nonisolated static var enabled: Bool { offered && ScreenRoutePrefs.automatic }
-
-    /// The video over UDP on direct routes (#7873), never on cellular: on in release builds since the live check against
-    /// a real Mac. False turns it off again; a DEBUG build launched with -showScreenUDP has it either way. It needs
-    /// direct routes on: the same Settings switch covers it.
-    nonisolated static let udpReleaseEnabled = true
-
-    nonisolated static var udpEnabled: Bool {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-showScreenUDP") { return enabled }
-        #endif
-        return udpReleaseEnabled && enabled
-    }
+    /// The video over UDP on direct routes (#7873), never on cellular: shipped on and covered by the same Settings
+    /// switch as direct routes.
+    nonisolated static var udpEnabled: Bool { enabled }
 
     /// The Settings switch went off: live sessions go back to their relays and close their direct connections now.
     @MainActor static func turnedOff() {

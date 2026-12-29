@@ -47,7 +47,11 @@ func (e *Engine) pruneDocs(now time.Time, sel *Selection) int {
 		if linked[KindDoc+"/"+SafeID(c.id)] {
 			continue
 		}
-		if st.removeExpiredDoc(c.id, now, c.days) {
+		removed, err := st.removeExpiredDoc(c.id, now, c.days)
+		if err != nil {
+			e.logf("kb: failed to withdraw expired document: %v", err)
+		}
+		if removed {
 			gone = append(gone, c.id)
 		}
 	}
@@ -75,8 +79,9 @@ func docExpired(it *Item, now time.Time, days int) bool {
 // collect or an edit between the scan and now (a newer time, a pin) keeps it. A later write of an item read before
 // the delete finds it gone and does not bring it back (putEntity skips a persisted item that is no longer there;
 // CollectItems' update keeps that mark through carryOver's Tagging). A new value (a source listing it again) may.
-func (s *Store) removeExpiredDoc(id string, now time.Time, days int) bool {
+func (s *Store) removeExpiredDoc(id string, now time.Time, days int) (bool, error) {
 	s.metaMu.Lock()
+	var err error
 	it, ok := s.Item(KindDoc, id)
 	path := s.entityPath(KindDoc, id)
 	removed := ok && docExpired(it, now, days) && os.Remove(path) == nil
@@ -87,10 +92,11 @@ func (s *Store) removeExpiredDoc(id string, now time.Time, days int) bool {
 		}
 		s.bumpMutationVersion()
 		s.bumpCountsVersion()
+		err = s.withdrawPrivateSummaryLocked(KindDoc, id)
 	}
 	s.metaMu.Unlock()
 	if removed {
 		s.notify(KindDoc, id, "metadata")
 	}
-	return removed
+	return removed, err
 }
