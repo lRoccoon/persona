@@ -13,10 +13,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import persona.core.contracts.AgentState
 import persona.core.contracts.FeedItem
 import persona.core.contracts.PlanTask
+import persona.core.contracts.Session
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
+import persona.core.contracts.TodoAgent
 import persona.core.domain.lines.ChatLine
 
 /** Replays spec/fixtures/plan-continuation/cases.json through the lines and cards an Assistant chat draws. */
@@ -79,6 +82,63 @@ class PlanContinuationFixtureTest {
         assertEquals(listOf("a", "a", "a"), listOf(task.continues, task.reuseTodo, task.reservedTodoId))
         val sent = json.parseToJsonElement(json.encodeToString(PlanTask.serializer(), task)).jsonObject
         for (key in listOf("continues", "reuse_todo", "reserved_todo_id")) assertNull(key, sent[key]?.text())
+    }
+
+    /**
+     * From launch to cancelled and off the list, for a to-do another conversation took over: this feed never gets that
+     * plan, and the card is starting only before its to-do is named.
+     */
+    @Test fun aPlanTakenOverFromAnotherConversationIsNeverStartingAgain() {
+        fun hour(h: Int, m: Int = 0) = "2026-11-10T%02d:%02d:00Z".format(h, m)
+        val mark = 1_794_297_660_000
+        fun plan(todoId: String?, seq: Long?) =
+            TaskPlan("a", conversation, listOf(PlanTask("t", todoId = todoId, todoWriteSeq = seq, reservedTodoId = "t")), "started", hour(8))
+        fun todo(vararg agents: TodoAgent, doneAt: String? = null) =
+            Todo("t", "t", origin = conversation, planId = "a", agents = agents.toList(), doneAt = doneAt, cancelledAt = doneAt)
+        fun card(plan: TaskPlan, todo: Todo?): AgentHandoff {
+            val line = FeedItem("line", conversation, plan.createdAt, "plan", plan.id)
+            val task = AssistantTaskCards.lines(emptyList(), listOf(line), mapOf("a" to plan), listOfNotNull(todo), inline = true)
+                .filterIsInstance<ChatLine.Extra>().mapNotNull { it.payload as? DispatchHint }.single().tasks.single()
+            return taskHandoffs(todo, PlannedHandoff(key = task.key!!, title = task.title, todoId = task.todoId, todoWriteSeq = task.todoWriteSeq,
+                tenure = task.tenure, successor = task.successor), feedWake(task.wake), mapOf("a" to plan),
+                sync = HandoffTodoSync(loaded = true, syncedWriteSeq = mark)).single()
+        }
+        fun session(state: String) = json.decodeFromString<Session>(
+            """{"machine_id":"m","session_id":"first","state":"$state","status":"working"}""")
+        val first = TodoAgent("m", "first", linkedAt = hour(8, 1))
+        val letGo = first.copy(releasedAt = hour(12))
+        val third = TodoAgent("m", "third", linkedAt = hour(12, 1))
+
+        // launching: started, its to-do not made yet, so no mark
+        val launching = card(plan(null, null), null)
+        assertEquals(listOf(null, false), listOf(launching.missingTodoId, launching.ended))
+        // running: the to-do's own state
+        val running = card(plan("t", mark), todo(first))
+        assertEquals("first" to false, running.sessionId to running.superseded)
+        // taken over, then cancelled there: only its own Agent, done whatever that Agent does on another task
+        val taken = plan(null, mark)
+        for (held in listOf(todo(third, letGo), todo(third.copy(releasedAt = hour(13)), letGo, doneAt = hour(13)))) {
+            val card = card(taken, held)
+            assertEquals("first" to true, card.sessionId to card.superseded)
+            for (state in listOf("working", "needs_you", "idle")) assertNull(card.earlierAgentState(session(state), closed = held.doneAt != null))
+        }
+        // it started no Agent: the task's newest one, with the to-do's state
+        val bare = card(taken, todo(third))
+        assertEquals("third" to false, bare.sessionId to bare.superseded)
+        // reopened after enough later tasks closed: the list no longer has the row
+        val gone = card(taken, null)
+        assertEquals(listOf("t", true), listOf(gone.missingTodoId, gone.ended))
+    }
+
+    /** Before the takeover lets the Agent go, an earlier card still says when that Agent needs its owner. */
+    @Test fun anEarlierPlansCardReportsOnlyItsOwnAgent() {
+        fun session(state: String) = json.decodeFromString<Session>("""{"machine_id":"m","session_id":"s","state":"$state"}""")
+        val card = AgentHandoff("k", "t", HandoffWake.Created, "m", "s", superseded = true)
+        assertEquals(AgentState.Working, card.earlierAgentState(session("working"), closed = false))
+        assertEquals(AgentState.NeedsYou, card.earlierAgentState(session("needs_you"), closed = false))
+        for (state in listOf("idle", "unread", "offline")) assertNull(card.earlierAgentState(session(state), closed = false))
+        assertNull(card.earlierAgentState(session("working"), closed = true))
+        assertNull(card.earlierAgentState(null, closed = false))
     }
 
     /** An Agent the first plan failed to start is not why the plan that carried the to-do on has none yet. */

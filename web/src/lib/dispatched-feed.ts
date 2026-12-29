@@ -16,8 +16,9 @@ function runsTodo(task: PlanTask, id: string): boolean {
 
 /** The to-do plan task i ran on: its todo_id, or, once a later plan continued that to-do and cleared it (#11854), the
  *  one it continued or reused, else the id the hub kept for the one it made, else the one only this task can have made
- *  (the to-do keeps the plan it came from). The kept id counts once the list or one of the `others` plans names it:
- *  until then the to-do may still be ahead. A task that failed to start keeps none: its card says why. */
+ *  (the to-do keeps the plan it came from). The hub writes `todo_write_seq` with the link and a takeover clears the link
+ *  alone, so the mark says the to-do was made. Without it (still launching, or a plan from before it) the kept id counts
+ *  once the list or one of the `others` plans names it. A task that failed to start keeps none: its card says why. */
 export function planTaskTodo(plan: TaskPlan, i: number, todos: readonly Todo[], others: readonly TaskPlan[] = []): string | undefined {
   const task = plan.tasks[i];
   if (!task) return undefined;
@@ -25,7 +26,7 @@ export function planTaskTodo(plan: TaskPlan, i: number, todos: readonly Todo[], 
   if (task.error || plan.state !== "started") return undefined;
   if (task.continues || task.reuse_todo) return task.continues || task.reuse_todo;
   const kept = task.reserved_todo_id;
-  if (kept && (todos.some((x) => x.id === kept) || others.some((p) => p.tasks.some((x) => runsTodo(x, kept))))) return kept;
+  if (kept && (task.todo_write_seq || todos.some((x) => x.id === kept) || others.some((p) => p.tasks.some((x) => runsTodo(x, kept))))) return kept;
   const bare = plan.tasks.filter((x) => lostTodo(x) && !x.continues && !x.reuse_todo);
   const held = new Set(plan.tasks.map((x) => x.todo_id || x.continues || x.reuse_todo).filter(Boolean));
   const made = todos.filter((x) => x.plan_id === plan.id && !held.has(x.id));
@@ -36,8 +37,9 @@ export interface PlanTaskRun {
   id: string;
   /** When the next plan took the to-do over: an Agent linked from then on is not this plan's. */
   until?: number;
-  /** Where the plan that carried the to-do on has its own card for it: this conversation or another one. */
-  successor?: "here" | "elsewhere";
+  /** Where the plan that carried the to-do on has its own card for it: this conversation, another one, or `unseen`: the
+   *  hub cleared the link, so a plan took the to-do over, but a feed names only its own page's plans. */
+  successor?: "here" | "elsewhere" | "unseen";
 }
 
 /** What plan task i ran and, when a later plan carried that to-do on, how long and who did. The rules are iOS's
@@ -54,7 +56,8 @@ export function planTaskRun(plan: TaskPlan, i: number, plans: Readonly<Record<st
   return {
     id,
     until: later.length > 0 ? Math.min(...later.map(at)) : undefined,
-    successor: holders.length === 0 ? undefined : holders.some((p) => p.conversation === plan.conversation) ? "here" : "elsewhere",
+    successor: holders.length === 0 ? (plan.tasks[i]?.todo_write_seq ? "unseen" : undefined)
+      : holders.some((p) => p.conversation === plan.conversation) ? "here" : "elsewhere",
   };
 }
 

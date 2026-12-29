@@ -20,3 +20,9 @@ A case holds the plans and to-dos as the hub sends them. Every plan of `conversa
 
 A plan's own Agents are those linked from its line on and before the next plan that took the to-do over. A plan that
 made its to-do has no lower bound. One that failed to start, or still waits for permission, takes nothing over.
+
+The `taken-over-by-a-plan-not-loaded` cases hold what a client really gets when the to-do was continued in another
+conversation: a feed names only its own page's plans. The hub writes `todo_write_seq` with `todo_id` and a takeover
+clears `todo_id` alone (`TestContinuationAfterMainHandoverRetiresFormerConversationBinding`), so the mark without the
+link says some plan took the to-do over. Nothing says when, so the plan's own Agents are those the task let go of. A case
+without the mark is a plan still launching, or one from a hub before it.

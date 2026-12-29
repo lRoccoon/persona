@@ -98,11 +98,66 @@ struct PlanContinuationTests {
              "state":"\(state)","status":"idle","turn_error":"boom"}
             """.utf8))
         }
-        #expect(DispatchHandoffCard.earlierState(nil, closed: false) == .done)
-        #expect(DispatchHandoffCard.earlierState(try session("idle"), closed: false) == .done)
-        #expect(DispatchHandoffCard.earlierState(try session("unread"), closed: false) == .done)
-        #expect(DispatchHandoffCard.earlierState(try session("working"), closed: false) == .working)
-        #expect(DispatchHandoffCard.earlierState(try session("needs_you"), closed: false) == .needsYou)
-        #expect(DispatchHandoffCard.earlierState(try session("working"), closed: true) == .done)
+        #expect(DispatchHandoffCard.earlierState(nil, over: false) == .done)
+        #expect(DispatchHandoffCard.earlierState(try session("idle"), over: false) == .done)
+        #expect(DispatchHandoffCard.earlierState(try session("unread"), over: false) == .done)
+        #expect(DispatchHandoffCard.earlierState(try session("working"), over: false) == .working)
+        #expect(DispatchHandoffCard.earlierState(try session("needs_you"), over: false) == .needsYou)
+        // let go of, or the task closed: what the Agent does since is another task's
+        #expect(DispatchHandoffCard.earlierState(try session("working"), over: true) == .done)
+        #expect(DispatchHandoffCard.earlierState(try session("needs_you"), over: true) == .done)
+    }
+
+    /// From launch to cancelled and off the list, for a to-do another conversation took over: this feed never gets that
+    /// plan, and the card is starting only before its to-do is named.
+    @Test func aPlanTakenOverFromAnotherConversationIsNeverStartingAgain() throws {
+        let mark: UInt64 = 1_794_297_660_000
+        func plan(_ fields: String) throws -> TaskPlan {
+            try JSON.decoder.decode(TaskPlan.self, from: Data(#"""
+            {"id":"a","conversation":"main","state":"started","created_at":"2026-11-10T08:00:00Z","tasks":[
+             {"title":"t","prompt":"p","machine":"m","cwd":"/p","reserved_todo_id":"t"\#(fields)}]}
+            """#.utf8))
+        }
+        func todo(_ agents: String, _ fields: String = "") throws -> TodoItem {
+            try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t","title":"t","origin":"main","plan_id":"a","created_at":"2026-11-10T08:00:00Z","agents":[\#(agents)]\#(fields)}
+            """#.utf8))
+        }
+        func drawn(_ plan: TaskPlan, _ todo: TodoItem?) throws -> DispatchedTasks.Entry {
+            let line = FeedItem(id: "line", conversation: "main", at: try #require(plan.createdAt), kind: .plan, ref: "a", body: nil)
+            let entries = try #require(DispatchedTasks.entries(for: line, plans: ["a": plan], titleOf: { $0 == todo?.id ? todo?.title : nil },
+                                                               fallback: "Task"))
+            let cards = entries.flatMap { DispatchedTasks.cards(of: $0, todo: $0.todoID == todo?.id ? todo : nil) }
+            #expect(cards.count == 1)
+            return try #require(cards.first)
+        }
+        func unstarted(_ entry: DispatchedTasks.Entry, synced: UInt64) -> DispatchHandoffCard.Meta {
+            DispatchHandoffCard.resolveUnstartedMeta(entry: entry, todo: nil, superseded: nil, startFailureCard: nil, fallbackFailure: nil,
+                                                     sync: .init(loaded: true, syncedWriteSeq: synced))
+        }
+        let ran = #"{"machine_id":"m","session_id":"first","linked_at":"2026-11-10T08:01:00Z""#
+        let next = #"{"machine_id":"m","session_id":"third","linked_at":"2026-11-10T12:01:00Z""#
+        let letGo = ran + #","released_at":"2026-11-10T12:00:00Z"}"#
+
+        // launching: started, its to-do not made yet, so no mark
+        let launching = try drawn(plan(""), nil)
+        #expect(launching.todoID == nil && unstarted(launching, synced: mark) == .starting)
+        // running: the to-do's own state
+        let running = try drawn(plan(#","todo_id":"t","todo_write_seq":\#(mark)"#), todo(ran + "}"))
+        #expect(running.sessionID == "first" && running.successor == nil)
+        // taken over, then cancelled there: only its own Agent, let go of
+        let taken = try plan(#","todo_write_seq":\#(mark)"#)
+        for held in [try todo(next + "}," + letGo),
+                     try todo(next + #","released_at":"2026-11-10T13:00:00Z"},"# + letGo,
+                              #","done_at":"2026-11-10T13:00:00Z","cancelled_at":"2026-11-10T13:00:00Z""#)] {
+            let card = try drawn(taken, held)
+            #expect(card.sessionID == "first" && card.successor == .unseen && card.releasedAt != nil)
+        }
+        // it started no Agent: the task's newest one, with the to-do's state
+        let bare = try drawn(taken, todo(next + "}"))
+        #expect(bare.sessionID == "third" && bare.successor == nil)
+        // reopened after enough later tasks closed: the list no longer has the row
+        let gone = try drawn(taken, nil)
+        #expect(gone.todoID == "t" && unstarted(gone, synced: mark) == .gone)
     }
 }

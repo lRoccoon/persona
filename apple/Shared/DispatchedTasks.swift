@@ -62,8 +62,9 @@ nonisolated enum DispatchedTasks {
         func contains(_ at: Date) -> Bool { from.map { at >= $0 } ?? true && until.map { at < $0 } ?? true }
     }
 
-    /// Where the plan that carried a to-do on has its own card for it: in the same conversation or in another one.
-    enum Successor: Equatable, Sendable { case here, elsewhere }
+    /// Where the plan that carried a to-do on has its own card for it: in the same conversation, in another one, or
+    /// `unseen`: the hub cleared the link, so a plan took the to-do over, but a feed names only its own page's plans.
+    enum Successor: Equatable, Sendable { case here, elsewhere, unseen }
 
     /// How long an older hub's explicit refetch must remain missing before a card may call the task gone.
     static let todoLegacyGrace: TimeInterval = 2
@@ -149,12 +150,14 @@ nonisolated enum DispatchedTasks {
     /// card in the chat and is not repeated here (the Web's `excludeSpawned`).
     /// A plan whose to-do a later one carried on keeps the Agents it started itself (#11854). One that started none has
     /// nothing of its own to show: the later plan's card in the same chat stands for the task, and without one there
-    /// the card is the task's newest Agent.
+    /// the card is the task's newest Agent. An unseen plan cannot say when it took over; taking over lets the earlier
+    /// Agents go, so one still on the task is not this plan's.
     static func cards(of entry: Entry, todo: TodoItem?, excludeSpawned: Bool = false) -> [Entry] {
         if entry.covered { return [entry] }
         var started = (todo?.agents ?? []).filter { ($0.startError ?? "").isEmpty && !$0.sessionID.isEmpty }
         if excludeSpawned { started = started.filter { $0.source != "spawned" } }
         var shown = entry.tenure.map { ownAgents(started, in: $0, superseded: entry.successor != nil) } ?? handoffAgents(started)
+        if entry.successor == .unseen { shown = shown.filter { !$0.isActive } }
         var entry = entry
         if shown.isEmpty, let successor = entry.successor {
             if successor == .here { return [] }
@@ -215,17 +218,20 @@ nonisolated enum DispatchedTasks {
         }
         guard task.lostLink else { return PlanRun(todoID: task.todoID) }
         let others = plans.values.filter { $0.id != plan.id && $0.state == .started }
-        // An id only kept for a to-do may still be ahead of it: the task is starting until the to-do or a later plan names it
+        // The hub writes the mark with the link, and a takeover clears the link alone. Without the mark (still launching, or
+        // a plan from before it) the kept id counts once the to-do or a later plan names it.
+        let taken = (task.todoWriteSeq ?? 0) > 0
         let reserved = nonBlank(task.reservedTodoID).flatMap { id in
-            known(id) || others.contains { $0.tasks.contains { $0.runs(id) } } ? id : nil
+            taken || known(id) || others.contains { $0.tasks.contains { $0.runs(id) } } ? id : nil
         }
         guard let id = carried ?? reserved ?? onlyMade(by: plan, madeBy: madeBy) else { return PlanRun(todoID: task.todoID) }
         let start = plan.createdAt ?? since
         let later = others.filter { ($0.createdAt ?? .distantPast) > start && $0.tasks.contains { $0.runs(id) } }
         let holders = others.filter { $0.tasks.contains { !$0.isCoveredOrSkipped && $0.todoID == id } } + later
+        let successor: Successor? = holders.isEmpty ? (taken ? .unseen : nil)
+            : holders.contains { $0.conversation == plan.conversation } ? .here : .elsewhere
         let tenure = Tenure(from: carried == nil ? nil : since, until: later.compactMap(\.createdAt).min())
-        return PlanRun(todoID: id, tenure: tenure == Tenure() ? nil : tenure,
-                       successor: holders.isEmpty ? nil : holders.contains { $0.conversation == plan.conversation } ? .here : .elsewhere)
+        return PlanRun(todoID: id, tenure: successor == nil && tenure == Tenure() ? nil : tenure, successor: successor)
     }
 
     /// The one to-do only this task can have made, for a plan from before the hub kept its id (the web's `planTaskTodo`).

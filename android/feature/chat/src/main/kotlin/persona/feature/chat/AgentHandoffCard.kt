@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import java.time.ZoneId
+import persona.core.contracts.CoreText
 import persona.core.contracts.PaseoAgent
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -57,6 +58,7 @@ import persona.core.domain.tasks.PlannedHandoff
 import persona.core.domain.tasks.PrerequisiteWait
 import persona.core.domain.tasks.StartCause
 import persona.core.domain.tasks.StartFailurePlain
+import persona.core.domain.tasks.earlierAgentState
 import persona.core.domain.tasks.effectiveDoneAt
 import persona.core.domain.tasks.feedWake
 import persona.core.domain.tasks.startFailurePlain
@@ -262,7 +264,7 @@ private fun HandoffBadge(wake: HandoffWake) {
 private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean, closed: Boolean) {
     val palette = PersonaTheme.palette
     if (agent) {
-        val at = AssistantLines.time(session?.activityAt ?: session?.updatedAt ?: handoff.releasedAt.takeIf { handoff.superseded })
+        val at = AssistantLines.time(handoff.releasedAt?.takeIf { handoff.superseded } ?: session?.activityAt ?: session?.updatedAt)
         // a later plan carried the task on: its card says what holds the task, this one only how its own Agent is (#11854)
         val open = !closed && !handoff.superseded
         // the minute tick, so a usage limit's line and Continue change when its grace ends
@@ -281,7 +283,8 @@ private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean
                 color = palette.danger.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             return
         }
-        val status = session?.status()
+        val over = handoff.superseded && handoff.earlierAgentState(session, closed) == null
+        val status = if (over) Status.Idle else session?.status()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
             if (at != null) {
                 JIcon(PersonaIcons.time, decorative = true, size = Tokens.Size.markXS, tint = palette.ink2)
@@ -295,7 +298,8 @@ private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean
                 Text("·", style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1)
                 JStatusDot(status)
                 val attention = status == Status.NeedsYou
-                Text(status.localizedLabel, style = PersonaTheme.type.caption, maxLines = 1, softWrap = false,
+                Text(if (over) CoreText.of(CoreText.Key.StateDone).text() else status.localizedLabel,
+                    style = PersonaTheme.type.caption, maxLines = 1, softWrap = false,
                     color = if (attention) palette.status(Status.NeedsYou).text else palette.ink2)
             }
         }

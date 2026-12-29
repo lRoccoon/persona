@@ -15,6 +15,7 @@ import { isSettledDispatchedFeed } from "../../lib/dispatched-feed";
 export { isSettledDispatchedFeed, isSettledDispatchedTodo, planTaskRun, planTaskTodo } from "../../lib/dispatched-feed";
 import { startFailureCardLine } from "../../lib/start-failure";
 import { failedToStart, interruption, isSupersededFailedStart, todoStatus, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoStatus } from "../../lib/todos";
+import type { AgentPhase } from "../../lib/agent-view-wire";
 import { stateOf, when } from "../../lib/format";
 import { stateName, waitName, type StateName } from "../../lib/state-labels";
 import { ensureTodo, taskSessionLookup, useStore, type State } from "../../lib/store";
@@ -127,6 +128,14 @@ export function lastActive(session: Pick<Session, "activity_at" | "updated_at"> 
   return words ? t("assistant-tasks.handoff_last_active", { when: words }) : undefined;
 }
 
+/** What the Agent on an earlier plan's card is doing on the task (#11854): done once the task closed or let the Agent go,
+ *  as what it does since is another task's. A summary row with no `agents` cannot say it is still on the task. */
+export function earlierAgentState(todo: Todo | undefined, mid: string, sid: string, session: Session | undefined): AgentPhase {
+  const live = session && stateOf(session);
+  const onTask = !todo?.done_at && todo?.agents?.some((a) => a.machine_id === mid && a.session_id === sid && !a.released_at);
+  return onTask && (live === "working" || live === "needs_you") ? live : "done";
+}
+
 /** Presentation for a narrow Core Task summary row when its live Agent session is not in memory yet. */
 function narrowPhaseLook(todo: Todo): { mark: StatusMarkState; word: string; wordState: string; tone?: string; since?: string } | undefined {
   if (todo.phase === undefined) return undefined;
@@ -224,8 +233,7 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
     else if (covered && coveredTargetId) openTask(coveredTargetId);
     else if (todo) openTask(todo);
   };
-  const live = session ? stateOf(session) : undefined;
-  const state = superseded && (!live || live === "error") ? "done" : live;
+  const state = agent && superseded ? earlierAgentState(todoItem, agent.mid, agent.sid, session) : session ? stateOf(session) : undefined;
   const reason = todoItem?.view?.reason;
   const queued = reason === "queued";
   const placement = handoff.placementWait;
@@ -237,7 +245,9 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
     ? [todoItem?.done_at, linkedAgent?.released_at, narrowPhase?.since, todoItem?.updated_at, linkedAgent?.linked_at]
       .find((ts): ts is string => Boolean(ts && Number.isFinite(Date.parse(ts))))
     : undefined;
-  const active = lastActive(session, Date.now(), phone) ?? (fallbackAt ? lastActive({ updated_at: fallbackAt }, Date.now(), phone) : undefined);
+  // an earlier plan's Agent was last on this task when the task let it go
+  const letGo = superseded ? linkedAgent?.released_at : undefined;
+  const active = lastActive(letGo ? { updated_at: letGo } : session, Date.now(), phone) ?? (fallbackAt ? lastActive({ updated_at: fallbackAt }, Date.now(), phone) : undefined);
   // A progress row (P6 Q3, the owner 2026-12-06): the state's mark, the title, a second line saying when it last moved
   // or what holds it, the state word in a right-hand column and a fixed end slot (task-cards.md §3.2, D1)
   const doneMark = <StatusMark state="done" size="sm" label={false} />;
@@ -259,7 +269,7 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
       word = TODO_STATUS_INFO.interrupted.label;
       wordTone = "font-medium text-red";
       sub = <span data-handoff-interrupted className="min-w-0 truncate text-red">{cut.reason}</span>;
-    } else if (closed && todoItem) {
+    } else if (closed && todoItem && !superseded) {
       // a closed task says how it closed (Accepted, Cancelled…), as its row in the task list does, whatever its Agent does now
       mark = doneMark;
       word = todoStatusLabel(todoItem, "done");

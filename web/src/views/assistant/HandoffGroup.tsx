@@ -21,6 +21,7 @@ import {
   HANDOFF_COLLAPSE_MIN,
   HandoffCard,
   HandoffGroupStateContext,
+  earlierAgentState,
   isMainHandover,
   planTaskRun,
   planTaskTodo,
@@ -76,7 +77,7 @@ type HandoffPlan = Pick<Handoff, "key" | "title" | "preset" | "presetDisplayName
   /** The to-do's own read answered 404 (State.todoGone). */
   deleted?: boolean;
   /** Where the plan that carried this task's to-do on has its card, and when it took the to-do over. */
-  successor?: "here" | "elsewhere";
+  successor?: "here" | "elsewhere" | "unseen";
   until?: number;
   coveredBy?: { id?: string; title?: string };
 };
@@ -89,9 +90,11 @@ export function taskHandoffs(todo: Todo | undefined, planned: HandoffPlan | unde
   const { successor, until } = planned ?? {};
   // with no usable link time nothing tells the plans' Agents apart: the newest are the running plan's
   const undated = Boolean(successor) && linked.some((a) => !a.start_error && !Number.isFinite(Date.parse(a.linked_at)));
-  const own = undated ? [] : handoffAgents(linked, since, wake === "active" || wake === "resumed", slack, until);
-  // carried on in another conversation, with no Agent of its own: the card stands for the task, as its newest Agent
-  const shown = own.length === 0 && successor === "elsewhere" ? handoffAgents(linked) : own;
+  // an unseen plan cannot say when it took over; taking over lets the earlier Agents go, so one still on the task is its
+  const own = undated ? [] : handoffAgents(linked, since, wake === "active" || wake === "resumed", slack, until)
+    .filter((a) => successor !== "unseen" || a.released_at);
+  // carried on out of this conversation, with no Agent of its own: the card stands for the task, as its newest Agent
+  const shown = own.length === 0 && successor && successor !== "here" ? handoffAgents(linked) : own;
   const { preset, presetDisplayName, manager, agentKind, launcher } = planned ?? {};
   const placedAgent = !todo || todo.agents === undefined ? planned?.placedAgent : undefined;
   const superseded = successor && (own.length > 0 || placedAgent) ? true : undefined;
@@ -389,8 +392,7 @@ export function handoffLiveBucket(h: Handoff, s: State, superseded?: ReadonlySet
     const closed = Boolean(todoItem?.done_at);
     if (!closed && !h.superseded && interruption(session)) return "interrupted";
     if (!session) return closed || h.superseded ? "done" : (narrowPhaseBucket(todoItem) ?? "starting");
-    const phase = stateOf(session);
-    if (h.superseded && phase === "error") return "done";
+    const phase = h.superseded ? earlierAgentState(todoItem, h.mid, h.sid, session) : stateOf(session);
     if (phase === "needs_you") return "needs_you";
     if (phase === "error") return "failed";
     if (phase === "working") return "working";

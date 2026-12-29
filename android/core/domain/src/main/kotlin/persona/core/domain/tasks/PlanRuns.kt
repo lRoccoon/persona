@@ -1,8 +1,10 @@
 package persona.core.domain.tasks
 
 import java.time.Instant
+import persona.core.contracts.AgentState
 import persona.core.contracts.FeedItem
 import persona.core.contracts.PlanTask
+import persona.core.contracts.Session
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
@@ -16,8 +18,11 @@ data class PlanTenure(val from: Instant? = null, val until: Instant? = null) {
     operator fun contains(at: Instant): Boolean = (from == null || at >= from) && (until == null || at < until)
 }
 
-/** Where the plan that carried a to-do on has its own card for it: in the same conversation or in another one. */
-enum class PlanSuccessor { Here, Elsewhere }
+/**
+ * Where the plan that carried a to-do on has its own card for it: in the same conversation, in another one, or [Unseen]:
+ * the hub cleared the link, so a plan took the to-do over, but a feed names only its own page's plans.
+ */
+enum class PlanSuccessor { Here, Elsewhere, Unseen }
 
 /** The to-do one plan task ran. No [tenure]: the plan made it and no later one carried it on. */
 data class PlanRun(val todoId: String, val tenure: PlanTenure? = null, val successor: PlanSuccessor? = null)
@@ -28,9 +33,11 @@ internal fun planRun(task: PlanTask, plan: TaskPlan, since: Instant?, plans: Col
     task.todoId.present()?.let { return PlanRun(it, carried?.let { PlanTenure(from = since) }) }
     if (!task.lostLink) return null
     val others = plans.filter { it.id != plan.id && it.state == "started" }
-    // An id only kept for a to-do may still be ahead of it: the task is starting until the to-do or a later plan names it.
+    // The hub writes the mark with the link, and a takeover clears the link alone. Without the mark (still launching, or a
+    // plan from before it) the kept id counts once the to-do or a later plan names it.
+    val taken = (task.todoWriteSeq ?: 0) > 0
     val reserved = task.reservedTodoId.present()?.takeIf { id ->
-        todos.any { it.id == id } || others.any { other -> other.tasks.any { it.runs(id) } }
+        taken || todos.any { it.id == id } || others.any { other -> other.tasks.any { it.runs(id) } }
     }
     val id = carried ?: reserved ?: onlyMade(plan, todos) ?: return null
     val start = AssistantLines.time(plan.createdAt) ?: since
@@ -39,16 +46,13 @@ internal fun planRun(task: PlanTask, plan: TaskPlan, since: Instant?, plans: Col
         at != null && (start == null || at > start) && other.tasks.any { it.runs(id) }
     }
     val holders = others.filter { other -> other.tasks.any { it.skipped != true && it.todoId == id } } + later
-    return PlanRun(
-        id,
-        PlanTenure(from = since.takeIf { carried != null }, until = later.mapNotNull { AssistantLines.time(it.createdAt) }.minOrNull())
-            .takeIf { it != PlanTenure() },
-        when {
-            holders.isEmpty() -> null
-            holders.any { it.conversation == plan.conversation } -> PlanSuccessor.Here
-            else -> PlanSuccessor.Elsewhere
-        },
-    )
+    val successor = when {
+        holders.isEmpty() -> PlanSuccessor.Unseen.takeIf { taken }
+        holders.any { it.conversation == plan.conversation } -> PlanSuccessor.Here
+        else -> PlanSuccessor.Elsewhere
+    }
+    val tenure = PlanTenure(from = since.takeIf { carried != null }, until = later.mapNotNull { AssistantLines.time(it.createdAt) }.minOrNull())
+    return PlanRun(id, tenure.takeIf { successor != null || it != PlanTenure() }, successor)
 }
 
 /** A started plan of the conversation, its line's time and what each of its tasks ran. */
@@ -74,12 +78,23 @@ internal fun sharedPlanLines(feed: List<FeedItem>, plans: Map<String, TaskPlan>,
 
 /**
  * The Agents of [started] a plan task's own hand-off went to. With a [tenure], only those linked while its plan ran the
- * to-do; when a link has no usable time nothing tells the plans' Agents apart, so the newest are the running plan's.
+ * to-do; when a link has no usable time nothing tells the plans' Agents apart, so the newest are the running plan's. An
+ * unseen plan cannot say when it took over; taking over lets the earlier Agents go, so one still on the task is not this
+ * plan's.
  */
 internal fun ownAgents(started: List<TodoAgent>, tenure: PlanTenure?, successor: PlanSuccessor?): List<TodoAgent> = when {
     tenure == null -> agentsOfThisHandoff(started)
     started.any { AssistantLines.time(it.linkedAt) == null } -> if (successor == null) latestAgents(started) else emptyList()
     else -> agentsOfThisHandoff(started.filter { agent -> AssistantLines.time(agent.linkedAt)?.let { it in tenure } == true })
+        .filter { successor != PlanSuccessor.Unseen || !it.releasedAt.isNullOrBlank() }
+}
+
+/**
+ * What the Agent on an earlier plan's card is doing on the task (iOS `earlierState`); null is done. Once the task is
+ * [closed] or let the Agent go, what that Agent does since is another task's.
+ */
+fun AgentHandoff.earlierAgentState(session: Session?, closed: Boolean): AgentState? = session?.agentState?.takeIf {
+    !closed && releasedAt.isNullOrBlank() && (it == AgentState.NeedsYou || it == AgentState.Working)
 }
 
 /** The newest Agents still on the task, else the one released last (the web's `handoffAgents` fallback). */

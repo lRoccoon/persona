@@ -165,8 +165,30 @@ class HandoffCardsUiTest {
         }
         for (title in listOf("first agent", "second agent", "third agent")) rule.onAllNodesWithText(title).assertCountEquals(1)
         rule.onNodeWithText("Starting the agent").assertDoesNotExist()
-        // the earlier two say when their own Agent stopped, though its session has left the list
+        // the earlier two say when their own Agent stopped and that it is done, though its session has left the list
         rule.onAllNodesWithText("last active", substring = true, ignoreCase = true).assertCountEquals(2)
+        rule.onAllNodesWithText("Done").assertCountEquals(2)
+    }
+
+    /** #11854: a plan another conversation took the to-do from is done, though its Agent now works on something else. */
+    @Test fun anAgentLetGoOfIsDoneOnItsOldCard() {
+        val at = "2026-11-10T08:00:00Z"
+        val plan = TaskPlan("a", "main", listOf(PlanTask("Example task", todoWriteSeq = 5, reservedTodoId = "t")), "started", at)
+        val todo = Todo("t", "Example task", origin = "main", planId = "a", agents = listOf(
+            TodoAgent("m", "third", title = "third agent", linkedAt = "2026-11-10T12:01:00Z"),
+            TodoAgent("m", "first", title = "first agent", linkedAt = "2026-11-10T08:01:00Z", releasedAt = "2026-11-10T12:00:00Z")))
+        val api = Api()
+        val store = TasksStore(api, Connection(), CoroutineScope(Dispatchers.Unconfined))
+        val busy = Session("m", "first", title = "first agent", status = "working", state = "working", updatedAt = Instant.now().toString())
+        val host = AssistantTaskHost(store, "main", listOf(busy), { it }, {}, { throw it }, {})
+        store.reloadTodos()
+        api.rows = listOf(todo)
+        api.gate.complete(Unit)
+        val drawn = hint(AssistantTaskCards.lines(emptyList(), listOf(FeedItem("line", "main", at, "plan", "a")), mapOf("a" to plan), listOf(todo), inline = true))
+        rule.setContent { PersonaTheme { DispatchHandoffCards(drawn, host) } }
+        rule.onNodeWithText("first agent").assertIsDisplayed()
+        rule.onNodeWithText("Done").assertIsDisplayed()
+        for (other in listOf("Working", "third agent", "Starting the agent")) rule.onNodeWithText(other).assertDoesNotExist()
     }
 
     @Test fun waitingOnPrerequisitesAppearsOnBothCardsAndClearsWhenTheyFinish() {

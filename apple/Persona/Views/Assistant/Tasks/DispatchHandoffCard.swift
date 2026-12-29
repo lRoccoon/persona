@@ -186,8 +186,8 @@ struct DispatchHandoffCard: View {
             let view = todoStore.views[todo.id]
             let at = (session?.activityAt ?? session?.updatedAt).flatMap { $0.isMeaningful ? $0 : nil }
             if entry.successor != nil {
-                return .agent(at: at ?? entry.releasedAt,
-                              state: Self.earlierState(session, closed: todo.effectiveDoneAt(view: view) != nil), limit: false)
+                let over = entry.releasedAt != nil || todo.effectiveDoneAt(view: view) != nil
+                return .agent(at: entry.releasedAt ?? at, state: Self.earlierState(session, over: over), limit: false)
             }
             let state = session.map { TaskState(todo: todo, sessions: [$0], view: view) } ?? store.state(todo)
             let closed = todo.effectiveDoneAt(view: view) != nil
@@ -263,10 +263,11 @@ struct DispatchHandoffCard: View {
         return .starting
     }
 
-    /// What an earlier plan's card says once a later plan carried its to-do on (#11854): how its own Agent is, as the web
-    /// reads it. The to-do's question, limit, error and state are on the later plan's card.
-    nonisolated static func earlierState(_ session: Session?, closed: Bool) -> TaskState {
-        guard !closed, let session else { return .done }
+    /// What an earlier plan's card says once a later plan carried its to-do on (#11854): how its own Agent is. The to-do's
+    /// question, limit, error and state are on the later plan's card. `over`: the task closed or let the Agent go, and
+    /// what that Agent does since is another task's.
+    nonisolated static func earlierState(_ session: Session?, over: Bool) -> TaskState {
+        guard !over, let session else { return .done }
         if session.waitsToBeWoken { return .waiting }
         switch session.state {
         case .needsYou: return .needsYou
