@@ -253,7 +253,7 @@ nonisolated enum DispatchedTasks {
     }
 
     /// nil means this is not a dispatch (keep its normal card); [] means a task already named by its plan.
-    /// `madeBy`: the to-dos whose `plan_id` is a plan; read only for a task that lost its link and kept no id.
+    /// `madeBy`: the to-dos whose `plan_id` is a plan; read only for a task with no link while nothing else names its to-do.
     static func entries(for item: FeedItem, plans: [String: TaskPlan], titleOf: (String) -> String?, fallback: String,
                         madeBy: (String) -> [String] = { _ in [] }) -> [Entry]? {
         switch item.kind {
