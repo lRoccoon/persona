@@ -370,19 +370,30 @@ a summary up to 40 characters, and a short reason:
   (the user's original words, such as Lark-plugin Triage rules `triage_rules`; `docs/protocol/connector-protocol.md`). The item **uses only its own rules**, with no global `inbox.rules` appended.
   Only items without rules use global ones. Default tier criteria above are unchanged; user rules remain last and authoritative. Rules are stored with the item (not listed), updated from each new version when activity arrives,
   up to 4000 characters. The assistant can change plugin-source rules (`inbox.rules.<plugin>` in `persona_settings`, confirmed on the phone; `docs/assistant/assistant.md`). Built-in GitHub and Messages connectors do not yet have their own rules (the Telegram extension has `triage_rules`).
-- **Needs you is what is aimed at the owner** (#7986). The criteria list what is *not* Needs you: requests that @ someone
-  else or a bot / on-call assistant / agent, group discussions that neither @ nor name the owner, automated alerts, monitoring
-  and capacity reports, on-call and ticket notices (unless one assigns the owner to act now), @all notices, small talk, threads
+- **Needs you is what is aimed at the owner, or what falls on them** (#7986). Either ground is enough:
+  1. Someone needs the owner: a person's question, request, review or approval, or work assigned to them.
+  2. The consequence falls on the owner: something of their own or in their charge (an account, device or service, money, an order
+     or trip, documents or compliance, important work they own) has an anomaly, a risk, a material change or a limit coming up,
+     and leaving it means a security risk, lost money, an interrupted service or a missed deadline that costs them something.
+     Who bears it decides, not how the notice was sent: an automated, bulk or @all one counts even though nobody expects a reply, while someone
+     else's matter (a notice whose text names them, say) or a team's in general does not, however serious.
+
+  The criteria list what is *not* Needs you: requests that @ someone
+  else or a bot / on-call assistant / agent, group discussions that neither @ nor name the owner, routine automated alerts, monitoring
+  and capacity reports, on-call and ticket notices (unless one assigns the owner to act now or meets ground 2; a repeat alone is no
+  reason), routine @all notices (they address everyone, so ground 1 does not apply, and a due date alone, even today, is no
+  consequence; one saying that whoever does not act bears a ground 2 consequence does count), receipts and announcements of
+  normal results, marketing and scams that borrow urgency, small talk, threads
   already answered or closed (or answered by the owner), and Persona's own Lark bot pushes and cards ("要你批准", "在问你",
   "请验收", "任务进展" and the like, which the app handles). When unsure, Needs you requires naming specifically who is
-  waiting and for what; "maybe relevant" is FYI (it used to be "will someone wait or something slip" — too easy to answer
-  yes to anything). @me no longer makes something Needs you by itself.
+  waiting and for what, or what of the owner's would be harmed and how; "maybe relevant" is FYI (it used to be "will someone wait
+  or something slip" — too easy to answer yes to anything). @me no longer makes something Needs you by itself.
   A real person's direct message stays Needs you by default, even without a question, unless it is plainly small talk.
   The tier criteria (`tiers.md`, shared by triage and grouping) spell out what the `（@了我）` / `（@所有人）` markers mean:
   a message marked with both counts as @-ing the owner; a Lark group message (the Feishu plugin's batches and the `larkcli`
   connector's context) without them did not @ the owner, and a name @'d in the text is someone else. Only this marker, or an
   explicit line stating the owner themselves is the one named, counts as an @mention; other sources write no markers at all,
-  so their absence there defaults to FYI rather than assuming a personal mention (#9124). A reply that directly answers the
+  so their absence there defaults to FYI rather than assuming a personal mention (#9124), unless ground 2 applies. A reply that directly answers the
   owner, quotes them or names them is addressed to them; merely continuing the same topic or thread the owner took part in
   earlier is not, and defaults to FYI on its own. In a group message that does not @ the owner, "you" and "please confirm"
   mean whoever the message names, @s or replies to: unless that is the owner, it is someone else's matter and never Needs you
@@ -403,7 +414,8 @@ a summary up to 40 characters, and a short reason:
   unless it is provisional: below). Each triage pass also takes up to 8 open Needs you items tiered under an older revision (newest activity first): Lark and
   mail items and connectors' events, skipping anything the AI twin or a follow-up touched (handling, a suggestion, a due check, an
   agent record) and tiers a policy sets, and asks the model again with `triage.md`. A new tier records a `triaged` chain entry as
-  usual (an FYI one the owner already read elsewhere is then filed as read, like any FYI item). A model error leaves the item as it
+  usual (an FYI one the owner already read elsewhere is then filed as read, like any FYI item). Only Needs you items are asked again, so a change
+  that only widens Needs you (ground 2 above) leaves the revision alone. A model error leaves the item as it
   was (no rule tier replaces the model's) and it is tried once a run; a model that is held, missing or too slow gives the try
   back for a later pass.
 - If the model cannot triage (unconfigured, no quota / concurrency full, error, timeout), use fallback rules (private chat → action; a Lark group mention → action only with an actual @me, else fyi — including an everyone-only mention; a document notice → action only when it is a mention of the owner, else fyi — a reply, a comment or a share may not even be about them; group → fyi; direct mail → fyi; others → noise), with reason "Rule-based."
@@ -832,7 +844,7 @@ with a chronological **handling chain**. Additive only: IDs, sources, existing f
 | Field | Meaning |
 | --- | --- |
 | `status` | Manager-derived section for unhandled items: `action` Needs you · `working` Working (new, between Needs you and FYI) · `fyi` FYI · `noise` Collapsed; absent when done. `tier` keeps its meaning, so old Apps show Working under Needs you |
-| `urgent` | Urgent: triage (`triage.md` and grouping `group.md` also return `urgent`) says someone is waiting or a deadline is near (action only). Urgent items stay in Needs you while the manager prepares advice, with "AI is preparing a suggestion" on the card |
+| `urgent` | Urgent: triage (`triage.md` and grouping `group.md` also return `urgent`) says someone is waiting, a deadline is near, or harm to something of the owner's is under way or about to happen (action only). Urgent items stay in Needs you while the manager prepares advice, with "AI is preparing a suggestion" on the card |
 | `recap` | Manager-written summary: background, progress, blockers; plain text, up to 600 characters |
 | `handling` | Bound handling chat: `{owner: "manager", state, machine_id?, session_id?, since, error?}`; `state` is `looking` (AI reviewing) / `agent` (its sub-chat working) / `waiting` (confirmed action sent, awaiting response) / `done` (turn finished with suggestion or conclusion) / `failed` (failure / timeout, returns to Needs you without suggestion) |
 | `suggestion` | At most one current suggestion (see "Handling chats and suggestions") |

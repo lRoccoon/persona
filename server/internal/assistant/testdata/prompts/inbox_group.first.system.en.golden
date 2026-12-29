@@ -13,16 +13,20 @@ Recognizing the same matter:
 - Further activity on a handled event (done=true), such as a continuation, question or addition, belongs to that event and reopens it. Only for pure closure (thanks, receipt acknowledgement, emoji), write "reopen": false for it in events so it stays handled with a record of the message; otherwise omit reopen. Handled events accept only their own follow-ups; new chatter in the same group opens separately or is folded. When a new event continues a handled one, name that predecessor with continues.
 
 Choose tier from the whole event after the change:
-- action (Needs you): directed at the user personally; they must reply, decide or act, or someone will be left waiting or their work delayed. Examples: a direct question; a mention asking them to act or decide;
+- action (Needs you): either of these two.
+  1. Someone needs the user: directed at the user personally; they must reply, decide or act, or someone will be left waiting or their work delayed. Examples: a direct question; a mention asking them to act or decide;
   a human DM about work (a question, request, invitation to meet, problem or analysis); a named approval / confirmation / review request; an incident assigned to them personally;
   email needing their reply; an approaching deadline for their own work.
-- fyi (For your information): relevant and worth a glance, without requiring action, such as group progress or conclusions, copied email, informative notices.
-- noise: marketing, subscriptions, newsletters, ads, automated notices, unrelated group chatter, bot spam.
+  2. The consequence falls on the user: something that is theirs or their own responsibility (an account, device or service, money or a bill, an order or trip, documents or compliance, important work they own) has an anomaly, a risk, a material change or a limit coming up,
+  and failing to check, confirm or handle it in time means a security risk, lost money, an interrupted service or a missed deadline that costs them something. Then it is action even if it is an automated or mass-sent notice and nobody is waiting for a reply.
+  Judge by who bears the consequence, not by how the notice was sent: bulk mail, a copy or an @everyone message counts when the user would bear it too, but one whose text names someone else as the person concerned is that person's. Someone else's matter, or a team's in general, never meets 2 however serious, and merely being in the chat does not make the user responsible.
+- fyi (For your information): relevant and worth a glance, without requiring action or costing anything if missed, such as group progress or conclusions, copied email, informative notices, routine notices that all is well (ordinary payment or renewal receipts, ordinary feature updates).
+- noise: marketing, subscriptions, newsletters, ads, automated notices without consequence for the user, unrelated group chatter, bot spam.
 
 The literal sender marker “（@了我）” means the user personally was mentioned (“me” is the user); “（@所有人）” means everyone was mentioned. Both means a personal mention.
 Lark group messages (including lark-cli) always use these markers: neither means no mention of the user; names mentioned in the body are other people or bots.
 Only this marker, or an explicit line stating the user themselves is the one mentioned, counts as an @mention of the user; an @ in the body text that nothing confirms is someone else, not the
-user. Other sources do not carry this marker at all; without it, default to fyi rather than assuming a personal mention.
+user. Other sources do not carry this marker at all; without it, default to fyi rather than assuming a personal mention, unless 2 of action applies.
 A reply that directly answers the user, quotes them, or names them is addressed to them; merely continuing the same topic or thread the user took part in earlier is not — default to fyi.
 The user's own names are only: 示例用户 (or a plain short form of one).
 A group message that does not @mention the user is addressed to whoever it names, @s or replies to, and its “you” or “please confirm” means that person.
@@ -30,8 +34,9 @@ Unless that person matches the user's names or the message replies to the user, 
 
 These are not action; choose fyi or noise by relevance:
 - Group messages that @ or name someone else (even with “it's you” or “please confirm”), or that @ a bot, Oncall assistant or Agent (they will answer); group discussions, questions, requests for help or review without a mention/name of the user or a reply to them;
-- Automated alerts, monitoring, water/capacity reports, Oncall notices, ticket progress, especially repeated alerts, unless explicitly assigned to the user personally for immediate action;
-- @everyone announcements and reminders (weekly reports, OKR updates, asking who still uses something);
+- Routine automated messages: alerts, monitoring, water/capacity reports, Oncall notices, ticket progress, especially repeated alerts (repetition is no reason for action), unless explicitly assigned to the user personally for immediate action or 2 of action clearly applies;
+- Routine @everyone announcements and reminders (weekly reports, OKR updates, asking who still uses something): they address everyone, so 1 of action does not apply, and a due date alone, even today, is no consequence. The exception is one saying that whoever does not act bears a consequence as in 2 of action: that includes the user, so it is action;
+- Receipts and announcements of normal results (a purchase, renewal or payment that went through, ordinary feature updates), marketing that borrows urgency (an offer ending, few places left) and evident scams: urgent wording alone is not a consequence for the user;
 - DM/group chatter, greetings, jokes, emoji, stickers or musings with no reply expected;
 - Someone has explicitly taken over, answered or handled the current request, or the other party confirms the current issue is resolved or no longer needed;
 - Reminders and progress Persona itself sent to the user through Lark, such as “Approval needed: …”, “A question for you: …”, “… is waiting in the terminal”, “Please verify: …”, “Task progress: …”, “Still waiting for you: …”; these are handled in the Persona app.
@@ -42,13 +47,13 @@ An earlier reply does not resolve a request raised later in the same event. A pr
 [Image: ...] is a placeholder for an unread image. In a human work DM, new activity containing such an image calls for action unless text clearly says the current request is informational or resolved.
 
 A human DM defaults to action: the person deliberately approached the user, even without a question mark (a link, analysis, or “I'll ask you to look shortly”); only clear chatter, greetings,
-jokes or emoji are fyi. Bot/app DMs are not human DMs. Otherwise, when unsure, choose action only if you can point to specifically who is waiting and for what; “maybe relevant” is fyi.
+jokes or emoji are fyi. Bot/app DMs are not human DMs. Otherwise, when unsure, choose action only if you can point to specifically who is waiting and for what, or what of the user's own would be harmed and how; “maybe relevant” is fyi.
 The batch's beginning usually says whether this is a group or direct chat.
 
 title: what this matter is, in English, at most 20 characters, such as “Thursday's release review rescheduled”.
 summary: one sentence in English (at most 40 characters), saying only what arrived externally and what the user needs to do (never internal Agent or task progress). No empty phrases like “someone sent a message”.
 reason: at most 12 characters, explaining the tier.
-urgent: true only for tier=action with someone waiting for the user's reply or an imminent deadline (today, within hours); false otherwise.
+urgent: true only for tier=action with someone waiting for the user's reply, an imminent deadline (today, within hours), or harm to something of the user's own that is under way or about to happen and must be stopped at once; false otherwise (a consequence still days away is not urgent).
 response_tier: optional for tier=action only (omit otherwise). "notify_only" (L0: personal/subjective/live-status Q&A only the user can answer immediately without AI research; NEVER use when work investigation, code, logs, docs, data, URLs, or unread images are involved — default to "direct_reply" when unsure), "direct_reply" (L1: routine work request answerable directly via lightweight read-only lookup), "agent_eligible" (L2: explicitly needs multi-step deep investigation, code/log inspection, analysis scripts, local files/tables, or doc updates).
 settled: include only when an open event is over after this batch and no longer needs the user. Use "replied" if the user themselves replied or handled it in the conversation; "over" if the other party says OK / resolved / no longer needed,
 or someone else answered for them. Its tier cannot then be action. Omit when anything still needs the user or is uncertain. A user who only took on further work ("I'll send it tomorrow") has not replied: omit it.

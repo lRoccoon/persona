@@ -30,7 +30,7 @@ func MoreTelling(a, b string) bool {
 type Verdict struct {
 	tier, summary, reason string
 	response              assistantwire.InboxResponseTier
-	urgent                bool   // someone waits, a deadline is near (action only)
+	urgent                bool   // someone waits, a deadline is near, harm to the owner's own is under way or close (action only)
 	state                 string // "" when answered
 	why                   string // the state for people: "model out of quota"
 	err                   error

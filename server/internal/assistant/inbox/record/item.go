@@ -107,7 +107,7 @@ type InboxItem struct {
 	FolderBy string `json:"folder_by,omitempty"`
 
 	// The event's part (inbox_events.go, inbox_handling.go): its section (listed only), urgent (someone waits, a
-	// deadline is near), the manager's recap, the processing conversation, the one current suggestion, the handling chain
+	// deadline is near, harm to the owner's own is under way or close), the manager's recap, the processing conversation, the one current suggestion, the handling chain
 	// and the items related to it across atoms.
 	Status             string                       `json:"status,omitempty"`
 	Urgent             bool                         `json:"urgent,omitempty"`
