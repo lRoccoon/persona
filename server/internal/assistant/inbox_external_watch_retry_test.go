@@ -222,54 +222,45 @@ func (h *failingWakeHub) deviceCall(ctx context.Context, call DeviceCall) (json.
 }
 
 func TestDeliverExternalWatchesWakeReleasesOnStartFailure(t *testing.T) {
-	hub := &failingWakeHub{Hub: newFakeHub().withMachine(), startErr: apierr.ErrOffline}
-	s := New(Options{Hub: &hubOver{Hub: hub.Hub, deviceCall: hub.deviceCall}, Store: func() Store { return &memStore{} }, Logf: testLogf(t)})
-	watch := w.ExternalWatch{
-		ID:              "watch_wake_retry",
-		Title:           "Wake once",
-		ExternalRef:     w.ExternalRef{Provider: "github", Channel: "repo"},
-		OnMatch:         w.ExternalWatchActionWake,
-		OneShot:         true,
-		NewConversation: true,
-		Status:          w.ExternalWatchActive,
-		MachineID:       "server",
-	}
-	st := newFakeExternalWatchInboxStore(watch)
-	work := w.ExternalInboxWork{
-		Key:   "github:ev-2",
-		Ref:   watch.ExternalRef,
-		Title: "PR approved",
-	}
-	now := time.Now().UTC()
-
-	if err := s.deliverExternalWatches(t.Context(), st, now, work, []w.ExternalWatch{watch}); err == nil {
-		t.Fatal("expected wake start error")
-	}
-	st.mu.Lock()
-	afterFail := st.watches[watch.ID]
-	st.mu.Unlock()
-	if afterFail.Status != w.ExternalWatchActive || afterFail.TriggerCount != 0 {
-		t.Fatalf("one-shot wake watch not restored after start error: %+v", afterFail)
-	}
-
-	// Once start succeeds, retry wakes once and completes the watch.
-	hub.mu.Lock()
-	hub.startErr = nil
-	hub.mu.Unlock()
-	if err := s.deliverExternalWatches(t.Context(), st, now.Add(time.Minute), work, []w.ExternalWatch{watch}); err != nil {
-		t.Fatalf("retry wake failed: %v", err)
-	}
-	st.mu.Lock()
-	afterOK := st.watches[watch.ID]
-	st.mu.Unlock()
-	if afterOK.Status != w.ExternalWatchCompleted || afterOK.TriggerCount != 1 {
-		t.Fatalf("wake watch not completed after retry: %+v", afterOK)
-	}
-	hub.mu.Lock()
-	starts := hub.starts
-	hub.mu.Unlock()
-	if starts != 1 {
-		t.Fatalf("starts = %d, want 1", starts)
+	busy := &rpc.Error{Code: w.CodeConversationBusy, Message: "Wait for the current turn to finish before changing supervision policy", Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}
+	for _, tc := range []struct {
+		name  string
+		err   error
+		watch w.ExternalWatch
+	}{
+		{"new conversation offline", apierr.ErrOffline, w.ExternalWatch{NewConversation: true}},
+		{"origin conversation busy", busy, w.ExternalWatch{SessionID: "origin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := &failingWakeHub{Hub: newFakeHub().withMachine(), startErr: tc.err}
+			s := New(Options{Hub: &hubOver{Hub: hub.Hub, deviceCall: hub.deviceCall}, Store: func() Store { return &memStore{} }, Logf: testLogf(t)})
+			watch, now := tc.watch, time.Now().UTC()
+			watch.ID, watch.Title, watch.MachineID, watch.ExternalRef = "watch_wake_retry", "Wake once", "server", w.ExternalRef{Provider: "github", Channel: "repo"}
+			watch.OnMatch, watch.OneShot, watch.Status = w.ExternalWatchActionWake, true, w.ExternalWatchActive
+			st, work := newFakeExternalWatchInboxStore(watch), w.ExternalInboxWork{Key: "github:ev-2", Ref: watch.ExternalRef, Title: "PR approved"}
+			deliver := func(status w.ExternalWatchStatus, count int) error {
+				t.Helper()
+				err := s.deliverExternalWatches(t.Context(), st, now, work, []w.ExternalWatch{watch})
+				if got := st.watches[watch.ID]; got.Status != status || got.TriggerCount != count || len(st.hits) != count || hub.starts != count {
+					t.Fatalf("watch %+v, hits %v, %d wakes delivered, want %s and %d of each", got, st.hits, hub.starts, status, count)
+				}
+				return err
+			}
+			// The refused wake is released. The turn an earlier wake left running keeps its mark, and so its restrictions.
+			s.noteExternalWatchWake("server", "origin", "watch_running", now, now)
+			if err := deliver(w.ExternalWatchActive, 0); err == nil {
+				t.Fatal("expected wake start error")
+			}
+			if id, _ := s.activeExternalWatchWake("server", "origin", now); id != "watch_running" || !s.callerRestrictions(t.Context(), "server", "origin").waking {
+				t.Fatalf("the running wake lost its mark: %q", id)
+			}
+			// Once the send succeeds, the retry wakes once and completes the watch. A replay wakes nobody.
+			hub.startErr, now = nil, now.Add(time.Minute)
+			if err := deliver(w.ExternalWatchCompleted, 1); err != nil {
+				t.Fatalf("retry wake failed: %v", err)
+			}
+			_ = deliver(w.ExternalWatchCompleted, 1)
+		})
 	}
 }
 

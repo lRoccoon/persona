@@ -19,8 +19,8 @@ import (
 // Thin wiring from the conversations, scheduling and notification flows to the watch wake state owned by the source
 // desk. The state, liveness and subscription decisions live in inbox/source; these only keep the book out of those
 // files.
-func (s *Service) noteExternalWatchWake(machine, session string, watchID w.ExternalWatchID, at, triggeredAt time.Time) {
-	s.inbox.sources.NoteWatchWake(machine, session, watchID, at, triggeredAt)
+func (s *Service) noteExternalWatchWake(machine, session string, watchID w.ExternalWatchID, at, triggeredAt time.Time) (undo func()) {
+	return s.inbox.sources.NoteWatchWake(machine, session, watchID, at, triggeredAt)
 }
 
 func (s *Service) clearExternalWatchWake(session string) {
@@ -138,16 +138,16 @@ func (s *Service) deliverExternalWatchWake(ctx context.Context, watch w.External
 		sess, ok := s.session(ctx, machine, session)
 		coding := explicit && ok && !sess.Assistant
 		method, params := externalsources.WatchWakeSendParams(session, rendered, key, coding)
-		err = safetyrefusal.ErrWaits
+		undoWake, err := func() { s.clearExternalWatchWake(session) }, safetyrefusal.ErrWaits
 		if coding || !s.refusalStops(ctx, machine, session) {
 			if !coding {
-				s.noteExternalWatchWake(machine, session, watch.ID, now, watch.LastTriggeredAt)
+				undoWake = s.noteExternalWatchWake(machine, session, watch.ID, now, watch.LastTriggeredAt)
 			}
 			err = s.call(safetyrefusal.Automatic(ctx), machine, method, params, nil)
 		}
 		handled, queue, clear, logMsg, outErr := externalsources.ClassifyWatchWakeError(watch.ID, session, explicit, coding, sendUnknown(err), err)
 		if clear {
-			s.clearExternalWatchWake(session)
+			undoWake()
 		}
 		if logMsg != "" {
 			s.logf("%s", logMsg)

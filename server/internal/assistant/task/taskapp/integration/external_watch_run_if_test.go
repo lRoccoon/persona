@@ -486,6 +486,8 @@ func TestExternalWatchOneShotOriginWake(t *testing.T) {
 	}{
 		{"before write", beforeWrite, true, false},
 		{"bus before write", busDeadline(beforeWrite, ""), true, false},
+		{"busy conversation", &rpc.Error{Code: w.CodeConversationBusy, Message: "Wait for the current turn to finish before changing supervision policy",
+			Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}, true, false},
 		{"bus unknown", busDeadline(beforeWrite, `{"delivered":"unknown","not_dispatched":true}`), false, false},
 		{"bus none without marker", busDeadline(context.DeadlineExceeded, `{"delivered":"none"}`), false, false},
 		{"bus timeout", busDeadline(context.DeadlineExceeded, ""), false, false},

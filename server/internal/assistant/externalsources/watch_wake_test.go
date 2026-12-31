@@ -1,6 +1,7 @@
 package externalsources
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -93,5 +95,41 @@ func TestClassifyWatchWakeError(t *testing.T) {
 	handled, queue, clear, _, err = ClassifyWatchWakeError(id, "origin", false, false, false, apierr.ErrOffline)
 	if handled || queue || !clear || err != nil {
 		t.Fatalf("origin fallback: handled=%v queue=%v clear=%v err=%v", handled, queue, clear, err)
+	}
+}
+
+// A busy conversation refused the wake before anything was typed, so the hit is released for a retry. Any other
+// delivered:"none" answer keeps its claim: on a deadline it does not prove that the node never took the message.
+func TestClassifyWatchWakeErrorReleasesOnlyBusyRefusals(t *testing.T) {
+	coded := func(code, message, data string) error {
+		return &rpc.Error{Code: code, Message: message, Data: json.RawMessage(data)}
+	}
+	const policyBusy = "Wait for the current turn to finish before changing supervision policy"
+	for _, tc := range []struct {
+		name    string
+		err     error
+		unknown bool
+		release bool
+	}{
+		{"busy", coded(w.CodeConversationBusy, policyBusy, `{"delivered":"none","retryable":true}`), false, true},
+		{"compacting", coded(w.CodeConversationCompacting, "compacting", `{"delivered":"none"}`), false, true},
+		{"busy after a completed write", coded(w.CodeConversationBusy, policyBusy, `{"delivered":"none","retryable":true}`), true, false},
+		{"busy without a delivery result", coded(w.CodeConversationBusy, policyBusy, ""), false, false},
+		{"busy with unknown delivery", coded(w.CodeConversationBusy, policyBusy, `{"delivered":"unknown","retryable":true}`), true, false},
+		{"deadline with delivered none", coded(devicewire.CodeDeadline, "context deadline exceeded", `{"delivered":"none"}`), false, false},
+		{"other refusal with delivered none", coded("internal", "failed", `{"delivered":"none","retryable":true}`), false, false},
+	} {
+		for _, explicit := range []bool{false, true} {
+			handled, queue, clear, logMsg, err := ClassifyWatchWakeError("watch_busy", "agy-chat", explicit, false, tc.unknown, tc.err)
+			if !handled || queue {
+				t.Errorf("%s (explicit=%v): handled=%v queue=%v, want handled without a relay", tc.name, explicit, handled, queue)
+			}
+			if tc.release && (!clear || !errors.Is(err, tc.err)) {
+				t.Errorf("%s (explicit=%v): clear=%v err=%v log=%q, want the hit released", tc.name, explicit, clear, err, logMsg)
+			}
+			if !tc.release && (clear || err != nil || logMsg == "") {
+				t.Errorf("%s (explicit=%v): clear=%v err=%v log=%q, want the claim kept", tc.name, explicit, clear, err, logMsg)
+			}
+		}
 	}
 }

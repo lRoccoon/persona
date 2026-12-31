@@ -29,13 +29,23 @@ type externalWatchReader interface {
 }
 
 // NoteWatchWake marks session as executing a wake of watchID. An empty session or watch id marks nothing.
-func (d *Desk) NoteWatchWake(machine, session string, watchID w.ExternalWatchID, at, triggeredAt time.Time) {
+// undo takes the mark back for a wake that was not delivered: the turn that refused it may be an earlier wake's, which
+// must stay marked or it would pass for the owner's own turn. A mark that changed in the meantime is left alone.
+func (d *Desk) NoteWatchWake(machine, session string, watchID w.ExternalWatchID, at, triggeredAt time.Time) (undo func()) {
 	if session == "" || watchID == "" {
-		return
+		return func() {}
 	}
 	at = cmp.Or(at, time.Now().UTC())
 	triggeredAt = cmp.Or(triggeredAt, at)
-	d.watchWakes.Store(session, WatchWakeMark{machine: machine, watchID: watchID, at: at.UTC(), triggeredAt: triggeredAt.UTC()})
+	mark := WatchWakeMark{machine: machine, watchID: watchID, at: at.UTC(), triggeredAt: triggeredAt.UTC()}
+	prior, marked := d.watchWakes.Swap(session, mark)
+	return func() {
+		if marked {
+			d.watchWakes.CompareAndSwap(session, mark, prior)
+		} else {
+			d.watchWakes.CompareAndDelete(session, mark)
+		}
+	}
 }
 
 // ClearWatchWake forgets session's wake mark.
