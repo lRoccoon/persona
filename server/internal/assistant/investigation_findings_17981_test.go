@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/task/acceptance"
@@ -308,36 +311,21 @@ func TestIssue17981FindingDropRejectsForgedProvenance(t *testing.T) {
 		name   string
 		answer func(*Service, Todo, *acceptance.Ask) *httptest.ResponseRecorder
 	}{
-		{
-			name: "accept",
-			answer: func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
-				return postAcceptFindingDrop(s, todo, a, "Drop", false)
-			},
-		},
-		{
-			name: "accept_recommendation",
-			answer: func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
-				return postAcceptFindingDrop(s, todo, a, "", false)
-			},
-		},
-		{
-			name: "ask",
-			answer: func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
-				return postAskFindingDrop(s, todo, a, `{"option":"Drop"}`, false)
-			},
-		},
-		{
-			name: "batch",
-			answer: func(s *Service, todo Todo, _ *acceptance.Ask) *httptest.ResponseRecorder {
-				return postBatchFindingDrop(s, todo, "Drop", false)
-			},
-		},
-		{
-			name: "ask_text",
-			answer: func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
-				return postAskFindingDrop(s, todo, a, `{"text":"Please drop it"}`, false)
-			},
-		},
+		{"accept", func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
+			return postAcceptFindingDrop(s, todo, a, "Drop", false)
+		}},
+		{"accept_recommendation", func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
+			return postAcceptFindingDrop(s, todo, a, "", false)
+		}},
+		{"ask", func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
+			return postAskFindingDrop(s, todo, a, `{"option":"Drop"}`, false)
+		}},
+		{"batch", func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
+			return postBatchFindingDrop(s, todo, "Drop", false)
+		}},
+		{"ask_text", func(s *Service, todo Todo, a *acceptance.Ask) *httptest.ResponseRecorder {
+			return postAskFindingDrop(s, todo, a, `{"text":"Please drop it"}`, false)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, todo := findingTaskWithHub(t, todoTestDB(t))
@@ -438,9 +426,7 @@ func TestIssue17981FindingDropRejectsForgedProvenance(t *testing.T) {
 func TestIssue17981FindingDropHandsBackWithoutStalingReport(t *testing.T) {
 	s, f, todo := findingTaskWithHub(t, todoTestDB(t))
 	report, a := seedFindingDropAsk(t, s, todo, "Keep", findingDropOptions())
-	s.supervise.mu.Lock()
-	s.supervise.stopped = true
-	s.supervise.mu.Unlock()
+	holdFindingHandoffs(s)
 	before := len(f.agentSent)
 	rec := postAcceptFindingDrop(s, todo, a, "Drop", true)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delivered":"none"`) {
@@ -454,31 +440,7 @@ func TestIssue17981FindingDropHandsBackWithoutStalingReport(t *testing.T) {
 		t.Fatalf("decisions = %+v", rows)
 	}
 	decisionID := rows[0].ID
-	handoffSeen := func() bool {
-		if slices.ContainsFunc(f.notices(), func(note string) bool {
-			return strings.Contains(note, decisionID) && strings.Contains(note, "Drop")
-		}) {
-			return true
-		}
-		s.supervise.mu.Lock()
-		defer s.supervise.mu.Unlock()
-		for _, g := range s.supervise.pending {
-			if g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && strings.Contains(g.Detail, decisionID) &&
-				strings.Contains(g.Detail, "Drop") {
-				return true
-			}
-		}
-		for _, list := range s.supervise.queued {
-			if slices.ContainsFunc(list, func(g superviseSignal) bool {
-				return g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && strings.Contains(g.Detail, decisionID) &&
-					strings.Contains(g.Detail, "Drop")
-			}) {
-				return true
-			}
-		}
-		return false
-	}
-	waitFor(t, "the finding-drop supervisor handoff", handoffSeen)
+	waitForFindingHandoff(t, s, rows[0])
 	firstAt := report.Items[0].ReportedAt
 	again := reportFindings(t, s, todoNow(s, todo.ID), []investigationFinding{investigateLogs})
 	if again.Version != report.Version || !again.Items[0].ReportedAt.Equal(firstAt) {
@@ -1042,6 +1004,58 @@ func TestStructuredFindingDropOnlySelectedOption(t *testing.T) {
 	}
 }
 
+// However a card's findings are spread over its options and whenever they were last reported, only an answer that drops findings needs the report current and each of its own findings unchanged since the card was asked. It records exactly those findings; every other answer settles the card and records none.
+func TestStructuredFindingDropChecksOnlyTheChosenScope(t *testing.T) {
+	s, _, todo := findingTaskWithHub(t, nil)
+	holdFindingHandoffs(s)
+	report, card := seedFindingDropAsk(t, s, todo, "", nil)
+	card.MessageID, card.Messages = "", nil
+	store := &memOwnerDropStore{profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+	s.setStore(func() Store { return store })
+	const missing = time.Duration(-1)
+	rapid.Check(t, func(rt *rapid.T) {
+		card.AskedAt = card.AskedAt.Add(time.Second) // a round of its own
+		a, cur := *card, todoNow(s, todo.ID)
+		a.Options = make([]DecisionOption, rapid.IntRange(2, 4).Draw(rt, "options"))
+		for i := range a.Options {
+			a.Options[i].Label = fmt.Sprint("option ", i)
+		}
+		v, r, unchanged := *cur.Supervision, report.Clone(), map[string]bool{}
+		cur.Supervision, v.Investigation, r.Items = &v, r, nil
+		for _, id := range []string{"logs", "metrics", "traces"} {
+			o := &a.Options[rapid.IntRange(0, len(a.Options)-1).Draw(rt, id+" is dropped by")]
+			o.DropsFindings = append(o.DropsFindings, id)
+			// The ledger keeps microseconds, so a report within the card's own microsecond came before it.
+			after := rapid.SampledFrom([]time.Duration{0, -time.Hour, time.Microsecond - 1, time.Microsecond, time.Hour, missing}).Draw(rt, id+" reported after the card")
+			if unchanged[id] = after != missing && after < time.Microsecond; after != missing {
+				r.Items = append(r.Items, recordedFinding{ID: id, ReportedAt: a.AskedAt.Add(after)})
+			}
+		}
+		// Mostly a current report, where the chosen option and its findings' times decide.
+		r.Stale = rapid.SampledFrom([]bool{false, false, false, true}).Draw(rt, "the worker resumed")
+		r.Round -= rapid.SampledFrom([]int{0, 0, 0, 1}).Draw(rt, "rounds since the report")
+		current, scope := !r.Stale && r.Round == v.Round, []string(nil)
+		choice := rapid.SampledFrom([]string{"option 0", "option 1", "option 2", "option 3", "my own words"}).Draw(rt, "answer")
+		freeText := choice == "my own words" && rapid.Bool().Draw(rt, "as text")
+		i := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == choice })
+		if i >= 0 {
+			scope = a.Options[i].DropsFindings
+		}
+		noOption := i < 0 && !freeText
+		refused := noOption || len(scope) > 0 && (!current || slices.ContainsFunc(scope, func(id string) bool { return !unchanged[id] }))
+		store.decisions = nil
+		acceptancetest.Put(s.accept, todo.ID, a)
+		_, err := s.settleFindingDrop(withOwnerFindingDrop(t.Context()), cur, &a, choice, "", freeText)
+		got, rows := askOf(s, todo.ID), store.decisions
+		if (err != nil) != refused || errors.Is(err, errDecisionOption) != noOption || got.AcceptedAt.IsZero() != refused || (len(rows) == 0) != refused {
+			rt.Fatalf("answer %q: err %v, %d decisions, want refused %t", choice, err, len(rows), refused)
+		}
+		if !refused && (len(rows) != 1 || !slices.Equal(rows[0].DropsFindings, scope) || (rows[0].SourceMessage != "") != (len(scope) > 0)) {
+			rt.Fatalf("answer %q recorded %+v, want the scope %v", choice, rows, scope)
+		}
+	})
+}
+
 func TestStructuredFindingDropFullScope(t *testing.T) {
 	s, _, todo := findingTaskWithHub(t, todoTestDB(t))
 	var ids []string
@@ -1147,17 +1161,10 @@ func TestStructuredFindingDropCustomReplyForSupervisor(t *testing.T) {
 		name   string
 		submit func(*Service, Todo, *acceptance.Ask, string, bool) *httptest.ResponseRecorder
 	}{
-		{
-			name: "ask_route",
-			submit: func(s *Service, todo Todo, a *acceptance.Ask, text string, owner bool) *httptest.ResponseRecorder {
-				body, _ := json.Marshal(map[string]string{"text": text})
-				return postAskFindingDrop(s, todo, a, string(body), owner)
-			},
-		},
-		{
-			name:   "conversation_route",
-			submit: postRouteFindingDrop,
-		},
+		{"ask_route", func(s *Service, todo Todo, a *acceptance.Ask, text string, owner bool) *httptest.ResponseRecorder {
+			return postAskFindingDrop(s, todo, a, string(mustJSON(map[string]string{"text": text})), owner)
+		}},
+		{"conversation_route", postRouteFindingDrop},
 	} {
 		for _, age := range findingReportAges {
 			t.Run(tc.name+"/verified_custom_reply_recorded_for_supervisor/"+age.name, func(t *testing.T) {
