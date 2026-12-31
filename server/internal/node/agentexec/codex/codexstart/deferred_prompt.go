@@ -37,7 +37,8 @@ func DeferredConfirmTimeout(prompt string, startWait, dialogPause time.Duration)
 }
 
 // DeliverDeferredPrompt delivers an oversized initial prompt into a ready Codex
-// composer without putting the prompt on Windows' CreateProcessW command line.
+// composer without putting the prompt on the command line, where it does not
+// fit (ShouldDeferPrompt).
 //
 // On hosts that support separate paste and Enter (classic herdr, Orca, Tern),
 // it writes one bracketed-paste frame and waits for RequiredStableLooks

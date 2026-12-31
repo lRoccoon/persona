@@ -124,7 +124,7 @@ func TestShouldDeferPromptAndPlanPromptDelivery(t *testing.T) {
 		t.Fatalf("normalized prompt did not scrub CRLF/controls: tail=%q", norm[len(norm)-40:])
 	}
 
-	// Non-Windows platforms never defer even for very large prompts.
+	// Elsewhere a prompt that fits one Linux argument stays on argv, unaltered, however long the whole line is.
 	for _, goos := range []string{"linux", "darwin"} {
 		normOther, fpOther, defOther := codexstart.PlanPromptDelivery(goos, []string{"codex"}, rawOversized, testInertControls)
 		if defOther || fpOther != rawOversized || normOther != rawOversized {
@@ -147,6 +147,37 @@ func TestShouldDeferPromptAndPlanPromptDelivery(t *testing.T) {
 	nearLimit := strings.Repeat("a", codexstart.WindowsPromptArgvLimit)
 	if !codexstart.ShouldDeferPrompt("windows", []string{"C:\\Program Files\\Persona\\personad.exe", "launch", "my-codex"}, nearLimit) {
 		t.Fatal("near-limit managed launcher prompt did not defer")
+	}
+}
+
+func TestLinuxPromptDeliveryAtTheArgumentLimit(t *testing.T) {
+	argv := []string{"CODEX_HOME=/home/u/.codex", "codex", "--sandbox", "read-only"}
+	fits := codexstart.LinuxArgLimit - 1 // the terminating NUL counts too
+	oversized := strings.Repeat("a", fits+1)
+	for _, tc := range []struct {
+		name, goos string
+		argv       []string
+		prompt     string
+		deferred   bool
+	}{
+		{"empty", "linux", argv, "", false},
+		{"short, with CRLF and controls", "linux", argv, "hello 中文 🧪\r\nline 2\x1b[31m", false},
+		{"longest that fits", "linux", argv, strings.Repeat("a", fits), false},
+		{"one byte over", "linux", argv, oversized, true},
+		{"counted in bytes, not characters", "linux", argv, strings.Repeat("中", fits/3+1), true},
+		{"launcher argument already over", "linux", []string{"codex", "-c", oversized}, oversized, false},
+		{"macOS has no limit for one argument", "darwin", argv, oversized, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompt, filePrompt, deferred := codexstart.PlanPromptDelivery(tc.goos, tc.argv, tc.prompt, testInertControls)
+			want := tc.prompt
+			if tc.deferred {
+				want = ""
+			}
+			if deferred != tc.deferred || filePrompt != want || prompt != tc.prompt {
+				t.Fatalf("deferred=%v with %d bytes on argv, want %v with %d", deferred, len(filePrompt), tc.deferred, len(want))
+			}
+		})
 	}
 }
 

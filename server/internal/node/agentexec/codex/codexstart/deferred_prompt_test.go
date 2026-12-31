@@ -104,6 +104,39 @@ func testDeliverDeferredStartOversizedPrompt(t *testing.T) {
 	}
 }
 
+// TestDeferredLinuxDiffMatchesItsRollout: Codex records a paste with LF line ends, and controls go into a terminal inert.
+// A start is confirmed only by the exact first message, so the planned prompt has to be what Codex records (#51475).
+func TestDeferredLinuxDiffMatchesItsRollout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		diff := "Review this diff:\n" + strings.Repeat("+\tline of a file with CRLF ends 中文\r\n", 4000) + "+\x1b[31mred\x1b[0m"
+		prompt, filePrompt, deferred := codexstart.PlanPromptDelivery("linux", []string{"codex"}, diff, testInertControls)
+		if !deferred || filePrompt != "" {
+			t.Fatalf("a prompt of %d bytes was not deferred", len(diff))
+		}
+		began := time.Now()
+		term := &startTerminal{text: firstInputReady, codex: true}
+		var recorded string
+		id, sent, err := codexstart.DeliverDeferredStart(t.Context(), "w1:p2", "/work/proj", prompt, began, began, codexstart.FirstInputPorts{
+			InertControls: testInertControls,
+			SendText: func(_ context.Context, _, text string) error {
+				recorded = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text)
+				return nil
+			},
+			Screen: func(context.Context, string) (screen.CodexScreen, error) {
+				return screen.CodexScreen{View: screen.CodexComposer, Draft: fmt.Sprintf("[Pasted Content %d chars]", utf8.RuneCountInString(recorded))}, nil
+			},
+			SendKeys: func(context.Context, string, ...string) error {
+				term.threads = []codexask.LazyThread{startedThread("/work/proj", "thread-51475", recorded, time.Now())}
+				return nil
+			},
+			Step: 10 * time.Millisecond,
+		}, codexstart.NewWait(term, 10*time.Millisecond, 180*time.Second, 10*time.Millisecond))
+		if err != nil || !sent || id != "thread-51475" {
+			t.Fatalf("deferred start = (%q, sent %v, %v), want thread-51475", id, sent, err)
+		}
+	})
+}
+
 func TestDeliverDeferredPromptHerdrCoreUsesWholePrompt(t *testing.T) {
 	prompt := oversizedSyntheticPrompt()
 	var prompted []string

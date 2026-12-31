@@ -5,6 +5,7 @@
   "first_message_left": "Codex は開きましたが、最初のメッセージを送信できませんでした（{reason}）。ペイン {pane} のセッション {session} がまだ開いている可能性があります。もう一度起動する前に確認してください：{why}",
   "first_message_used": "その後使われたか、確認できませんでした。",
   "command_line_too_long": "Codex の最初のメッセージと起動引数は UTF-16 で {units} 単位必要ですが、Windows の上限は {limit} です。送信していません。最初のメッセージを短くしてください。",
+  "argument_too_long": "起動引数の 1 つに {bytes} バイト必要ですが、Linux の上限は {limit} バイトです。送信していません。ランチャーの引数か最初のメッセージを短くしてください。",
   "no_box": "コンピューターの新しいタブで Codex を起動しましたが、{seconds} 秒以内に入力欄が表示されませんでした。",
   "no_box_here": "選んだペインで Codex を起動しましたが、{seconds} 秒以内に入力欄が表示されませんでした。ペインはそのままです。",
   "thread_claim_timeout": "{seconds} 秒以内に今回の起動と Codex のセッションを関連付けられませんでした。",

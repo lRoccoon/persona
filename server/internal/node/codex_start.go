@@ -282,9 +282,9 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			argv = append(argv, "-C", cwd)
 		}
 	}
-	deferPrompt := prepared == nil && !waiting && codexstart.ShouldDeferPrompt(runtime.GOOS, argv, filePrompt)
-	if deferPrompt {
-		filePrompt = ""
+	deferPrompt := false
+	if prepared == nil && !waiting {
+		prompt, filePrompt, deferPrompt = codexstart.PlanPromptDelivery(runtime.GOOS, argv, prompt, inertControls)
 	}
 	// A prepared thread carries the token in its thread/start MCP config, not the TUI environment.
 	fileReportToken := reportToken

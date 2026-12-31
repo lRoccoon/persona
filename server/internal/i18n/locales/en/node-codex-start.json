@@ -5,6 +5,7 @@
   "first_message_left": "Codex opened, but the first message could not be sent ({reason}). Its session {session} in pane {pane} may still be open, so look at it before you start another one: {why}",
   "first_message_used": "it has been used since, or that could not be checked.",
   "command_line_too_long": "The Codex message and launcher arguments need {units} UTF-16 units; Windows allows {limit}. Nothing was sent. Shorten the first message.",
+  "argument_too_long": "One launch argument needs {bytes} bytes; Linux allows {limit}. Nothing was sent. Shorten the launcher’s arguments or the first message.",
   "no_box": "Codex opened in a new tab on the computer, but its input box didn’t appear within {seconds} seconds.",
   "no_box_here": "Codex started in the pane you picked, but its input box didn’t appear within {seconds} seconds. The pane is left as it is.",
   "thread_claim_timeout": "This launch couldn’t claim its Codex session within {seconds} seconds.",

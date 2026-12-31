@@ -2,6 +2,13 @@
 
 package codexstart
 
-// CheckCommandLine is a no-op outside Windows: POSIX exec carries argv as a
-// native array with no command-line length limit to validate.
-func CheckCommandLine([]string) error { return nil }
+import "runtime"
+
+// CheckCommandLine refuses an argument that Linux would not take (CheckLinuxArgs). POSIX exec carries argv as a native
+// array, and the other systems have no limit for one of its strings.
+func CheckCommandLine(argv []string) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	return CheckLinuxArgs(argv)
+}

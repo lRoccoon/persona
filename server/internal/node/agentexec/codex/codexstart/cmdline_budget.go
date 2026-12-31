@@ -24,6 +24,12 @@ const (
 	// (including quoting and NUL) that passes the initial prompt via CLI argv on
 	// Windows before switching to post-start composer delivery.
 	WindowsPromptArgvLimit = WindowsCommandLineLimit - WindowsArgvHeadroom
+
+	// LinuxArgLimit is the most bytes, including the terminating NUL, that
+	// execve on Linux takes in one argv string (MAX_ARG_STRLEN with 4 KiB
+	// pages). Every exec between start.json and Codex passes the prompt on as
+	// one unchanged string, so it needs no headroom.
+	LinuxArgLimit = 128 << 10
 )
 
 // ErrCommandLineNUL reports an embedded NUL byte in a Windows command line.
@@ -159,6 +165,17 @@ func CheckWindowsCommandLine(argv []string) error {
 	return nil
 }
 
+// CheckLinuxArgs refuses argv when one of its strings is longer than Linux
+// allows (LinuxArgLimit), before execve does it with a bare E2BIG.
+func CheckLinuxArgs(argv []string) error {
+	for _, arg := range argv {
+		if n := len(arg) + 1; n > LinuxArgLimit {
+			return errors.New(i18n.T(i18n.Default, "node-codex-start.argument_too_long", i18n.Args{"bytes": n, "limit": LinuxArgLimit}))
+		}
+	}
+	return nil
+}
+
 // stripLeadingEnvAssignments removes leading KEY=VAL words that Launch.TakeAssignments
 // moves into the child process environment instead of passing in argv.
 func stripLeadingEnvAssignments(argv []string) []string {
@@ -170,8 +187,13 @@ func stripLeadingEnvAssignments(argv []string) []string {
 
 // ShouldDeferPrompt reports whether a Codex start on goos must withhold prompt
 // from start.json's CLI arguments and deliver it after Codex's composer opens.
-// Non-Windows platforms and empty prompts never defer.
+// Linux limits the prompt by itself, whatever the length of the whole line; when
+// argv has another string over that limit it returns false, as on Windows, so
+// CheckCommandLine refuses the start. Other platforms and empty prompts never defer.
 func ShouldDeferPrompt(goos string, argv []string, prompt string) bool {
+	if goos == "linux" {
+		return CheckLinuxArgs([]string{prompt}) != nil && CheckLinuxArgs(argv) == nil
+	}
 	return ShouldDeferPromptWithLimit(goos, argv, prompt, WindowsPromptArgvLimit)
 }
 
@@ -208,6 +230,12 @@ func NormalizeWindowsPrompt(goos, prompt string, inert func(string) string) stri
 	if goos != "windows" || prompt == "" {
 		return prompt
 	}
+	return typedPrompt(prompt, inert)
+}
+
+// typedPrompt is prompt as Codex records it once it went in through the
+// terminal: LF line endings and inert control characters.
+func typedPrompt(prompt string, inert func(string) string) string {
 	if inert != nil {
 		prompt = inert(prompt)
 	}
@@ -216,12 +244,13 @@ func NormalizeWindowsPrompt(goos, prompt string, inert func(string) string) stri
 
 // PlanPromptDelivery normalizes prompt for Windows and selects either native
 // start.json argv delivery (deferred=false) or post-start composer delivery
-// (deferred=true, filePrompt="") when the Windows command line would exceed
-// WindowsPromptArgvLimit.
+// (deferred=true, filePrompt="") when ShouldDeferPrompt says that prompt does
+// not fit. A deferred prompt is normalized on every platform: the start is
+// confirmed by an exact match with the first message in the rollout.
 func PlanPromptDelivery(goos string, argv []string, prompt string, inert func(string) string) (normalized, filePrompt string, deferred bool) {
 	normalized = NormalizeWindowsPrompt(goos, prompt, inert)
 	if ShouldDeferPrompt(goos, argv, normalized) {
-		return normalized, "", true
+		return typedPrompt(normalized, inert), "", true
 	}
 	return normalized, normalized, false
 }
