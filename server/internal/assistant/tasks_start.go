@@ -222,12 +222,8 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			}
 		}
 		if task.Continues != "" && task.HandoffOperationID != "" {
-			if strings.TrimSpace(task.Permission) == "plan" {
-				task.Readonly = true
-			}
-			if strings.TrimSpace(task.Permission) != "" || task.Readonly {
-				task.preservePermission = true
-			}
+			task.Readonly = task.Readonly || strings.TrimSpace(task.Permission) == "plan"
+			task.preservePermission = task.preservePermission || task.Readonly || strings.TrimSpace(task.Permission) != ""
 		}
 		p.Tasks[i].normalizeReadonlyPermission(s.settings(ctx).Permissions.Readonly())
 		p.Tasks[i].Machine = strings.TrimSpace(p.Tasks[i].Machine)
@@ -297,10 +293,13 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		if task.Continues != "" {
 			if prevTodo, ok := s.todoNow(task.Continues); ok {
 				inheritTodoDispatchIsolation(prevTodo, task)
-				resolvedLauncher := cmp.Or(task.Launcher, preview.Launcher)
-				providerSwitch := s.isProviderSwitchContinuation(ctx, prevTodo, task.Machine, resolvedLauncher) || task.HandoffOperationID != ""
-				if providerSwitch && dispatchcap.ReadonlyIntent(task.Readonly, task.Permission, task.Capability) {
+				pred, _ := s.todoPredecessor(ctx, prevTodo)
+				readonly := dispatchcap.ReadonlyIntent(task.Readonly, task.Permission, task.Capability)
+				resolvedLauncher := cmp.Or(task.Launcher, preview.Launcher, permconfirm.SameRoleLauncher(readonly, task.Tier, pred.tier, pred.launcher()))
+				providerSwitch := s.continuationSwitchKind(ctx, prevTodo, task.Machine, resolvedLauncher, "", "", "").any() || task.HandoffOperationID != ""
+				if providerSwitch && readonly {
 					task.Readonly = true
+					task.Permission, task.preservePermission = permconfirm.ReadonlyCeiling(pred.permission(), task.Permission, task.preservePermission)
 				}
 				if err := s.checkContinuationBlockers(ctx, prevTodo, task.Machine, task.Permission, task.Readonly, providerSwitch, task.ReadonlyOwnerApproved); err != nil {
 					return nil, planInvalid{fmt.Errorf("task %d: %w", i+1, err)}

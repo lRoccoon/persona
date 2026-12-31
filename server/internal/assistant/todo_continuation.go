@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/task/gates"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/stages"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -451,6 +452,7 @@ func (s *Service) prepareContinuationHandoff(ctx context.Context, task *PlanTask
 	// the launcher's defaults can fill it, and keep an explicitly read-only plan read-only.
 	task.Permission = cmp.Or(task.Permission, pred.permission(), "default")
 	task.Readonly = task.Readonly || dispatchcap.ReadonlyIntent(false, task.Permission, task.Capability)
+	task.Permission, _ = permconfirm.ReadonlyCeiling(pred.permission(), task.Permission, task.preservePermission || refresh || !task.Readonly)
 	task.preservePermission = true
 	if refresh && task.HandoffID != "" {
 		// A retried refresh reuses the artifact built against the same predecessor.
@@ -541,7 +543,7 @@ func (s *Service) recheckContinuationSnapshot(ctx context.Context, task *PlanTas
 }
 
 func checkHandoffBrief(task *PlanTask, snapshot TodoContextHandoff) error {
-	if snapshot.BriefRevision != "" && snapshot.BriefRevision != handoffBriefRevision(task.Brief) {
+	if snapshot.BriefRevision != "" && snapshot.BriefRevision != task.Brief.HandoffRevision() {
 		return continuationScopeChanged(task.Continues)
 	}
 	return nil

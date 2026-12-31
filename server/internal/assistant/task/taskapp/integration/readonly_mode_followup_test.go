@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,12 @@ type readonlyModeStore struct {
 	*legacyFindingsStore
 	custodyMu sync.Mutex
 	custody   map[[2]string]db.CustodyRow
+	failed    atomic.Pointer[string] // why the last start that failed did
+}
+
+func (s *readonlyModeStore) FailTodo(_ context.Context, _, reason string, _ time.Time, _ ...*db.TodoRun) (*db.TodoRow, error) {
+	s.failed.Store(&reason)
+	return nil, db.ErrTodoCompleted
 }
 
 func (s *readonlyModeStore) PutCustody(_ context.Context, r db.CustodyRow) error {

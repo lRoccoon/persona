@@ -526,16 +526,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 				if providerSwitch {
 					if pred, ok := s.todoPredecessor(ctx, prevTodo); ok {
 						srcPerm := cmp.Or(pred.permission(), "default")
-						// A plan predecessor is always the read-only ceiling, even in prompt mode where
-						// normalizeReadonlyPermission already replaced an explicit input with default.
-						// A bypass predecessor keeps bypass only when no explicit mode was named and the
-						// target runs allow-all; every other read-only source stays narrowed.
-						inherit := asked == ""
-						if t.Readonly {
-							inherit = srcPerm == "plan" ||
-								requestedPermission == "" && srcPerm == "bypassPermissions" && fitOK && fit.AllowAll()
-						}
-						if inherit {
+						if permconfirm.InheritsPredecessorMode(srcPerm, asked, requestedPermission, t.Readonly, fitOK && fit.AllowAll()) {
 							if grant, ok := s.continuationExecution(ctx, prevTodo, pred); !t.Readonly && ok {
 								srcPerm = cmp.Or(grant.ExecutionMode, proto.ModeDefault)
 							}

@@ -1086,7 +1086,7 @@ func TestTodoContextHandoffSnapshotIsCommittedBeforeStop(t *testing.T) {
 	}
 	result := decodeTodoHandoffResponse(t, response)
 	if seen == nil || seen.ID != string(result.Handoff.ID) || seen.DeliveryStatus != handoffDeliveryPending ||
-		seen.BriefRevision != handoffBriefRevision(&brief) || seen.SupersedesID != string(prior.ID) ||
+		seen.BriefRevision != brief.HandoffRevision() || seen.SupersedesID != string(prior.ID) ||
 		seen.Summary != result.Handoff.Summary || !strings.Contains(seen.Summary, "pre-stop failure") ||
 		strings.Contains(seen.Summary, "post-stop failure") {
 		t.Fatalf("snapshot visible at stop = %+v", seen)
@@ -1650,7 +1650,7 @@ func TestDispatchControlledHandoffWritesPostgres(t *testing.T) {
 
 func TestDispatchPendingTransferPostgres(t *testing.T) {
 	database, _, todo, brief, _ := qualityHandoffFixture(t)
-	plancheck.PendingTransfer(t, database, todo.ID, handoffBriefRevision(&brief))
+	plancheck.PendingTransfer(t, database, todo.ID, brief.HandoffRevision())
 }
 
 func TestDispatchRetryAndReplacementExchangePostgres(t *testing.T) {

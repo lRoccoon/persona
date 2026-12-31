@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/settings/permissions"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -37,17 +39,7 @@ type todoPredecessorInfo struct {
 // session snapshot when available, falling back to the to-do's current plan assignment for persisted
 // permission/readonly metadata when the live session's permission mode is empty or unavailable (#12980).
 func (s *Service) todoPredecessor(ctx context.Context, todo Todo) (todoPredecessorInfo, bool) {
-	var picked TodoAgent
-	found := false
-	for _, a := range todo.Agents {
-		if a.Active() {
-			if !found || !picked.Active() || a.LinkedAt.After(picked.LinkedAt) {
-				picked, found = a, true
-			}
-		} else if !found || (!picked.Active() && a.LinkedAt.After(picked.LinkedAt)) {
-			picked, found = a, true
-		}
-	}
+	picked, found := todobook.Predecessor(todo.Agents)
 	if !found {
 		return todoPredecessorInfo{}, false
 	}
@@ -141,12 +133,6 @@ func (p todoPredecessorInfo) switchTo(machine, launcher, agent, model, tier stri
 		launcherChanged: launcher != p.launcher() || agent != "" && agent != p.agentKind(),
 		modelChanged:    model != "" && p.model() != "" && model != p.model() || tier != "" && tier != p.tier,
 	}
-}
-
-// isProviderSwitchContinuation reports whether continuing todo on (targetMachine, targetLauncher)
-// moves work to another launcher, provider, or machine relative to its predecessor.
-func (s *Service) isProviderSwitchContinuation(ctx context.Context, todo Todo, targetMachine, targetLauncher string) bool {
-	return s.continuationSwitchKind(ctx, todo, targetMachine, targetLauncher, "", "", "").any()
 }
 
 // continuationNeedsOwner keeps implicit health detours and non-supervisory continuations behind
@@ -273,4 +259,27 @@ func (s *Service) checkContinuationPermission(ctx context.Context, todo Todo, pr
 		msg: fmt.Sprintf("permission_escalation: provider switch cannot raise permissions on to-do %s from %q to %q",
 			todo.ID, cmp.Or(pred.permission(), "default"), cmp.Or(strings.TrimSpace(permission), "default")),
 	}
+}
+
+// capPlacedContinuation judges a task that takes over from another Agent again, by the computer it landed on, when its
+// handoff was judged for another one or for none: that took a task without a computer for one that stays where it was. If
+// it does stay there, a same-profile refresh is no switch and follows the setting like any start.
+func (s *Service) capPlacedContinuation(ctx context.Context, t *PlanTask, machine string) error {
+	if t.HandoffID == "" || t.Readonly && t.startReadonlyMode(s.settings(ctx).Permissions.Readonly()) != permissions.ReadonlyPrompt {
+		return nil // under sandbox the computer enforces read-only work in any mode
+	}
+	judged, err := s.getTodoContextHandoff(ctx, t.HandoffID)
+	if err != nil || judged == nil || judged.TargetMachine.String() == machine {
+		return err
+	}
+	todo, _ := s.todoNow(t.TodoID)
+	pred, ok := s.todoPredecessor(ctx, todo)
+	moved := pred.switchTo(machine, "", "", "", "").machineChanged
+	if !ok || pred.agent.SessionID != judged.SourceSession.String() || !moved && (judged.Strategy == handoffStrategySameProfileRefresh || !t.Readonly) {
+		return nil // an Agent of t's own took over by now, or t stays where its handoff took it to be
+	}
+	launched, _ := s.resolvedLaunchFor(ctx, pred.agent.MachineID, pred.agent.SessionID)
+	pred.planPerm = launched.EffectiveLegacyMode() // by now the to-do's current plan is t's own
+	t.Permission = permconfirm.PlacedContinuationMode(pred.permission(), t.Permission, t.CallerPermission, t.Readonly)
+	return s.checkContinuationPermission(ctx, todo, pred, machine, t.Permission, t.Readonly, false)
 }

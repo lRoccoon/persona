@@ -516,6 +516,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if !t.preservePermission && t.CallerPermission != nil && t.Permission == "" && modes {
 		t.Permission = s.taskPermission(ctx, t.Machine, nil)
 	}
+	if err := s.capPlacedContinuation(ctx, t, m.ID); err != nil {
+		return "", "", err
+	}
 	if t.PermissionSource == "native" && modes && (configuredMode != "" || dispatchcap.ExplicitCallerPermission(t.CallerPermission)) {
 		return "", "", permconfirm.ErrExecutionPermissionChanged
 	}

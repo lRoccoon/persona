@@ -393,6 +393,15 @@ func (b TaskBrief) ScopeRevision() time.Time {
 	return at
 }
 
+// HandoffRevision names the brief and its last scope change in a handoff, whose reader then sees that either is another by
+// now. It is empty for a task without a brief.
+func (b *TaskBrief) HandoffRevision() string {
+	if b == nil {
+		return ""
+	}
+	return b.ID + "@" + b.ScopeRevision().UTC().Format(time.RFC3339Nano)
+}
+
 // ScopeCount counts the scope changes including the history summary's rounds.
 func (b TaskBrief) ScopeCount() int {
 	return b.history.Scopes + records.ScopeChanges(b.Log, func(e BriefEvent) string { return e.Kind })

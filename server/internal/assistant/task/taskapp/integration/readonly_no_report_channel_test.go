@@ -26,12 +26,20 @@ type noReportChannelHub struct {
 	startHost string
 	// readonlyChannelVerified, when non-nil, is returned as readonly_report_channel_verified on session.start.
 	readonlyChannelVerified *bool
+	// failing is the computer whose launchers fail their health check. Empty: none was told to.
+	failing string
 }
 
 func (h *noReportChannelHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
 	switch p.Method {
 	case "node.info":
 		return json.Marshal(proto.NodeInfo{Executable: h.nodeExec})
+	case assistantwire.DeviceLaunchersCheck:
+		if h.failing != "" {
+			return json.Marshal(proto.LauncherCheck{OK: p.Device != h.failing, Error: "503 upstream unavailable"})
+		}
+	case "fs.stat": // asked when a task gets its computer only after planning
+		return json.RawMessage(`{"stats":[{"path":"/code/app","kind":"dir"}]}`), nil
 	case assistantwire.DeviceLaunchersList:
 		var in struct {
 			Host   string `json:"host"`

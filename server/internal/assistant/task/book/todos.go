@@ -267,6 +267,21 @@ func (t *Todo) ApplyCompletion(doneAt *time.Time, doneBy, doneReason, startError
 
 func (a TodoAgent) Active() bool { return a.ReleasedAt == nil && a.DismissedAt == nil }
 
+// Predecessor is the agent that work going on with a to-do takes over from: of agents, the last one linked that is still
+// at work, else the last one linked. false: there is none.
+func Predecessor(agents []TodoAgent) (picked TodoAgent, found bool) {
+	for _, a := range agents {
+		if a.Active() {
+			if !found || !picked.Active() || a.LinkedAt.After(picked.LinkedAt) {
+				picked, found = a, true
+			}
+		} else if !found || (!picked.Active() && a.LinkedAt.After(picked.LinkedAt)) {
+			picked, found = a, true
+		}
+	}
+	return picked, found
+}
+
 type SessionRef = assistantwire.SessionRef
 
 // TodoImage is the metadata an app needs to draw a to-do's picture and fetch its bytes privately. In particular it

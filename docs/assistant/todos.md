@@ -149,6 +149,10 @@ its card named. A plan that cannot be read counts as approved.
 
 A task dispatched again with `continues` is a start of its own and follows the setting of the moment, and so does a child
 from `task_spawn`. Read-only pipeline stages follow it as each one starts ([collaboration roles](collaboration-roles.md)).
+One limit stays under `prompt`: when `continues` moves read-only work to another computer, launcher or role and the Agent
+before it ran in `plan`, the new one runs in `plan` too, also when only its start learns of the move
+(`permconfirm.ReadonlyCeiling`, `PlacedContinuationMode`). Going on with the same computer, launcher and role is no move
+and follows the setting, also when placement picks that computer later or the task names only the role.
 
 `persona_settings` list/get/set exposes the effective value. `GET /api/v1/assistant` returns `readonly_mode` as `sandbox`
 or `prompt`, including the default when unset; `PUT /api/v1/assistant` accepts the same values. Writes require a full-role
@@ -3617,6 +3621,10 @@ When a coding Agent cannot continue a to-do on its current provider or launcher 
   predecessor to stop. They recheck the predecessor and brief before the stop, and the permission ceiling when the
   target is a provider switch; a same-profile refresh keeps the plan's existing permission gates. The shared task launch
   uses the saved snapshot and its identity for the first launch. A failed snapshot write leaves the predecessor running.
+  When the task lands on a computer the handoff was not judged for, because automatic placement picked it or the start
+  moved it there, the ceiling is applied again on that computer (`capPlacedContinuation`). Work that named no writable mode
+  is narrowed to the predecessor's, and a wider mode the caller named is refused as `permission_escalation`: placement then
+  tries the next computer, and a start fails. Read-only work under `sandbox` is left alone, since the computer enforces it.
 - **Prompt order and delivery tracking**: the exact persisted `summary` text precedes the replacement Agent's task prompt as a context block. A capable fresh thread can import the block as a native history item and leave its identifier in the first prompt. An unsupported import retains the inline summary. An unconfirmed import or launch remains `unknown` for reconciliation and is never automatically replayed. A confirmed launch records `accepted`, `target_session`, and `delivered_at`. A definite startup refusal records `rejected` and preserves recoverable task state.
 - **Idempotency and concurrency**: `(todo_id, operation_id)` is unique and combined with the per-to-do single-flight start claim so retrying the same operation or racing two requests cannot start two active workers or inject context twice.
 - **Refusal visibility, approval, permission, and quiescence guards**:
