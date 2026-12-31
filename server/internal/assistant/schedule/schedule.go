@@ -3572,6 +3572,11 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			}
 			if len(turn) > 0 {
 				if failure == "" {
+					if !receiptOutput(turn) {
+						c.host.Logf("scheduled run confirmation rejected run_id=%s session_id=%s reason=missing_output", run.ID, run.SessionID)
+						unconfirmed()
+						return
+					}
 					var known bool
 					if failure, known = c.questionCheckFailure(baseCtx, run); !known {
 						unconfirmed()
