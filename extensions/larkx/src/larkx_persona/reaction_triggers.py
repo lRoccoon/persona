@@ -652,7 +652,7 @@ class ReactionTriggers:
         lines = ["会话信息：%s" % where]
         if kind == SCOPE_DM and chat.get("name"):
             lines.append("私聊对象：%s" % chat["name"])
-        open_id = c._chat_open_id(target["chat"]) if kind == SCOPE_GROUP and c._signed_in else ""
+        open_id = c._chat_open_id(target["chat"])
         id_line = "chat_id=%s chat_kind=%s" % (
             target["chat"], routing.get("chat_kind") or ("direct" if _plain(kind) == SCOPE_DM else kind)
         )

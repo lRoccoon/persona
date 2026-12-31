@@ -4,8 +4,10 @@ data directory of an installed extension or a run of its own:
   LARKX_UPSTREAM=<its larkagentx-… directory> LARKX_DEPS=<its deps-… directory> python3 tests/test_real.py"""
 import asyncio
 import contextlib
+import gc
 import gzip
 import io
+import itertools
 import json
 import os
 import sys
@@ -478,7 +480,7 @@ class MuteStateTest(unittest.TestCase):
             "readThreadPositionBadgeCount": 1175,
         }
         self.assertEqual(backend.chat_info("6001"), {
-            "name": "话题大群", "last_position": 0, "mute": "muted", "kind": "group", "unread": 25,
+            "name": "话题大群", "last_position": 0, "mute": "muted", "kind": "group", "topic": True, "unread": 25,
         })
         backend._client.get_chat_info.return_value = {
             "name": "普通群",
@@ -530,6 +532,102 @@ class MuteStateTest(unittest.TestCase):
 
         backend._client.api.return_value = None
         self.assertEqual(backend.chat_infos(["6001"]), {"6001": {"name": "", "last_position": 0, "mute": "unknown"}})
+
+    def test_a_bound_backend_stays_with_the_client_it_was_bound_to(self):
+        """What an ended session still wanted to know is never asked as the account that signed in after it."""
+        backend, old, new = RealBackend(ROOT, "", "test"), mock.MagicMock(), mock.MagicMock()
+        backend._client, backend._auth = old, mock.Mock(user_id="7001")
+        bound = backend.bound(lambda: None)
+        backend._client, backend._auth = new, mock.Mock(user_id="7002")
+        for question, args in (("chat_info", ("6001",)), ("is_thread_chat", ("6001",)), ("message_by_id", ("9001",)),
+                               ("chat_members", ("6001",)), ("user_name", ("7003", "6001"))):
+            with self.subTest(question):
+                old.reset_mock()
+                with contextlib.suppress(Exception):  # The answer of a mock need not make sense.
+                    getattr(bound, question)(*args)
+                self.assertTrue(old.mock_calls)
+                self.assertEqual(new.mock_calls, [])
+        self.assertEqual((bound._auth.user_id, backend._auth.user_id), ("7001", "7002"))
+        with contextlib.suppress(Exception):
+            backend.chat_info("6001")
+        self.assertTrue(new.mock_calls)
+
+    # (question, its arguments, how often it asks Feishu when that answers with the members below)
+    LOOKUPS = (("chat_info", ("6001",), 1), ("is_thread_chat", ("6001",), 1), ("message_by_id", ("9001",), 1),
+               ("chat_members", ("6001",), 2), ("user_name", ("7003", "6001"), 1))
+
+    def session_backend(self, answer, check=lambda: None):
+        """A bound backend whose client gets every answer from answer(how many came before), and what it asked."""
+        asked = []
+
+        def ask(*args, **_):
+            asked.append(args)
+            return answer(len(asked) - 1)
+
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = types.SimpleNamespace(api=ask, get_chat_info=ask, get_user_name=ask, _thread_chats={})
+        return backend.bound(check), asked
+
+    @staticmethod
+    def page(before):
+        return {"chatters": {str(7001 + before): {"name": "Example"}}, "nextCursor": 0 if before else 5}
+
+    def test_a_bound_backend_looks_at_its_session_before_every_request(self):
+        class Over(Exception):
+            pass
+
+        for question, args, requests in self.LOOKUPS:
+            for allowed in range(requests):
+                with self.subTest(question, allowed=allowed):
+                    backend, asked = self.session_backend(
+                        self.page, mock.Mock(side_effect=[None] * allowed + [Over()] * 9))
+                    with self.assertRaises(Over):
+                        getattr(backend, question)(*args)
+                    self.assertEqual(len(asked), allowed)
+
+    def test_a_bound_backend_says_when_feishu_does_not_accept_the_sign_in(self):
+        """In every lookup alike. Any other failure stays what it is, also where LarkAgentX itself hides it."""
+        class AuthExpired(Exception):
+            """Named as LarkAgentX's."""
+
+        for (question, args, requests), (error, shown) in itertools.product(
+                self.LOOKUPS, ((AuthExpired, Expired), (TimeoutError, TimeoutError))):
+            for failing in range(requests):
+                with self.subTest(question, error=error.__name__, failing=failing):
+                    def answer(before):
+                        if before == failing:
+                            raise error("offline")
+                        return self.page(before)
+
+                    backend, asked = self.session_backend(answer)
+                    with self.assertRaises(shown):
+                        getattr(backend, question)(*args)
+                    self.assertEqual(len(asked), failing + 1)
+
+    def test_a_bound_backend_keeps_only_a_mode_that_feishu_gave(self):
+        for info, mode, kept in (({"type": 2, "chatMode": 2}, True, {"6001": True}), ({"type": 3}, True, {"6001": True}),
+                                 ({"type": 2, "chatMode": 1}, False, {"6001": False}), ({"type": 2}, False, {}),
+                                 ({"type": 2, "chatMode": 99}, False, {}), (None, False, {})):
+            with self.subTest(info):
+                backend, asked = self.session_backend(lambda _: info)
+                self.assertIs(backend.is_thread_chat("6001"), mode)
+                self.assertEqual(backend._client._client._thread_chats, kept)
+                self.assertIs(backend.is_thread_chat("6001"), mode)
+                self.assertEqual(len(asked), 1 if kept else 2)
+
+    def test_only_a_bound_backend_leaves_the_mode_out_of_a_single_message(self):
+        """An answer asks where a message is, a reaction what it is about."""
+        backend = RealBackend(ROOT, "", "test")
+        backend._client = mock.Mock(_thread_chats={})
+        backend._client.api.return_value = {"messages": {"9001": {"id": "9001", "chatId": "6001"}}}
+        backend._client.is_thread_chat.return_value = True
+        decoded = backend._decode_raw_message = mock.Mock(return_value={"id": "9001"})
+        self.assertEqual(backend.bound(lambda: None).message_by_id("9001"), {"id": "9001"})
+        self.assertEqual(decoded.call_args.args[1:], ("6001", False))
+        backend._client.is_thread_chat.assert_not_called()
+        backend._client.get_chat_info.assert_not_called()
+        self.assertEqual(backend.message_by_id("9001"), {"id": "9001"})
+        self.assertEqual(decoded.call_args.args[1:], ("6001", True))
 
     def test_chat_info_names_the_chat_it_is_about(self):
         backend = RealBackend(ROOT, "", "test")
@@ -1381,12 +1479,19 @@ class RealTest(unittest.TestCase):
         sys.path[:0] = [UPSTREAM, DEPS]
         cls.home = tempfile.TemporaryDirectory()
         os.environ["LARKX_HOME"] = cls.home.name
-        import larkx
-        from larkx import media
-        from larkx.proto import decoders
-        from larkx.proto import gateway
-        from larkx.proto import lark_all_pb2 as lark
-        from larkx.proto import proto_pb2 as P
+        # Earlier tests leave garbage such as unclosed sockets. Collected in the middle of an import, its warning imports
+        # something too, and that breaks the import locks of CPython 3.11 (a KeyError).
+        gc.collect()
+        gc.disable()
+        try:
+            import larkx
+            from larkx import media
+            from larkx.proto import decoders
+            from larkx.proto import gateway
+            from larkx.proto import lark_all_pb2 as lark
+            from larkx.proto import proto_pb2 as P
+        finally:
+            gc.enable()
         cls.larkx, cls.media, cls.decoders, cls.P = larkx, media, decoders, P
         cls.gateway, cls.full_lark = gateway, lark
         cls.anchor = lark.entities.RichTextElement.AnchorProperty
@@ -1611,11 +1716,38 @@ class RealTest(unittest.TestCase):
         backend._client = mock.Mock()
         backend._client.get_chat_info.return_value = auto_info
         self.assertEqual(backend.chat_info("6002"), {
-            "name": "大群话题", "last_position": 0, "mute": "muted", "kind": "group", "unread": 25,
+            "name": "大群话题", "last_position": 0, "mute": "muted", "kind": "group", "topic": True, "unread": 25,
         })
         from larkx_persona.real import _chat_info
         self.assertEqual(_chat_info({"openChatId": "oc_group_123"})["open_chat_id"], "oc_group_123")
         self.assertNotIn("open_chat_id", _chat_info({"openChatId": "chat_123"}))
+        for info, topic in (({"type": 2, "chatMode": 1}, False), ({"type": "GROUP", "chatMode": "DEFAULT"}, False),
+                            ({"type": 2, "chatMode": 2}, True), ({"type": "GROUP", "chatMode": "THREAD_V2"}, True),
+                            ({"type": 3}, True), ({"type": "TOPIC_GROUP"}, True), ({"type": 3, "chatMode": 1}, True),
+                            # Not said, or not in a way larkx knows: that is not an ordinary group.
+                            ({"type": 2}, None), ({"type": 2, "chatMode": 0}, None), ({"type": 2, "chatMode": 99}, None),
+                            ({"type": 2, "chatMode": "NEWER"}, None), ({"type": 2, "chatMode": None}, None),
+                            ({"type": 1}, None), ({"type": 1, "chatMode": 2}, None)):
+            with self.subTest(info):
+                said = _chat_info(info)
+                self.assertEqual(said["kind"], "dm" if info["type"] == 1 else "group")
+                self.assertIs(said.get("topic"), topic)
+                self.assertEqual("topic" in said, topic is not None)
+
+    def test_a_chat_mode_newer_than_the_pinned_protocol_is_not_an_ordinary_group(self):
+        """Decoding keeps a number the protocol does not name."""
+        L, backend = self.full_lark, RealBackend(ROOT, "", "test")
+        number = L.entities.Chat.DESCRIPTOR.fields_by_name["chatMode"].number << 3
+        tag = bytes([number]) if number < 128 else bytes([number & 127 | 128, number >> 7])
+        backend._client = mock.Mock()
+        for mode, topic in ((0, None), (1, False), (2, True), (3, True), (99, None)):
+            with self.subTest(mode=mode):
+                response = L.chats.PullChatsByIdsResponse()
+                response.chats["6001"].MergeFromString(L.entities.Chat(type=2).SerializePartialToString() + tag + bytes([mode]))
+                info = self.gateway.response_to_dict(type(response), response.SerializePartialToString())["chats"]["6001"]
+                self.assertEqual(info["chatMode"], mode)
+                backend._client.get_chat_info.return_value = info
+                self.assertIs(backend.chat_info("6001").get("topic"), topic)
 
     def test_a_text_in_a_group_that_mentions_the_user(self):
         m = self.normalized(self.frame([self.message("9001", 4, self.text("周五开会"))], at_me=["9001"]))[0]
@@ -2568,6 +2700,52 @@ class RealTest(unittest.TestCase):
                 self.assertEqual((full.rootId, full.parentId), ("9001", "9001"))
                 self.assertIs(full.isReplyInThread, expect_thread)
                 self.assertIs(full.HasField("isReplyInThread"), expect_thread)
+
+    def test_a_mode_that_is_known_is_neither_looked_up_nor_taken_from_larkagentx(self):
+        """LarkAgentX remembers the wrong mode, or none and cannot ask. A plain reply has the very fields it has when
+        LarkAgentX itself sends it and knows the mode."""
+        from larkx.proto import builders
+        done = self.P.PutMessageResponse()
+        done.message.id = "9004"
+        post = {"title": "", "content": [{"tag": "markdown", "text": "ok"}]}
+        ways = {
+            "text": lambda b, root, **k: b.send("6001", "ok", root, **k),
+            "plain text": lambda b, root, **k: b.send("6001", "**ok**", root, plain=True, **k),
+            "mention": lambda b, root, **k: b.send("6001", "@Example ok", root, [{"id": "7001", "name": "Example"}], **k),
+            "Markdown": lambda b, root, **k: b.send("6001", "**ok**", root, **k),
+            "post": lambda b, root, **k: b.send_post("6001", post, root, **k),
+            "picture": lambda b, root, **k: b.send_image("6001", {"kind": "image"}, root, **k),
+            "file": lambda b, root, **k: b.send_media(
+                "6001", {"kind": "file", "key": "file_1", "name": "a.txt", "size": 2, "mime": "text/plain"}, root, **k),
+        }
+
+        def fields(request):
+            text = request.content.richText
+            return (request.type, request.chatId, request.rootId, request.parentId, request.isNotified, request.version,
+                    request.HasField("isReplyInThread"), request.isReplyInThread, text.innerText,
+                    [(text.elements.dictionary[i].tag, text.elements.dictionary[i].property) for i in text.elementIds])
+
+        for (way, send), topic, root, remembered in itertools.product(
+                ways.items(), (True, False), ("9001", None), ("the wrong mode", "nothing")):
+            with self.subTest(way, topic=topic, root=root, remembered=remembered):
+                backend, sent = RealBackend(ROOT, self.home.name, "test"), []
+                client = backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+                client._thread_chats = {"6001": not topic} if remembered == "the wrong mode" else {}
+                client.api = mock.Mock(side_effect=TimeoutError("offline"))
+                client._gateway_post = lambda packet: sent.append(packet) or self.P.Packet(
+                    payload=done.SerializeToString()).SerializeToString()
+                backend._upload_image = lambda item: "img_1"
+                self.assertEqual(send(backend, root, thread_chat=topic), "9004")
+                client.api.assert_not_called()
+                self.assertEqual(len(sent), 1)
+                request = self.full_lark.messages.PutMessageRequest.FromString(sent[0].payload)
+                self.assertEqual((request.rootId, request.parentId), (root or "", root or ""))
+                self.assertEqual(request.HasField("isReplyInThread"), bool(root) and not topic)
+                self.assertEqual(request.HasField("isThreadGroupTopic"), not root and topic)
+                if way == "text" and root:
+                    usual = builders.build_send_message_packet("ok", "6001", "1", root_id=root, thread_chat=topic)
+                    self.assertEqual(fields(self.P.PutMessageRequest.FromString(sent[0].payload)),
+                                     fields(self.P.PutMessageRequest.FromString(usual.payload)))
 
     def test_reply_in_thread_false_with_markdown_and_plain_fallback_omits_thread_flag(self):
         from larkx_persona.real import RealBackend

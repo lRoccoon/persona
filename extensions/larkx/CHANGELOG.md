@@ -1,5 +1,16 @@
 # larkx changelog
 
+## 0.33.0 - 2026-12-31
+
+- Tell an external sender where an answer goes and whom it mentions by Feishu's numeric ids, which the id exchange of the official API converts exactly, so it needs no permission to read chats or messages. An offer now has `chat_kind`, `mention_targets` (`id` and `name`, `[]` when the answer mentions nobody) and, for an answer that goes into a topic, `reply_to_id`. That covers groups, topic groups and direct chats, quoted requests and long tasks. `open_chat_id` is looked up instead of only read from the cache, for direct chats too, also in the assistant's context. Senders written for an earlier version keep working.
+- Confirm an answer only by its own read-back: in the topic it goes to, or in the main stream without a quote or with one of the request. The same words written by the user elsewhere used to end the wait, and the answer was lost. When a read-back fits several answers with the same words, none counts as delivered until a report, a failure or another read-back decides. Messages stored before the offer and messages without a time from Feishu no longer count. Read-backs that catch-up reads after a restart do.
+- Compare mentions in a read-back by account and place instead of by label. Feishu often labels a mention with another name or without its `@`, so such an answer could be sent a second time. An `@name` or `<at>` tag that is only typed is no mention.
+- Send an answer without offering it when its place or its mentions are not certain: the kind of the chat is contradictory or unknown, the message to answer under is recalled, deleted, missing or in another chat, or the members cannot be looked up. An answer that mentions the user is never offered, nor is one that mentions a bot while `bot_mention_wake` or `mention_hook_targets` is set, because a copy larkx does not recognize would start a new request.
+- Always answer inside the topic of the request in a topic group. The offer, its read-back and larkx's own message share one place, also after a restart.
+- Give an answer up, so that it can be asked for again, when the session it was asked for with ends before anyone sends it, also when the same account signs in again. Nothing looked up for an ended session is kept.
+- Send an answer after a restart when its failure was reported before the hub asked for it again. It used to count as possibly sent and was lost.
+- Keep the other mentions of an answer when an `@name` in it stands in code, a link or an address.
+
 ## 0.32.1 - 2026-12-30
 
 - Update existing cached Feishu messages in place when bots or users edit them (including `POST` rich text, `markdown`, `parts`, `media`, `mentions`, and `type`) across live pushes and history sync, marking `_dirty` so Persona refreshes views without re-triggering new-message hooks, `/agent`, unread increments, or archive duplicates.

@@ -345,6 +345,7 @@ class SessionFencingModelTest(unittest.TestCase):
                             feed_block_next["blocked_mid"] = None
                         active_listener = oracle["listeners"][-1]
                         active_listener["handle"]["on_link"]("up")
+                        oracle["link_up"] = True  # Also when a catch-up that was still running takes this one along.
                         if started.wait(2):
                             with feed_lock:
                                 blocked_mid = feed_block_next["blocked_mid"]

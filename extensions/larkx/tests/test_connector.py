@@ -146,14 +146,14 @@ class Backend:
             raise self.reaction_error
         return {i: list(self.owner_reacted.get(i, [])) for i in msg_ids}
 
-    def send(self, chat, text, root, mentions=(), reply_in_thread=_MISSING, at_all=False):
+    def send(self, chat, text, root, mentions=(), reply_in_thread=_MISSING, at_all=False, thread_chat=None):
         if self.send_error:
             raise self.send_error
         given = reply_in_thread is not _MISSING
         self.sent.append((chat, text, root) if not mentions else (chat, text, root, mentions))
         self.sent_calls.append({"chat": chat, "text": text, "root": root, "mentions": list(mentions),
                                 "reply_in_thread": reply_in_thread if given else True,
-                                "reply_in_thread_given": given, "at_all": at_all})
+                                "reply_in_thread_given": given, "at_all": at_all, "thread_chat": thread_chat})
         return self.send_result
 
     def edit_message(self, chat, message_id, text, mentions=(), at_all=False):
@@ -324,6 +324,19 @@ class ConnectorTest(unittest.TestCase):
         context = self.c._agent_context(request)
         self.assertIn("chat_id=g1 chat_kind=group open_chat_id=oc_group_123", context)
         self.assertEqual(self.backend.chat_info_calls, ["g1"])
+
+    def test_direct_agent_context_includes_the_open_chat_id_feishu_gives(self):
+        self.sign_in()
+        for chat, info, shown in (("d1", {"name": "小明", "open_chat_id": "oc_direct_1"}, " open_chat_id=oc_direct_1"),
+                                  ("d2", {"name": "小明"}, "")):
+            with self.subTest(chat):
+                self.backend.chats[chat] = info
+                request = message("m-" + chat, chat, 1, sender=ME, text="/agent check")
+                self.c.on_message(request)
+                self.backend.chat_info_calls.clear()
+                for _ in range(2):  # Also an answer without an id is not asked for again at once.
+                    self.assertIn("\nchat_id=%s chat_kind=direct%s\n" % (chat, shown), self.c._agent_context(request))
+                self.assertEqual(self.backend.chat_info_calls, [chat])
 
     def test_message_emotions_read_only_known_chat_rows_and_match_legacy_text(self):
         def lookup(ids):

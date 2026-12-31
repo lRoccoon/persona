@@ -2,6 +2,7 @@
 /agent's routing, context, progress reactions, and reply pipeline.
 Run them: python3 -m unittest discover -s tests, in extensions/larkx."""
 import io
+import itertools
 import json
 import os
 import sqlite3
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
@@ -46,7 +48,7 @@ class ReactionBackend(Backend):
         super().__init__()
         self.chats = {"c1": {"name": "", "kind": "dm", "last_position": 0},
                       "g1": {"name": "项目群", "kind": "group", "last_position": 0,
-                             "members": 8, "open_chat_id": "oc_group_1"}}
+                             "topic": False, "members": 8, "open_chat_id": "oc_group_1"}}
         self.group_members = {"g1": [
             {"id": "1001", "name": "小明", "kind": "user"},
             {"id": "9001", "name": "值班机器人", "kind": "bot"},
@@ -1027,6 +1029,13 @@ class AnswerTest(TriggerCase):
             ("+", "m1", "OnIt"), ("-", "m1", "OnIt"), ("+", "m1", "DONE"),
         ])
 
+    def test_a_direct_chat_request_carries_the_open_chat_id_feishu_gives(self):
+        for ref, given, shown in (("d1", "oc_direct_1", " open_chat_id=oc_direct_1"), ("d2", "", "")):
+            with self.subTest(ref):
+                self.backend.chats[ref] = dict(self.backend.chats["c1"], **({"open_chat_id": given} if given else {}))
+                self.ask("m-" + ref, KEY, chat=ref, kind="dm")
+                self.assertIn("\nchat_id=%s chat_kind=direct%s\n" % (ref, shown), self.hub.received[-1]["message"]["forward"])
+
     def test_answer_uses_outbound_sender_extension_point(self):
         request = self.ask("m1", KEY)
         self.c.set_outbound_contributions({"outbound_sender": [{"extension": "ext-a"}]})
@@ -1051,6 +1060,61 @@ class AnswerTest(TriggerCase):
         self.assertEqual((claimed[0]["chat_id"], claimed[0]["message_id"], claimed[0]["body"]),
                          ("g1", "m1", "纯外部回复"))
         self.assertEqual(self.backend.reactions, [("+", "m1", "OnIt"), ("-", "m1", "OnIt"), ("+", "m1", "DONE")])
+
+    def test_an_offer_for_a_reaction_names_where_the_answer_goes(self):
+        """In a topic group the answer belongs under the first message of the topic, whichever message has the reaction
+        and also when that first message does not say that it opens one. Its read-back counts there, or else larkx's own
+        message goes there, although nobody can ask for the mode of the chat again."""
+        self.c.set_outbound_contributions({"outbound_sender": [{"extension": "ext-a"}]})
+        self.c.reply_in_thread = False  # Only a topic makes these answers go to one.
+        group, topic_group = {"kind": "group", "topic": False}, {"kind": "group", "topic": True}
+        places = (
+                ("group", "g1", group, {}, None),
+                ("group, in a topic", "g1", group, {"root": "root", "position": -2, "in_topic": True}, "root"),
+                ("topic group, first message", "g2", topic_group, {"root": "own", "in_topic": True}, "own"),
+                ("topic group, first message, mode unknown", "g2", topic_group, {}, "own"),
+                ("topic group, reply", "g2", topic_group, {"root": "root", "parent": "root"}, "root"),
+                ("topic group, reply to a reply", "g2", topic_group, {"root": "root", "parent": "other"}, "root"),
+                ("direct chat", "c1", {"kind": "dm"}, {}, None),
+                ("direct chat, in a topic", "c1", {"kind": "dm"}, {"root": "root", "position": -2, "in_topic": True}, "root"))
+        for index, ((name, chat, info, extra, target), outcome) in enumerate(
+                itertools.product(places, ("read back", "given back"))):
+            with self.subTest(name, outcome=outcome), ThreadPoolExecutor(max_workers=2) as others:
+                ident, ref, kind = "t%d" % index, "r%d" % index, info["kind"]
+                self.backend.sent_calls.clear()
+                self.backend.chats[chat] = dict(self.backend.chats["g1" if kind == "group" else "c1"], **info)
+                self.backend.is_thread_chat = lambda _: False  # The chat's own answer below says it.
+                self.c._open_chat_ids.clear()
+                self.backend.by_id["root"] = message("root", chat, 1, kind=kind, text="根消息")
+                request = self.ask(ident, KEY, chat=chat, kind=kind, **dict(
+                    {"position": 5 + index}, **{k: ident if v == "own" else v for k, v in extra.items()}))
+                target = ident if target == "own" else target
+                claim = others.submit(self.c.outbound_claim, "ext-a", wait=5)
+                deadline = time.time() + 2
+                while not self.c._outbound_waiters and time.time() < deadline:
+                    time.sleep(0.005)
+                answer = others.submit(self.answer, request, ref=ref, text="结果 " + ref)
+                offer = claim.result(6)
+                self.assertEqual(
+                    {k: offer.get(k) for k in ("chat_id", "chat_kind", "message_id", "in_thread", "reply_to_id")},
+                    {"chat_id": chat, "chat_kind": kind, "message_id": ident, "in_thread": target is not None,
+                     "reply_to_id": target})
+                self.c._open_chat_ids.clear()
+                self.backend.chats[chat] = {}  # Feishu says nothing any more.
+                if outcome == "given back":
+                    self.c.outbound_report("ext-a", {"ref": offer["ref"], "ok": False})
+                    self.assertTrue(answer.result(5)["message_id"])
+                    self.assertEqual(
+                        [(x["chat"], x["root"], x["reply_in_thread"], x["thread_chat"]) for x in self.backend.sent_calls],
+                        [(chat, target or ident, target is not None, info.get("topic", False))])
+                    continue
+                copy = message("echo" + ref, chat, 90 + index, sender=ME, kind=kind, text="结果 " + ref, at=time.time(),
+                               **({"root": target, "parent": target} if target else {}))
+                if target and not info.get("topic"):
+                    copy.update(position=-3, in_topic=True)
+                self.c.on_message(copy)
+                self.assertEqual(answer.result(5), {"message_id": "echo" + ref})
+                self.assertEqual(self.backend.sent_calls, [])
 
     def test_larkx_send_resolves_hub_backfilled_reaction_reply_to_and_fails_closed_zero_upload(self):
         request = self.ask("m1", KEY)
@@ -1240,6 +1304,70 @@ class AnswerTest(TriggerCase):
         self.assertIsNone(self.c.store.outbound_delivery("channel:r-ob-recalled"))
         self.assertFalse(self.c.store.claimed("channel:r-ob-recalled"))
         self.assertEqual(self.backend.sent_calls, [])
+
+    def test_a_chat_filtered_out_during_the_lookups_is_not_offered(self):
+        """The user may take a chat out while Feishu is asked for the offer. The reaction is checked once more at the
+        hand-over, so no sender gets the answer first."""
+        self.c.set_outbound_contributions({"outbound_sender": [{"extension": "ext-a"}]})
+        routes_file, look_up = os.path.join(self.dir.name, "routes.json"), self.c._expected_mentions
+        for ref, chats in (("r-filtered", ["g1"]), ("r-other", ["g_other"])):
+            with self.subTest(ref), ThreadPoolExecutor(max_workers=2) as others:
+                request = self.ask("m-" + ref, KEY)
+
+                def filtered(*args):
+                    with open(routes_file, "w", encoding="utf-8") as f:
+                        json.dump({"group_chat_filters": {"agent": {"mode": "denylist", "chat_ids": chats}}}, f)
+                    os.chmod(routes_file, 0o600)
+                    return look_up(*args)
+
+                claim = others.submit(self.c.outbound_claim, "ext-a", wait=1)
+                deadline = time.time() + 2
+                while not self.c._outbound_waiters and time.time() < deadline:
+                    time.sleep(0.005)
+                with mock.patch.object(self.c, "_expected_mentions", side_effect=filtered) as looked_up:
+                    answer = others.submit(self.answer, request, ref=ref, text="结果")
+                    offer = claim.result(5)
+                    if offer:
+                        self.c.outbound_report("ext-a", {"ref": offer["ref"], "ok": True, "message_id": "om_1"})
+                    error = answer.exception(5)
+                looked_up.assert_called_once()
+                os.remove(routes_file)
+                self.assertEqual((offer is not None, getattr(error, "code", None)),
+                                 (False, "cannot_send") if ref == "r-filtered" else (True, None))
+                self.assertEqual(self.c.store.claimed("channel:" + ref), offer is not None)
+                self.assertEqual(self.backend.sent_calls, [])
+
+    def test_a_target_recalled_after_the_last_check_is_not_offered(self):
+        """Also when the message is pruned right after that, and nothing says any more that it was recalled, and also in
+        the main stream, where the answer needs no message to go under."""
+        self.c.set_outbound_contributions({"outbound_sender": [{"extension": "ext-a"}]})
+        create = self.c.store.create_outbound_delivery
+        for ident, pruned, in_thread in (("m1", False, True), ("m2", True, True), ("m3", False, False), ("m4", True, False)):
+            with self.subTest(pruned=pruned, in_thread=in_thread):
+                self.c.reply_in_thread = in_thread
+                request, ref = self.ask(ident, KEY), "r-late-" + ident
+
+                def recalled_first(compose):
+                    self.c.store.mark_recalled(ident)
+                    if pruned:
+                        self.c.store.prune(time.time() + 60)
+                        self.assertIsNone(self.c.store.message(ident))
+                    return create(compose)
+
+                with ThreadPoolExecutor(max_workers=1) as sender, \
+                        mock.patch.object(self.c.store, "create_outbound_delivery", side_effect=recalled_first) as created:
+                    claim = sender.submit(self.c.outbound_claim, "ext-a", wait=1)
+                    deadline = time.time() + 2
+                    while not self.c._outbound_waiters and time.time() < deadline:
+                        time.sleep(0.005)
+                    with self.assertRaises(RpcError) as raised:
+                        self.answer(request, ref=ref, text="结果")
+                    self.assertIsNone(claim.result(5))
+                created.assert_called_once()
+                self.assertEqual(raised.exception.code, "cannot_send")
+                self.assertIsNone(self.c.store.outbound_delivery("channel:" + ref))
+                self.assertFalse(self.c.store.claimed("channel:" + ref))
+                self.assertEqual(self.backend.sent_calls, [])
 
     def test_channel_send_refuses_unknown_or_contradictory_chat_kind_evidence(self):
         # Case 1: originally DM c1, then chat record turns group while group filter denies c1 -> fail closed.

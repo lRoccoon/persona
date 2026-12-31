@@ -192,26 +192,59 @@ The hub authorizes the call with the caller's own token and forwards it to larkx
   {
     "ref": "channel:<ref>",
     "body": "the final Markdown answer without the AI suffix",
-    "chat_id": "…",
-    "message_id": "the original request message id",
-    "open_chat_id": "…",
+    "chat_id": "7000000000000000001",
+    "chat_kind": "group",
+    "message_id": "7000000000000000002",
     "in_thread": true,
+    "reply_to_id": "7000000000000000003",
+    "mention_targets": [{"id": "7000000000000000004", "name": "Li Lei"}],
     "requested_at": "2026-12-30T12:00:00Z",
     "summary": "a short one-line summary of the request",
-    "deadline": "2026-12-30T12:00:25Z"
+    "deadline": "2026-12-30T12:00:25Z",
+    "open_chat_id": "oc_…"
   }
   ```
 
-  `open_chat_id` is included only when larkx already has it cached; it is never fetched for this call. If the sender needs it and it is absent, report failure rather than sending to a guessed destination. `message_id` is always the request itself; with `agent_quoted_reply_target` set to `quoted`, the offer does not name the quoted message larkx would have answered under.
+  The fields up to `deadline` are always there, except `reply_to_id`, which only comes with `in_thread: true`. [What an offer says for the official API](#what-an-offer-says-for-the-official-api) describes them.
 - `POST /outbound-sender/v1/report` with `{"ref": "…", "ok": true, "message_id": "om_…", "text": "the text actually sent"}` confirms delivery. `message_id` is optional; `text` lets larkx match the read-back when the delivered text differs from `body`. On definite failure send `{"ref": "…", "ok": false}`. A report after the deadline, for another registration or for an unknown ref is rejected (409/404).
 
-Only a final `answer` is offered, and only when there is exactly one registration, that sender has an open claim, the matched route has no `outbound_hook`, and the body would not itself trigger `/agent`, a route or command thread, a command hook, or a self-mention. Guest replies, reaction triggers, pushes, progress edits and answers the owner asked to post top-level in the group (`--direct`) never use this point. One claim request receives at most one offer; keep two or more claim requests open concurrently so a reply is not self-sent in the gap between polls.
+### What an offer says for the official API
 
-The same reply (`ref`) is handed out at most once, also after a failed fallback send or a restart. One `channel.send` waits for its result; another call for the same `ref` meanwhile gets the usual "may already have been sent" answer and sends nothing, and a retry after completion returns the stored result. After a restart, a retry waits for the original report until its deadline and then sends the suffix message without offering the body again.
+The ids in an offer are the numeric ids of Feishu's web gateway, as strings. The official API does not take them, but its id exchange turns each into the one it takes, without a permission to read chats or messages: `chat_id` with `/open-apis/exchange/v3/cid2ocid/`, `message_id` and `reply_to_id` with `mid2omid`, and the `id` of a mention with `uid2openid`. Nothing has to be searched for by name, time or text. When an id cannot be exchanged, the sender reports `"ok": false` at once and larkx sends the answer itself.
 
-larkx persists an account/chat/text fingerprint before handing the body over; a read-back without the suffix is then recognized and its message id is remembered. Before the deadline a recognized echo counts as success and finishes the request with the done reaction; the echo of a confirmed delivery is recognized even when it is read after the deadline. If nobody claims, the sender reports failure, or the deadline passes without a report or a recognized echo, larkx sends the answer itself once with the existing suffix. If the external sender actually completed the delivery just before that deadline, the fallback can rarely produce a duplicate, so report success promptly.
+| Field | Present | Meaning |
+| --- | --- | --- |
+| `chat_id` | always | The chat the answer goes to. |
+| `chat_kind` | always | `"group"` or `"dm"`. A topic group, which the official API gives `chat_mode` `topic`, is a `group`. A chat with a bot or an official account is a `dm`. |
+| `open_chat_id` | when Feishu gives one | The `oc_…` id of the chat, which saves the exchange of `chat_id`. |
+| `message_id` | always | The request itself. It is not always the message to answer under. |
+| `in_thread` | always | Whether the answer goes into a topic. In a topic group it always does. |
+| `reply_to_id` | with `in_thread: true` | The message to answer under: the root of the topic the request is in, the quoted message with `agent_quoted_reply_target` set to `quoted`, or else the request, which the answer then opens a topic under. |
+| `mention_targets` | always | The people larkx itself would mention, each once, the longest name first and equally long ones in the order of their characters. `name` stands in `body` after an `@`. `[]` when the answer mentions nobody. |
 
-Read-back recognition works for answers sent as a text or rich-text (`POST`) message. It ignores the message title, whitespace and Markdown syntax, and keeps every word, number and other punctuation mark, so a changed answer is a different message. A message sent before the request never counts, and one message confirms at most one delivery. Paragraphs, headings (levels 1 to 3), bullet, numbered and nested lists, bold, italic, links, inline code, code blocks, quotes, rules, mentions and native Markdown blocks (tables included) are recognized. An interactive card is not recognized by its body, and neither is an answer whose list numbers were changed, whose table was redrawn as text, or whose words were edited without passing the final `text` in the report. Report success promptly in every case; for a card it is the only confirmation larkx gets.
+- With `in_thread: true` the answer is a reply to `reply_to_id` in its topic (`reply_in_thread`). With `in_thread: false` it goes to the main stream, plain or as a quote of `message_id`.
+- Mention a person at every `@name` of `mention_targets`, except in code, links and addresses. A name that stands only there is not in the list. Every other `@word`, `@所有人` included, and every `<at>` tag in `body` is plain text. Write a mention with the name as it stands in `body`, `<at user_id="ou_…">Li Lei</at>`: larkx cannot look an `ou_…` id up when it reads the message back, so the name in the tag is what it recognizes.
+- An empty `mention_targets` says for certain that the answer mentions nobody. An offer without the field is from a larkx before 0.33.0, which did not say whom an answer mentions.
+
+larkx offers only what it is certain of and sends every other answer itself. That is the case when what is known about the kind of the chat is contradictory, when Feishu does not say, or not in a way larkx knows, whether a group is a topic group and the answer would go somewhere else in one (as every main-stream answer would), when the message to answer under is in another chat, recalled, deleted or not to be found, by what larkx has or by what Feishu says, and when the members of the group cannot be looked up for an answer with an `@`, or Markdown takes a name in it apart (`@A*b*`, of somebody called `A*b*`). When the session ends meanwhile, or Feishu does not accept the sign-in any more, nobody sends the answer, and it can be asked for again. The lookups run before the sender's time starts, and only when a sender is waiting. larkx asks for that message only when it does not have it, and keeps nothing of the answer.
+
+`chat_kind`, `reply_to_id` and `mention_targets` are new in 0.33.0. The other fields mean what they did, so a sender written for an earlier version keeps working.
+
+Only a final `answer` is offered, and only when there is exactly one registration, that sender has an open claim, larkx still has the request, the matched route has no `outbound_hook`, and the body would not itself trigger `/agent`, a route or command thread, a command hook, or mention the user, by whatever name. While `bot_mention_wake` or a `mention_hook_targets` entry is set, an answer that mentions a bot is not offered either: a copy larkx does not recognize, such as one after the deadline, would wake it. Answers to reaction triggers are offered like those to `/agent`. Guest replies, pushes, progress edits and answers the owner asked to post top-level in the group (`--direct`) never use this point. One claim request receives at most one offer; keep two or more claim requests open concurrently so a reply is not self-sent in the gap between polls.
+
+The same reply (`ref`) is handed out at most once, also after a failed fallback send or a restart. One `channel.send` waits for its result; another call for the same `ref` meanwhile gets the usual "may already have been sent" answer and sends nothing, and a retry after completion returns the stored result. After a restart, a retry waits for the original report until its deadline and then sends the suffix message without offering the body again. If a failure was reported before the retry, the retry sends that message at once, and only once.
+
+An answer belongs to the sign-in it was asked for with. When that ends before the offer is handed out, or before larkx sends the answer itself, because the user signs out, switches accounts, signs in again with the same account or Feishu ends the session, nobody sends the answer, and nothing more is looked up for it: the call fails with `cannot_send`, and the same `ref` can be asked for again.
+
+larkx persists an account/chat/text fingerprint, the people the answer mentions and the place it goes to before handing the body over; a read-back without the suffix is then recognized there and its message id is remembered, whether the long connection brings it or catch-up reads it after a restart. Before the deadline a recognized echo counts as success and finishes the request with the done reaction; the echo of a confirmed delivery is recognized even when it is read after the deadline. If nobody claims, the sender reports failure, or the deadline passes without a report or a recognized echo, larkx sends the answer itself once with the existing suffix, in the place it was offered for and by what was known about the group then. If the external sender actually completed the delivery just before that deadline, the fallback can rarely produce a duplicate, so report success promptly.
+
+A read-back counts only where the answer goes. With `in_thread: true` that is the topic of the `reply_to_id` message, or the one opened under it. With `in_thread: false` it is the chat's main stream: a message that quotes nothing or quotes the request, but not one that quotes another message. The same words anywhere else are the user's own. Whether the chat is a topic group is kept with the offer. If that was not known, and is not when the message arrives, a reply under the `reply_to_id` message counts as one in its topic.
+
+Two answers with the same words may be open in the same place at once. The read-back belongs to one of them for certain when its id is the `message_id` of a report, or when it quotes one of the two requests. Otherwise larkx remembers the message as an answer but leaves open whose it is until a report, a failure or another read-back settles that, in whatever order they come. It never confirms an answer that may not have been delivered: one still in doubt at its deadline is sent by larkx, at the price of a rare duplicate. Past its deadline an answer is no longer confirmed by a read-back, but a message from before then may still be its rather than the other one's. Answers offered by a version before 0.33.0, which did not keep their place, are confirmed by their report only.
+
+Read-back recognition works for answers sent as a text or rich-text (`POST`) message. It ignores the message title, whitespace and Markdown syntax, and keeps every word, number and other punctuation mark, so a changed answer is a different message. A message sent before the request never counts, nor does one that larkx had already stored when it offered the answer or one without a time from Feishu, unless a report names it. One message confirms at most one delivery. Paragraphs, headings (levels 1 to 3), bullet, numbered and nested lists, bold, italic, links, inline code, code blocks, quotes, rules, mentions and native Markdown blocks (tables included) are recognized. An interactive card is not recognized by its body, and neither is an answer whose list numbers were changed, whose table was redrawn as text, or whose words were edited without passing the final `text` in the report. Report success promptly in every case; for a card it is the only confirmation larkx gets.
+
+Mentions are compared by account and place, not by label: the read-back must mention the same people as the answer at the same places, whatever Feishu calls them there. An `@name` or an `<at>` tag that is only typed, or stands in code, is words and no mention, and somebody else with the same name is not the same person. In a native Markdown block a mention comes back as an `<at>` tag. A numeric id there must be the person's account. Only with an `ou_…` id does larkx go by the name in the tag and the names it kept for the people of this answer, and exactly one of them must have that name. A tag without an id, with two different ones or with any other id is nobody's mention for certain, whatever its name. When larkx cannot tell whom a tag means, in the read-back or in the `text` of the report, only the reported `message_id` identifies the message.
 
 ## Send real mentions
 

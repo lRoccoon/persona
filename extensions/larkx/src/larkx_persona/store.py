@@ -5,8 +5,12 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
+from .mention_marks import same_answer
 from .real import owner_reaction_keys
+
+MAIN_STREAM = "main"  # The anchor of an answer in the chat itself; one in a topic has "topic:" and the topic's root.
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chats (
@@ -26,8 +30,12 @@ CREATE TABLE IF NOT EXISTS sends (key TEXT PRIMARY KEY, result TEXT, account TEX
 CREATE TABLE IF NOT EXISTS outbound_deliveries (
   ref TEXT PRIMARY KEY, account TEXT NOT NULL, chat TEXT NOT NULL, fingerprint TEXT NOT NULL,
   extension TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'offered', created_at REAL NOT NULL, deadline REAL NOT NULL,
-  matched_at REAL NOT NULL DEFAULT 0, message_id TEXT NOT NULL DEFAULT '');
+  matched_at REAL NOT NULL DEFAULT 0, message_id TEXT NOT NULL DEFAULT '', anchor TEXT NOT NULL DEFAULT '',
+  request TEXT NOT NULL DEFAULT '', after_seq INTEGER NOT NULL DEFAULT 0, expired INTEGER NOT NULL DEFAULT 0,
+  mentions TEXT NOT NULL DEFAULT '', topic_group INTEGER);
 CREATE INDEX IF NOT EXISTS outbound_deliveries_deadline ON outbound_deliveries (deadline);
+CREATE TABLE IF NOT EXISTS outbound_echoes (
+  message_id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (message_id, ref));
 CREATE TABLE IF NOT EXISTS pending_reactions (
   account TEXT NOT NULL, request TEXT NOT NULL, receipt TEXT NOT NULL UNIQUE, target TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (account, request));
@@ -104,6 +112,15 @@ ORDER BY +position DESC, at DESC, seq DESC
 LIMIT ?
 """
 
+# Whether an echo may still confirm a delivery at :now.
+_OPEN = "(state = 'succeeded' OR state = 'offered' AND deadline > :now)"
+# Whether the words of a delivery may confirm it: not when they may be a mention and it was not kept of whom.
+_BY_WORDS = "(mentions != '' OR fingerprint NOT LIKE '%@%' AND fingerprint NOT LIKE '%<at%')"
+
+
+_FORGET = ("INSERT INTO meta (key, value) VALUES ('forgotten', '1')"
+           " ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
+
 
 def _literal_like_pattern(query):
     escaped = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
@@ -143,10 +160,11 @@ def _feed_chat_params(item, checked_at):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, clock=time.time):
+        self.clock = clock
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # create_outbound_delivery reads while it writes.
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete = ON")
@@ -232,6 +250,13 @@ class Store:
                 "account TEXT NOT NULL DEFAULT '', id TEXT NOT NULL, mine TEXT NOT NULL DEFAULT '[]', "
                 "checked_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (account, id))"
             )
+        # Deliveries from before these columns do not say where their answer goes: only a report confirms them.
+        columns = {r["name"] for r in self._db.execute("PRAGMA table_info(outbound_deliveries)")}
+        for col, ddl in (("anchor", "TEXT NOT NULL DEFAULT ''"), ("request", "TEXT NOT NULL DEFAULT ''"),
+                         ("after_seq", "INTEGER NOT NULL DEFAULT 0"), ("expired", "INTEGER NOT NULL DEFAULT 0"),
+                         ("mentions", "TEXT NOT NULL DEFAULT ''"), ("topic_group", "INTEGER")):
+            if col not in columns:
+                self._db.execute("ALTER TABLE outbound_deliveries ADD COLUMN %s %s" % (col, ddl))
         # 0.1 named a direct chat it saw only through the user's own messages 私聊 ("direct chat") for good.
         self._db.execute("UPDATE chats SET name = '' WHERE kind = 'dm' AND name = '私聊'")
         self._db.commit()
@@ -308,6 +333,14 @@ class Store:
             cur = self._db.execute(sql, args)
             self._db.commit()
             return cur.rowcount
+
+    @contextmanager
+    def _writing(self):
+        """One write transaction that no other connection can interleave with; an error undoes all of it. Yields the
+        time once nobody else can write: a deadline may pass while waiting for that."""
+        with self._lock, self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            yield self.clock()
 
     def _apply_existing_update(self, m):
         """Updates an already-stored message in place when its content or recall/delete state changed.
@@ -413,10 +446,17 @@ class Store:
                          chat, "group" if kind == "dm" else "dm") is not None
 
     def mark_recalled(self, msg_id):
-        self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id))
+        if not self._do("UPDATE messages SET recalled = 1 WHERE id = ?", str(msg_id)):
+            self._do(_FORGET)
 
     def mark_deleted(self, msg_id):
-        self._do("UPDATE messages SET deleted = 1 WHERE id = ?", str(msg_id))
+        if not self._do("UPDATE messages SET deleted = 1 WHERE id = ?", str(msg_id)):
+            self._do(_FORGET)
+
+    def forgotten(self):
+        """Another value whenever a message was withdrawn, or may have been, that the store has no row of any more. What
+        Feishu said of a message before that may be out of date, and nothing here would tell."""
+        return self.get_meta("forgotten")
 
     def update_message_text(self, msg_id, text):
         # Edited text no longer matches parsed POST parts or its Markdown rendering; rebuild from text.
@@ -681,9 +721,12 @@ class Store:
             else:
                 cur = self._db.execute("DELETE FROM messages WHERE at < ? AND (history_only = 1 OR seq <= ?)", (before_at, upto_seq))
             gone = cur.rowcount
+            if gone > 0:
+                self._db.execute(_FORGET)
             self._db.execute("DELETE FROM reactions WHERE id NOT IN (SELECT id FROM messages)")
             # A kept delivery is what stops a second handover of its ref, so every state outlives the hub's retries.
             self._db.execute("DELETE FROM outbound_deliveries WHERE deadline < ?", (time.time() - 86400,))
+            self._db.execute("DELETE FROM outbound_echoes WHERE ref NOT IN (SELECT ref FROM outbound_deliveries)")
             self._db.execute(
                 "DELETE FROM pending_reactions WHERE COALESCE(NULLIF(target, ''), request) NOT IN (SELECT id FROM messages)"
             )
@@ -761,50 +804,152 @@ class Store:
         """Durably record an echoed outgoing message id so sent_message recognizes it."""
         self._do("INSERT OR IGNORE INTO sends (key, result, account) VALUES (?, ?, ?)", key, ident, account)
 
-    def create_outbound_delivery(self, row):
+    def create_outbound_delivery(self, compose):
         """Persist an external-delivery offer before it is handed out. A ref is offered once.
 
-        created_at is when Feishu says the request was sent: no older message can be the echo of its answer.
+        compose gets the time and gives the row, or None to offer nothing after all; what it gave is returned. It runs
+        in the transaction that writes the row: what it reads from this store, such as whether a message was recalled,
+        cannot change before the offer exists. It must not write itself.
+
+        created_at is when Feishu says the request was sent: no older message can be the echo of its answer, and
+        neither can one that is already stored (after_seq). anchor is where the answer goes: MAIN_STREAM or its topic.
+        topic_group says whether the chat is a topic group, None when that is not known. mentions are the names of the
+        people the answer mentions, {account: [name, …]}; where they are is in the fingerprint.
         """
-        self._do("INSERT INTO outbound_deliveries (ref, account, chat, fingerprint, extension, created_at, deadline)"
-                 " VALUES (?, ?, ?, ?, ?, ?, ?)", row["ref"], row["account"], row["chat"], row["fingerprint"],
-                 row["extension"], row["created_at"], row["deadline"])
+        with self._writing() as now:
+            row = compose(now)
+            if row is not None:
+                self._db.execute(
+                    "INSERT INTO outbound_deliveries (ref, account, chat, anchor, request, fingerprint, extension,"
+                    " created_at, deadline, mentions, topic_group, after_seq)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(seq), 0) FROM messages))",
+                    (row["ref"], row["account"], row["chat"], row["anchor"], row["request"], row["fingerprint"],
+                     row["extension"], row["created_at"], row["deadline"],
+                     json.dumps(row.get("mentions") or {}, ensure_ascii=False), row.get("topic_group")))
+            return row
 
     def outbound_delivery(self, ref):
         return self._one("SELECT * FROM outbound_deliveries WHERE ref = ?", ref)
 
+    def expire_outbound_delivery(self, ref):
+        """Close an offer at its deadline, or one that failed, before larkx sends the answer itself; from then on it may
+        be out. False when that is not this caller's to do. One that did not fail may have been sent all the same, so an
+        echo may still be its."""
+        return self._do("UPDATE outbound_deliveries SET state = 'closed', expired = (state = 'offered')"
+                        " WHERE ref = ? AND state IN ('offered', 'failed')", ref) > 0
+
     def settle_outbound_delivery(self, ref, state, *, message_id="", fingerprint=""):
-        """End an offer as succeeded or closed; fingerprint replaces the offered text's when another was sent."""
-        self._do("UPDATE outbound_deliveries SET state = ?, message_id = ?,"
-                 " fingerprint = COALESCE(NULLIF(?, ''), fingerprint) WHERE ref = ? AND state = 'offered'", state, message_id, fingerprint, ref)
+        """End an offer as succeeded, or as failed when nothing was sent; fingerprint replaces the offered text's when
+        another was sent. Returns the refs of the deliveries this confirms: an undecided echo that cannot be this
+        one's is another's. None when the offer is over already."""
+        with self._writing() as now:
+            row = self._db.execute(
+                "SELECT fingerprint FROM outbound_deliveries WHERE ref = ? AND state = 'offered' AND deadline > ?",
+                (ref, now)).fetchone()
+            if row is None:
+                return None
+            self._db.execute(
+                "UPDATE outbound_deliveries SET state = ?, message_id = ?, fingerprint = ?"
+                " WHERE ref = ? AND state = 'offered'", (state, message_id, fingerprint or row["fingerprint"], ref))
+            own = message_id and self._db.execute(
+                "SELECT 1 FROM outbound_echoes WHERE message_id = ?", (message_id,)).fetchone()
+            if own or state == "failed" or fingerprint not in ("", row["fingerprint"]):
+                self._db.execute("DELETE FROM outbound_echoes WHERE ref = ?", (ref,))
+            if own:
+                self._db.execute("DELETE FROM outbound_echoes WHERE message_id = ?", (message_id,))
+                self._db.execute("INSERT INTO outbound_echoes (message_id, ref) VALUES (?, ?)", (message_id, ref))
+            return self._confirm_echoed(now)
 
     def reclaim_send(self, key, account, owner):
         """Take over the unfinished claim of an earlier process once its external delivery has ended."""
         self._do("UPDATE sends SET owner = ? WHERE key = ? AND account = ? AND result IS NULL", owner, key, account)
 
-    def consume_external_echo(self, account, chat, fingerprints, message_id, *, at, now):
-        """Match the oldest delivery without an echo by account, chat and normalized text, and return its ref or "".
+    def take_over_failed_send(self, key, account, owner):
+        """Give the claim of an answer that failed to owner, who then sends it. True for one caller only, and never for
+        a closed delivery: larkx may have sent that one, and earlier versions closed failed ones as well."""
+        with self._writing():
+            taken = self._db.execute(
+                "UPDATE sends SET owner = ? WHERE key = ? AND account = ? AND result IS NULL"
+                " AND EXISTS (SELECT 1 FROM outbound_deliveries WHERE ref = key AND state = 'failed')",
+                (owner, key, account)).rowcount > 0
+            if taken:
+                self._db.execute("UPDATE outbound_deliveries SET state = 'closed' WHERE ref = ?", (key,))
+            return taken
 
-        History is read too, so the message must be sent (at, Feishu's time) no earlier than the request and must
-        not have confirmed another delivery. An offer matches until its deadline and thereby succeeds; a confirmed
-        delivery matches however late its echo is read. The received id is recorded in the sends ledger, which
-        outlives the delivery row.
+    def _awaiting(self, account, chat, fingerprints, message_id, at, now):
+        """The deliveries a message may be the echo of as far as its words, time and id say, oldest first."""
+        rows = self._db.execute(
+            "SELECT ref, anchor, topic_group, request, fingerprint, mentions, message_id, " + _OPEN + " AS open"
+            " FROM outbound_deliveries"
+            " WHERE account = :account AND chat = :chat AND matched_at = 0"
+            " AND (open OR (state = 'offered' OR expired) AND deadline >= :at)"
+            " AND NOT EXISTS (SELECT 1 FROM sends WHERE key = 'external-echo:' || :id)"
+            " AND (message_id = :id OR anchor != '' AND " + _BY_WORDS + " AND created_at <= :at"
+            "  AND NOT EXISTS (SELECT 1 FROM messages WHERE id = :id AND seq <= after_seq)"
+            "  AND NOT EXISTS (SELECT 1 FROM sends WHERE result = :id AND account = :account))"
+            " ORDER BY created_at, rowid",
+            {"account": account, "chat": chat, "now": now, "id": message_id, "at": at}).fetchall()
+        return [r for r in rows if r["message_id"] == message_id] or [
+            r for r in rows if any(same_answer(r["fingerprint"], f, delivery_mentions(r)) for f in fingerprints)]
+
+    def awaits_external_echo(self, account, chat, fingerprints, message_id, *, at):
+        """The deliveries consume_external_echo could take the message for; where it stands is worth finding out only
+        when there are any."""
+        with self._lock:
+            return self._awaiting(account, chat, fingerprints, message_id, at, self.clock())
+
+    def consume_external_echo(self, account, chat, fingerprints, message_id, *, anchor, quote, at):
+        """Take a read-back message as the echo of an external delivery. None when it is none, else the confirmed refs.
+
+        The receipt decides when it names this very message. Otherwise account, chat, words and place must fit: the
+        same topic, or for an answer in the main stream no quote or one of the request; inside a topic a quoted request
+        tells two answers apart. History is read too, so the message must be sent (at, Feishu's time, 0 when it gave
+        none) no earlier than the request and must not have confirmed another delivery. An offer matches until its
+        deadline; a confirmed delivery matches however late its echo is read. The received id is recorded in the sends
+        ledger, which outlives the delivery row.
+
+        An echo that fits several deliveries is kept in outbound_echoes and confirms none of them until a report, a
+        failure or another echo decides (_confirm_echoed). One past its deadline is no match by itself, but the echo
+        may be its as well as an open one's. The clock says so, not expire_outbound_delivery: whoever waits may get to
+        that late, or only when the hub asks again after a restart.
         """
-        echo_key = "external-echo:" + message_id
-        rows = self._all(
-            "SELECT ref, fingerprint FROM outbound_deliveries WHERE account = ? AND chat = ? AND matched_at = 0"
-            " AND created_at <= ? AND NOT EXISTS (SELECT 1 FROM sends WHERE key = ?)"
-            " AND (state = 'succeeded' OR state = 'offered' AND deadline > ?) ORDER BY created_at, rowid",
-            account, chat, at, echo_key, now)
-        ref = next((row["ref"] for row in rows if row["fingerprint"] in fingerprints), "")
-        if ref:
-            with self._lock, self._db:
-                self._db.execute(
-                    "UPDATE outbound_deliveries SET state = 'succeeded', matched_at = ?,"
-                    " message_id = COALESCE(NULLIF(message_id, ''), ?) WHERE ref = ?", (now, message_id, ref))
-                self._db.execute("INSERT OR IGNORE INTO sends (key, result, account) VALUES (?, ?, ?)",
-                                 (echo_key, message_id, account))
-        return ref
+        with self._writing() as now:
+            fits = self._awaiting(account, chat, fingerprints, message_id, at, now)
+            if not any(r["message_id"] == message_id for r in fits):
+                fits = [r for r in fits if r["anchor"] == anchor]
+                quoted = [r for r in fits if quote and r["request"] == quote]
+                if quoted or quote and anchor == MAIN_STREAM:
+                    fits = quoted
+            if not any(r["open"] for r in fits):
+                return None
+            self._db.execute("INSERT INTO sends (key, result, account) VALUES (?, ?, ?)",
+                             ("external-echo:" + message_id, message_id, account))
+            self._db.executemany("INSERT INTO outbound_echoes (message_id, ref) VALUES (?, ?)",
+                                 [(message_id, r["ref"]) for r in fits])
+            return self._confirm_echoed(now)
+
+    def _confirm_echoed(self, now):
+        """Confirm, inside the caller's transaction, each delivery that the undecided echoes cannot do without: if it
+        had not been sent, one of them would be nobody's. Returns the refs. What is left does not depend on the order
+        in which echoes, reports and failures came in. One past its deadline only gets its echo and keeps its state:
+        larkx sends it itself, and whoever waits for it still has to close it."""
+        fits, is_open = {}, {}
+        # A delivery known to be sent comes first: its echo is the one to expect.
+        for row in self._db.execute(
+                "SELECT e.message_id, e.ref, " + _OPEN + " AS open FROM outbound_echoes e"
+                " JOIN outbound_deliveries d ON d.ref = e.ref AND (d.message_id = e.message_id OR " + _BY_WORDS + ")"
+                " ORDER BY state != 'succeeded', e.rowid", {"now": now}):
+            fits.setdefault(row["message_id"], []).append(row["ref"])
+            is_open[row["ref"]] = row["open"]
+        pairs = _pair_echoes(fits)
+        confirmed = [ref for ref in pairs if len(_pair_echoes(fits, without=ref)) < len(pairs)]
+        for ref in confirmed:
+            self._db.execute(
+                "UPDATE outbound_deliveries SET state = CASE WHEN ? THEN 'succeeded' ELSE state END,"
+                " matched_at = ?, message_id = COALESCE(NULLIF(message_id, ''), ?)"
+                " WHERE ref = ? AND matched_at = 0", (is_open[ref], now, pairs[ref], ref))
+            self._db.execute("DELETE FROM outbound_echoes WHERE ref = ?", (ref,))
+        return [ref for ref in confirmed if is_open[ref]]
 
     def set_name(self, key, name):
         self._do("INSERT INTO names (id, name) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET name = excluded.name", key, name)
@@ -1052,6 +1197,29 @@ class Store:
                      " AND key NOT LIKE 'channel:%' AND key NOT LIKE 'command-ack:%'", key)
         else:
             self._do("UPDATE sends SET owner = NULL WHERE key = ? AND owner = ? AND result IS NULL", key, owner)
+
+
+def delivery_mentions(row):
+    """The people an offered answer mentions, {account: [name, …]}."""
+    return json.loads(row["mentions"] or "{}")
+
+
+def _pair_echoes(fits, without=None):
+    """Give as many echoes as possible a delivery of their own: {ref: message id}, from {message id: refs it fits}."""
+    pairs = {}
+
+    def place(ident, tried):
+        refs = [ref for ref in fits[ident] if ref != without and ref not in tried]
+        tried.update(refs)
+        for ref in sorted(refs, key=pairs.__contains__):  # A free one before one whose echo has to move.
+            if ref not in pairs or place(pairs[ref], tried):
+                pairs[ref] = ident
+                return True
+        return False
+
+    for ident in fits:
+        place(ident, set())
+    return pairs
 
 
 def said_kind(m):

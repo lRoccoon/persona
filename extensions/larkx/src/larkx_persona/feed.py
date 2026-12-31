@@ -135,6 +135,13 @@ def classify_chat(info, card=None):
     return "group", False, is_topic
 
 
+def topic_mode(info):
+    """Whether a chat is a topic group: True or False, None when Feishu gives no mode, or one newer than larkx knows."""
+    if classify_chat(info)[2]:
+        return True
+    return False if _enum_int(info.get("chatMode"), {"DEFAULT": 1}) == 1 else None
+
+
 _UNREAD_COUNTER_KEYS = (
     "readPosition", "lastMessagePositionBadgeCount", "readPositionBadgeCount",
     "newMessageCount", "noBadgedNewMessageCount",
