@@ -15,6 +15,18 @@ Keep Task dispatch helpers in Task-owned modules and leave shared scheduler and 
   without a trailing checkpoint. Cancelling the scheduled input on handoff and cancelling the answer itself have
   different meanings. Verify the latter by its own delivery ID.
 
+- The latest turn is not always the run's. A supervision message queued behind a one-off follow-up starts within
+  seconds of its reply, before two idle polls can see the gap, and a one-off has no state key to look its own turn up
+  by. Its watch then waited 30 minutes and reported a finished run as unknown. Find the run's own prompt, reply and
+  native end in history before a later turn's end, error or stop, or the deadline, decides. Test it with whole-second
+  timestamps too: Antigravity drops the fraction the hub's run time keeps, so the prompt reads as sent before the run.
+  Without its own finished reply the run must stay unknown, whatever the later turn answered.
+  An input after the run's turn is not always a later one. With `transient_retry` on, the hub answers a model error with
+  its own Continue, so the first error is no outcome: follow the Continues to the last attempt, and wait while another is
+  due. Check this in the live watch, its deadline and the receipt checks after it, which all read the same history. An
+  echoed Continue can lose its structured source and keep only the text block or the `model-retry:` delivery ID. Judge a
+  run found in history by its own turn alone: the session row, its freshness included, already describes the later turn.
+
 - After a restart, a scheduled turn can outlive the hub's in-memory round (#32639). Check the latest prompt's
   source when deciding whether a caller is unattended. Clearing `user_requested` alone left audited dispatch
   open to the same turn. The owner's next message starts a new turn in the same conversation.

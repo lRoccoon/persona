@@ -314,8 +314,8 @@ func (c *Component) ReconcileRun(ctx context.Context, machine, sid string) {
 	var id string
 	defer func() { c.reconcileReceiptHistory(ctx, candidates, id, false) }()
 	s, ok := c.ownSession(ctx, machine, sid)
-	if !ok {
-		return
+	if !ok || c.transientRetryPending(ctx, machine, sid, s) {
+		return // the hub is about to go on with the turn that failed: its error is no run's outcome yet
 	}
 	items, read := c.host.LastTurnItems(ctx, machine, sid)
 	if !read || !closedRun(s, items) {

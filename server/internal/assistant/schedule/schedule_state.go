@@ -802,12 +802,20 @@ func (c *Component) readTaskStateHistoryPage(ctx context.Context, machine, sid s
 // not known-complete, walks backward with before_seq up to taskStateMaxBackwardPages pages until it finds this run's
 // prompt (by run_key or Source.ScheduleRunID), a superseding scheduled prompt, or the start of history.
 func (c *Component) readTaskStateHistoryWindow(ctx context.Context, machine, sid, key, runID string) taskStateHistory {
+	return c.readHistoryWindow(ctx, machine, sid, func(items []proto.Item) bool {
+		_, status := latestRunPromptFor(items, key, runID)
+		return status != promptStatusMissing
+	})
+}
+
+// readHistoryWindow is readTaskStateHistoryWindow's paging: it goes back until found accepts the items read so far.
+func (c *Component) readHistoryWindow(ctx context.Context, machine, sid string, found func([]proto.Item) bool) taskStateHistory {
 	page := c.readTaskStateHistoryPage(ctx, machine, sid, 0)
 	if !page.read {
 		return taskStateHistory{}
 	}
 	combined := page
-	if _, status := latestRunPromptFor(combined.items, key, runID); status != promptStatusMissing {
+	if found(combined.items) {
 		return combined
 	}
 	before := page.nextBeforeCursor()
@@ -857,7 +865,7 @@ func (c *Component) readTaskStateHistoryWindow(ctx context.Context, machine, sid
 		combined.hasMoreKnown = combined.hasMoreKnown && earlier.hasMoreKnown
 		combined.partial = combined.partial || earlier.partial
 		combined.fallback = combined.fallback || earlier.fallback
-		if _, status := latestRunPromptFor(combined.items, key, runID); status != promptStatusMissing {
+		if found(combined.items) {
 			return combined
 		}
 		if earlier.hasMoreKnown && !earlier.hasMore {

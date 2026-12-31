@@ -81,9 +81,11 @@ func (c *Component) evaluateDetachedConclusion(ctx context.Context, t Task, run 
 	}
 	targetsMain := !known || main == "" || t.SessionID == main || run.SessionID == main ||
 		(run.NoticeOriginSet && run.NoticeOrigin.SessionID == main) || run.OriginSessionID == main
+	// An overtaken run's turn is history: no later turn can change it, and the session row describes that later turn.
+	fresh := run.overtaken || scheduledrun.SessionFresh(sess, cur, curOK, quietRunSession)
 	hasVeto := scheduledrun.HasDetachedConclusionVeto(items, turnAPIError(items) != "", personaTool, LaunchedIn, schedulewatch.IsToolResultMedia)
 	return scheduledrun.EvaluateDetachedConclusion(
-		items, itemsOK, itemsOK && scheduledrun.SessionFresh(sess, cur, curOK, quietRunSession), c.exclusiveRun(items, run, t.StateRunKey), hasVeto,
+		items, itemsOK, itemsOK && fresh, c.exclusiveRun(items, run, t.StateRunKey), hasVeto,
 		run.Push == PushAsked && t.Push == PushAsked, t.Facts || t.Report || run.Briefing, run.Manual, targetsMain,
 		TurnDurationKind, schedulewatch.IsToolResultMedia,
 	)

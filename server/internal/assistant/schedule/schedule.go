@@ -508,6 +508,7 @@ type ScheduleRun struct {
 	emptyAnswer       bool      // the turn ended with an empty model answer (#26235); carried to the record path, never serialized
 	transientAttempt  int       // number of transient retries already performed for this occurrence; unexported
 	transientRetrying bool      // intermediate transient failure awaiting bounded retry; suppresses premature streak/alert
+	overtaken         bool      // settled by its own turn in history (overtakenTurn), not by the live session row; never serialized
 	// fallbackFrom: this run is a launcher fallback rerun standing in for that launcher (schedule_launcher_fallback.go).
 	fallbackFrom string
 	// NoticeOrigin is the task's source conversation before runTask changes the task's destination.
@@ -3479,7 +3480,11 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			return nil
 		}
 		items, read := c.host.LastTurnItems(checkCtx, m.ID, run.SessionID)
-		if !read || !matchesRun(items, run, t.StateRunKey) || checkCtx.Err() != nil {
+		if !read || checkCtx.Err() != nil {
+			return nil
+		}
+		// The hub going on with a one-off after a model error is still that run's work, though not its prompt's turn.
+		if !matchesRun(items, run, t.StateRunKey) && (t.StateRunKey != "" || !continuedRun(c.runHistory(checkCtx, run).items, run)) {
 			return nil
 		}
 		now = c.scheduleNow()
@@ -3553,11 +3558,42 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			return window.extend(false)
 		})
 		replayed = true
-		if !ended {
+		if !ended && baseCtx.Err() != nil {
+			c.EndRound(m.ID, run.SessionID, t.ID, run)
+			return // manager is shutting down: keep the watching record in delayed_waits for the next manager
+		}
+		if t.StateRunKey == "" {
+			// Everything below reads the latest turn. A one-off that a later input overtook has no state key to find its own
+			// by, so look for it before the later turn's end, error or stop, or the deadline, decides about this run.
+			turn, failure := c.overtakenTurn(baseCtx, run)
 			if baseCtx.Err() != nil {
 				c.EndRound(m.ID, run.SessionID, t.ID, run)
-				return // manager is shutting down: keep the watching record in delayed_waits for the next manager
+				return // the shutdown cut the read short, which says nothing about the run: leave the durable watch
 			}
+			if len(turn) > 0 {
+				if failure == "" {
+					var known bool
+					if failure, known = c.questionCheckFailure(baseCtx, run); !known {
+						unconfirmed()
+						return
+					}
+					run.ToolRecovery.ChecksMissing = failure != ""
+				}
+				if failure != "" {
+					text, run.overtaken = failure, true
+					failedSession, hasSession = proto.Session{}, false // the live row can be a later turn's
+					ctx, cancelVerify = context.WithTimeout(baseCtx, runWatchVerifyTimeout)
+					break
+				}
+				if c.recoveredRunSuccess(baseCtx, run, turn) {
+					logSettlement(watchSettlement{exitReason: "turn_overtaken", promptStatus: promptStatusSuperseded, terminalEvidence: true, items: len(turn)})
+					c.EndRound(m.ID, run.SessionID, t.ID, run)
+					c.settleOvertakenRun(baseCtx, t, run, turn, finishWatch)
+					return
+				}
+			}
+		}
+		if !ended {
 			saveStagedState = true
 			finishUnknown("watch_timeout")
 			return
@@ -3795,8 +3831,9 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	now := time.Now()
 	hasPendingWake := c.hasPendingTransientWake(m.ID, run.SessionID)
 	// A completed turn missing source checks may already have acted. Keep
-	// outstanding checks due, but never replay the entire task to collect them.
-	runtimeStopped := run.ToolRecovery.ChecksMissing || sessionCode == proto.TurnErrorRuntimeRetryStopped
+	// outstanding checks due, but never replay the entire task to collect them. Nor replay a run a later input overtook:
+	// that input may already have picked its work up.
+	runtimeStopped := run.overtaken || run.ToolRecovery.ChecksMissing || sessionCode == proto.TurnErrorRuntimeRetryStopped
 	rec := scheduledRecovery{}
 	if !runtimeStopped && !run.Retried && !hasPendingWake && backoffCode == "" {
 		rec = c.runRecovery(ctx, m.ID, run.SessionID, failedSession, hasSession, full, now)
@@ -4133,9 +4170,14 @@ func (h scheduledRunTurnHost) MidTurnTail(ctx context.Context, machine, sid stri
 }
 
 func (h scheduledRunTurnHost) TransientRetryPending(ctx context.Context, machine, sid string, c proto.Session) bool {
-	e, exists := h.s.host.WorkEntry([2]string{machine, sid})
+	return h.s.transientRetryPending(ctx, machine, sid, c)
+}
+
+// transientRetryPending reports whether the hub is about to go on with row's failed turn by itself.
+func (c *Component) transientRetryPending(ctx context.Context, machine, sid string, row proto.Session) bool {
+	e, exists := c.host.WorkEntry([2]string{machine, sid})
 	wake := scheduledrun.NewTransientWake(e.WakeAt, string(e.Work.On), e.Work.RetiredAt)
-	return scheduledrun.TransientRetryPending(c, models.TurnErrorTransient(c) && !modelretry.LocalNetworkFailure(c.TurnError), h.s.host.TransientTriageOn(ctx), exists, wake)
+	return scheduledrun.TransientRetryPending(row, models.TurnErrorTransient(row) && !modelretry.LocalNetworkFailure(row.TurnError), c.host.TransientTriageOn(ctx), exists, wake)
 }
 
 func (c *Component) WaitTurnEndTracked(ctx context.Context, machine, sid string, onReady func(), rebuilt bool, baselines ...scheduledrun.Baseline) (ended, ran bool) {
